@@ -13,16 +13,19 @@ afterEach(async () => {
 });
 
 // 按给定剧本吐事件的 agent；needsProject 用来模拟 Claude Code 这类必须在项目目录里干活的
-function scripted(script: (push: (e: AgentEvent) => void, waitApproval: () => Promise<void>) => Promise<void>, needsProject = false): AgentAdapter & { cwds: (string | undefined)[] } {
+function scripted(script: (push: (e: AgentEvent) => void, waitApproval: () => Promise<void>) => Promise<void>, needsProject = false): AgentAdapter & { cwds: (string | undefined)[]; prompts: string[] } {
   const cwds: (string | undefined)[] = [];
+  const prompts: string[] = [];
   return {
     id: 'scripted',
     label: '剧本 agent',
     capabilities: { needsProject, questions: false, resume: false, steer: false },
     cwds,
+    prompts,
     probe: async () => ({ installed: true }),
     async start(opts) {
       cwds.push(opts.cwd);
+      prompts.push(opts.prompt);
       const q = new EventQueue<AgentEvent>();
       let approved: () => void = () => {};
       void script((e) => q.push(e), () => new Promise<void>((r) => (approved = r)));
@@ -143,4 +146,48 @@ test('中断：等待中的审批标成已取消，任务交回给人审阅', as
   const items = (await t.client.query('session.items', { sessionId: ask.payload.sessionId })).data;
   expect(items.find((i) => i.kind === 'approval')).toMatchObject({ state: 'cancelled' });
   expect(await t.client.command('approval.respond', { sessionId: ask.payload.sessionId, itemId: ask.payload.itemId, decision: 'approve' })).toMatchObject({ ok: false, code: 'answer_conflict' });
+});
+
+test('只给标题建任务：停在待办，不发给 agent；发起人发出第一条需求时才开始', async () => {
+  const agent = scripted(async (push) => push({ type: 'turn', outcome: 'done' }));
+  t = await createTestHost({ adapters: [agent] });
+  const created = await t.client.command('task.create', { title: '登录加重试' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+
+  // 建完之后：有标题、没有需求、还在待办，agent 没被启动，也没有会话
+  expect((await t.client.query('task.get', { taskId })).data).toMatchObject({ title: '登录加重试', need: '', status: 'backlog' });
+  expect(agent.prompts).toEqual([]);
+  expect((await t.client.query('session.byTask', { taskId })).data).toHaveLength(0);
+
+  // 发起人在任务里写下具体需求
+  expect(await t.client.command('run.start', { taskId, prompt: '登录接口偶发 502，加三次重试，补单元测试。' })).toEqual({ ok: true, data: {} });
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  expect(agent.prompts).toEqual(['登录接口偶发 502，加三次重试，补单元测试。']);
+  const task = (await t.client.query('task.get', { taskId })).data!;
+  expect(task).toMatchObject({ title: '登录加重试', need: '登录接口偶发 502，加三次重试，补单元测试。' });
+  const session = (await t.client.query('session.byTask', { taskId })).data[0]!;
+  const items = (await t.client.query('session.items', { sessionId: session.id })).data;
+  expect(items[0]).toMatchObject({ kind: 'user', text: '登录接口偶发 502，加三次重试，补单元测试。' });
+
+  // 已经开始过的任务不能再「开始」一次
+  expect(await t.client.command('run.start', { taskId, prompt: '再来一次' })).toMatchObject({ ok: false, code: 'already_started' });
+  expect(agent.prompts).toHaveLength(1);
+});
+
+test('标题和需求都没给：建不了任务', async () => {
+  t = await createTestHost({ adapters: [scripted(async () => {})] });
+  expect(await t.client.command('task.create', {})).toMatchObject({ ok: false, code: 'invalid_payload' });
+  expect(await t.client.command('task.create', { title: '   ' })).toMatchObject({ ok: false, code: 'invalid_payload' });
+});
+
+test('开始任务时 agent 起不来：任务标为失败，命令带回原因', async () => {
+  // 需要项目目录的 agent，任务却没选项目
+  t = await createTestHost({ adapters: [scripted(async () => {}, true)] });
+  const created = await t.client.command('task.create', { title: '没选项目' });
+  if (!created.ok) throw new Error(created.message);
+  const r = await t.client.command('run.start', { taskId: created.data.taskId, prompt: '干活' });
+  expect(r).toMatchObject({ ok: false, code: 'start_failed' });
+  expect(!r.ok && r.message).toContain('项目');
+  expect((await t.client.query('task.get', { taskId: created.data.taskId })).data?.status).toBe('failed');
 });

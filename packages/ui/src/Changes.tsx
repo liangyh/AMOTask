@@ -151,7 +151,7 @@ function Finish({ task, workspace, changes, onDone }: { task: Task; workspace: W
       {finished || closed ? (
         <p className="m-0 text-fg2">{finished ? result[workspace.status] : '任务已经结束。'}</p>
       ) : task.status !== 'in_review' ? (
-        <p className="m-0 text-xs text-fg3">agent 还在干活。它做完、任务到了「待审阅」，就可以在这里收尾。</p>
+        <p className="m-0 text-xs text-fg3">{task.status === 'backlog' ? '任务还没开始。' : 'agent 还在干活。它做完、任务到了「待审阅」，就可以在这里收尾。'}</p>
       ) : plain ? (
         <>
           <p className="m-0 text-xs text-fg3">{workspace ? '这个任务是直接在项目目录里改的，没有任务分支，不需要合并：改动已经在项目目录里了。' : '这个任务没有选项目，没有工作区。'}</p>

@@ -17,16 +17,22 @@ export const commandDefs = {
     result: z.object({}),
   },
   'task.create': {
+    // 标题和需求至少给一个。界面建任务时只给标题：任务停在待办，不发给 agent，
+    // 等发起人在任务里发出第一条具体需求（run.start）才开始。直接给了需求的（命令行、以后的派发）默认立刻开始。
     payload: z.object({
-      need: z.string().min(1),
-      title: z.string().optional(),
+      need: z.string().min(1).optional(),
+      title: z.string().min(1).optional(),
       agent: z.string().optional(),
       projectId: z.string().optional(),
       // 选了项目就必须给：在独立的 worktree 里干活，还是直接在项目目录里改。不给就建不成。
       workspaceMode: WorkspaceModeSchema.optional(),
       autoStart: z.boolean().optional(),
-    }),
+    }).refine((p) => !!(p.title?.trim() || p.need?.trim()), { message: '标题和需求至少给一个' }),
     result: z.object({ taskId: z.string() }),
+  },
+  'task.update': {
+    payload: z.object({ taskId: z.string(), title: z.string().min(1).optional(), need: z.string().optional() }),
+    result: z.object({}),
   },
   'task.move': {
     payload: z.object({ taskId: z.string(), status: TaskStatusSchema }),
@@ -41,6 +47,12 @@ export const commandDefs = {
     // 收尾的第一步，只处理改动的去向：合并进基线分支、只保留分支、或丢弃。合并和保留会先把没提交的改动提交掉。
     // 这一步不删任何东西，失败了任务可以原样继续。
     payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional() }),
+    result: z.object({}),
+  },
+  'run.start': {
+    // 开始一个还在待办的任务：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
+    // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
+    payload: z.object({ taskId: z.string(), prompt: z.string().min(1) }),
     result: z.object({}),
   },
   'run.finish': {
@@ -92,6 +104,7 @@ export const eventDefs = {
   'project.added': z.object({ project: ProjectSchema }),
   'project.removed': z.object({ projectId: z.string() }),
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),
+  'task.updated': z.object({ task: TaskSchema }),
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
   'workspace.ready': z.object({ workspace: WorkspaceSchema }),
   'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),

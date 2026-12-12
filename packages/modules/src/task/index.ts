@@ -43,16 +43,31 @@ export function taskModule(opts: { defaultAgent: string }): Module {
           throw new CommandError('workspace_mode_required', '创建失败：选了项目的任务必须指明在哪里干活——「独立的 worktree」还是「直接在项目目录里」。');
         }
         const now = Date.now();
+        // 只给了标题的任务没有需求：等发起人在任务里写
+        const need = p.need?.trim() ?? '';
         const task: Task = {
-          id: newId('task'), title: p.title?.trim() || titleOf(p.need), need: p.need, status: 'backlog',
+          id: newId('task'), title: p.title?.trim() || titleOf(need), need, status: 'backlog',
           agent: p.agent ?? opts.defaultAgent, projectId: p.projectId ?? null,
           workspaceMode: p.projectId ? p.workspaceMode! : null, createdAt: now, updatedAt: now,
         };
         k.db
           .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, workspace_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
           .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, task.workspaceMode, now, now);
-        ctx.emit('task.created', { task, autoStart: p.autoStart ?? true });
+        // 给了需求的默认立刻开始；只有标题的不开始，也不会发给 agent
+        ctx.emit('task.created', { task, autoStart: (p.autoStart ?? true) && !!need });
         return { taskId: task.id };
+      });
+
+      k.commands.register('task.update', 'task', (p, ctx) => {
+        const row = get(p.taskId);
+        if (!row) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+        const title = p.title?.trim() || row.title;
+        const need = p.need ?? row.need;
+        if (title === row.title && need === row.need) return {};
+        const now = Date.now();
+        k.db.prepare('UPDATE tasks SET title = ?, need = ?, updated_at = ? WHERE id = ?').run(title, need, now, p.taskId);
+        ctx.emit('task.updated', { task: toTask({ ...row, title, need, updated_at: now }) });
+        return {};
       });
 
       k.commands.register('task.move', 'task', (p, ctx) => {

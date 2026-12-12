@@ -26,24 +26,37 @@ export function runModule(): Module {
       };
       const taskOf = (taskId: string) => query<Task>('task.get', { taskId });
 
+      type Step = <T extends CommandType>(name: string, type: T, payload: CommandPayload<T>) => Promise<CommandResult<T>>;
+
+      // 开始一个任务：排队 → 准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
+      // 没开始成时任务标为失败，并把原因带回去。
+      const begin = async (t: Task, prompt: string, step: Step): Promise<{ ok: true } | { ok: false; message: string }> => {
+        const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
+        await move('queued');
+        await move('preparing');
+        // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录
+        let cwd: string | undefined;
+        const project = t.projectId ? await query<Project>('project.get', { projectId: t.projectId }) : null;
+        if (project) {
+          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place' });
+          if (!prepared.ok) {
+            await move('failed');
+            return { ok: false, message: prepared.message };
+          }
+          cwd = (prepared.data as CommandData<'workspace.prepare'>).path;
+        }
+        const started = await step('start', 'session.start', { taskId: t.id, agent: t.agent, prompt, ...(cwd ? { cwd } : {}) });
+        await move(started.ok ? 'running' : 'failed');
+        return started.ok ? { ok: true } : { ok: false, message: started.message };
+      };
+
       const handle = async (e: EventEnvelope) => {
-        const on = <T extends CommandType>(step: string, type: T, payload: CommandPayload<T>) => send(`run:${e.seq}:${step}`, type, payload);
+        const on: Step = (step, type, payload) => send(`run:${e.seq}:${step}`, type, payload);
         const move = (taskId: string, status: TaskStatus) => on(`move-${status}`, 'task.move', { taskId, status });
 
         if (is(e, 'task.created') && e.payload.autoStart) {
-          const t = e.payload.task;
-          await move(t.id, 'queued');
-          await move(t.id, 'preparing');
-          // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录
-          let cwd: string | undefined;
-          const project = t.projectId ? await query<Project>('project.get', { projectId: t.projectId }) : null;
-          if (project) {
-            const prepared = await on('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place' });
-            if (!prepared.ok) return void (await move(t.id, 'failed'));
-            cwd = (prepared.data as CommandData<'workspace.prepare'>).path;
-          }
-          const started = await on('start', 'session.start', { taskId: t.id, agent: t.agent, prompt: t.need, ...(cwd ? { cwd } : {}) });
-          await move(t.id, started.ok ? 'running' : 'failed');
+          // 建任务时就给了需求的（命令行、以后的派发）：直接开始
+          await begin(e.payload.task, e.payload.task.need, on);
         } else if (is(e, 'session.statusChanged')) {
           // 会话在等人（审批或提问）→ 任务「等你」；人答完了 → 回到进行中；审阅时追加要求 → 也回到进行中
           const { taskId, status } = e.payload;
@@ -62,6 +75,27 @@ export function runModule(): Module {
       off = k.events.subscribe((e) => {
         chain = chain.then(() => handle(e)).catch((err) => console.error('[run] 处理事件出错', err));
       });
+      // 让一段流程和事件处理排在同一条队里：它跑完之前，它引出的事件不会被提前处理
+      const serial = <T>(fn: () => Promise<T>): Promise<T> => {
+        const done = chain.then(fn);
+        chain = done.then(() => {}, () => {});
+        return done;
+      };
+
+      // 发起人在任务里发出第一条具体需求：这时任务才真的开始，agent 才第一次收到内容
+      k.commands.register('run.start', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (task.status !== 'backlog') throw new CommandError('already_started', '这个任务已经开始过了');
+          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+          const prompt = p.prompt.trim();
+          await step('need', 'task.update', { taskId: task.id, need: prompt });
+          const r = await begin(task, prompt, step);
+          if (!r.ok) throw new CommandError('start_failed', r.message);
+          return {};
+        }),
+      );
 
       // 收尾：界面只发这一条。顺序很重要：
       // 先处理改动的去向（可能失败，比如合并冲突）——这时 agent 还在，失败了可以接着让它解决；
@@ -70,7 +104,7 @@ export function runModule(): Module {
         const task = await taskOf(p.taskId);
         if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
         if (task.status !== 'in_review') throw new CommandError('not_in_review', '只有待审阅的任务可以收尾');
-        const step = <T extends CommandType>(name: string, type: T, payload: CommandPayload<T>) => send(`${ctx.commandId}:${name}`, type, payload);
+        const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
 
         await step('finishing', 'task.move', { taskId: task.id, status: 'finishing' });
         const finished = await step('workspace', 'workspace.finish', { taskId: task.id, action: p.action, method: p.method, message: p.message?.trim() || task.title });

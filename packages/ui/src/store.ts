@@ -70,6 +70,11 @@ const withSession = (s: State, taskId: string, sessionId: string, change: (x: Se
 function apply(e: EventEnvelope) {
   useStore.setState((s) => {
     if (is(e, 'task.created')) return { tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };
+    if (is(e, 'task.updated')) {
+      // 标题或需求改了；状态以仓库里已有的为准（状态变化走 task.statusChanged）
+      const t = s.tasks[e.payload.task.id];
+      return { tasks: { ...s.tasks, [e.payload.task.id]: { ...e.payload.task, status: t?.status ?? e.payload.task.status } } };
+    }
     if (is(e, 'task.statusChanged')) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};

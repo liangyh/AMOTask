@@ -26,7 +26,8 @@ function NewTask() {
   const usable = agents.filter((a) => a.installed);
   const projectList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
 
-  const [need, setNeed] = useState('');
+  // 新建时只起一个标题，不发给 agent。具体需求等进了任务页，由发起人在对话里写
+  const [title, setTitle] = useState('');
   const [agent, setAgent] = useState(() => usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '');
   const [projectId, setProjectId] = useState(() => (projects[remember.get('project')] ? remember.get('project') : (projectList[0]?.id ?? '')));
   // 在哪里干活：没有默认值，也不记上次的选择，每个任务都要人明确选一次
@@ -35,7 +36,7 @@ function NewTask() {
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const box = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<HTMLInputElement>(null);
   useEffect(() => {
     box.current?.focus();
   }, []);
@@ -55,7 +56,7 @@ function NewTask() {
     setError(null);
   };
   const missingProject = !!chosenAgent?.needsProject && !projectId;
-  const ready = need.trim() && agent && !missingProject;
+  const ready = title.trim() && agent && !missingProject;
 
   const addProject = async (dir: string) => {
     if (!dir.trim()) return;
@@ -78,7 +79,7 @@ function NewTask() {
       setModeMissing(true);
       return setError('创建失败：还没选在哪里干活。请先在上面选「独立的 worktree」或「直接在项目目录里」。');
     }
-    const r = await (await host()).command('task.create', { need: need.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}) });
+    const r = await (await host()).command('task.create', { title: title.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}) });
     if (!r.ok) return setError(r.message);
     remember.set('agent', agent);
     remember.set('project', projectId);
@@ -86,25 +87,30 @@ function NewTask() {
     useStore.getState().open({ name: 'task', taskId: r.data.taskId });
   };
   const cancel = <Button onClick={close}>取消</Button>;
-  const ok = <Button kind="primary" hint={keyHint('enter')} disabled={!ready} onClick={() => void create()}>创建并开始</Button>;
+  const ok = <Button kind="primary" hint={keyHint('enter')} disabled={!ready} onClick={() => void create()}>创建</Button>;
 
   return (
     <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/55 p-6" onKeyDown={(e) => e.key === 'Escape' && close()}>
       <div role="dialog" aria-modal="true" aria-labelledby="nt-title" className="w-full max-w-[600px] overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
         <div className="flex flex-col gap-4 px-5 pb-4 pt-[18px]">
           <h1 id="nt-title" className="m-0 text-[15px] font-semibold">新任务</h1>
-          <textarea
-            ref={box}
-            aria-label="要做什么"
-            rows={4}
-            value={need}
-            placeholder="要做什么？写清楚目标和验收标准"
-            onChange={(e) => setNeed(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void create();
-            }}
-            className="block w-full resize-none rounded-ctrl border border-accent-fg bg-field px-2.5 py-2 text-fg outline-0"
-          />
+          <div className="flex flex-col gap-1.5">
+            <input
+              ref={box}
+              type="text"
+              aria-label="任务标题"
+              value={title}
+              maxLength={80}
+              placeholder="给任务起个标题"
+              onChange={(e) => setTitle(e.target.value)}
+              onKeyDown={(e) => {
+                // 输入法正在选字时的回车不算
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) void create();
+              }}
+              className="block h-9 w-full rounded-ctrl border border-accent-fg bg-field px-2.5 text-[14px] text-fg outline-0"
+            />
+            <span className="text-xs text-fg3">这里只起标题，不会发给 agent。建好后进任务页，写下具体需求再开始。</span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <select aria-label="项目" value={projectId} onChange={(e) => chooseProject(e.target.value)} className={`${selectClass} max-w-[240px]`}>
               <option value="">{projectList.length ? '不选项目' : '还没有项目'}</option>

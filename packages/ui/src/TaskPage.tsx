@@ -139,49 +139,69 @@ function ItemView({ item }: { item: Item }) {
   );
 }
 
-function Composer({ session, closed }: { session: Session | undefined; closed: boolean }) {
+type Result = { ok: true } | { ok: false; message: string };
+
+// onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
+function Composer({ session, closed, onStart, agentLabel }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string }) {
   const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   // 任务收尾之后 agent 进程已经结束，不能再接着聊
   const idle = session?.status === 'idle' && !closed;
+  const canType = (!!onStart || idle) && !busy;
   const working = session?.status === 'running';
   const send = async () => {
-    if (!session || !idle || !text.trim()) return;
-    const r = await (await host()).command('session.send', { sessionId: session.id, text: text.trim() });
+    const body = text.trim();
+    if (!canType || !body) return;
+    setBusy(true);
+    const r: Result = onStart ? await onStart(body) : await (await host()).command('session.send', { sessionId: session!.id, text: body });
+    setBusy(false);
+    setError(r.ok ? null : r.message);
     if (r.ok) setText('');
   };
   const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
     ? '任务已经结束'
+    : busy
+    ? '正在开始…'
+    : onStart
+    ? `写下具体需求和验收标准。发送后 ${agentLabel} 才开始干活`
     : !session
     ? '会话还没开始'
     : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '这个会话已经结束' }[session.status];
   return (
-    <div className="flex flex-col gap-2 rounded-[12px] border border-line bg-field px-3 py-2.5">
-      <textarea
-        aria-label="给 agent 的消息"
-        rows={2}
-        value={text}
-        placeholder={placeholder}
-        disabled={!idle}
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
-        }}
-        className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
-      />
-      <div className="flex items-center gap-2">
-        <span className="flex-1" />
-        {working ? (
-          <Button onClick={() => void stop()}>停下</Button>
-        ) : (
-          <>
-            <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
-            <button type="button" aria-label="发送" disabled={!idle || !text.trim()} onClick={() => void send()} className="inline-flex size-7 items-center justify-center rounded-ctrl bg-bubble text-fg2 disabled:opacity-50">
-              <Icon name="up" />
-            </button>
-          </>
-        )}
+    <div className="flex flex-col gap-2">
+      <div className={`flex flex-col gap-2 rounded-[12px] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
+        <textarea
+          aria-label={onStart ? '具体需求' : '给 agent 的消息'}
+          rows={onStart ? 4 : 2}
+          autoFocus={!!onStart}
+          value={text}
+          placeholder={placeholder}
+          disabled={!canType}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
+          }}
+          className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
+        />
+        <div className="flex items-center gap-2">
+          <span className="flex-1" />
+          {working ? (
+            <Button onClick={() => void stop()}>停下</Button>
+          ) : onStart ? (
+            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>发送并开始</Button>
+          ) : (
+            <>
+              <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
+              <button type="button" aria-label="发送" disabled={!canType || !text.trim()} onClick={() => void send()} className="inline-flex size-7 items-center justify-center rounded-ctrl bg-bubble text-fg2 disabled:opacity-50">
+                <Icon name="up" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
+      {error && <span role="alert" className="text-xs text-red">{error}</span>}
     </div>
   );
 }
@@ -191,7 +211,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [tab, setTab] = useState<'chat' | 'changes'>('chat');
   const sessions = useStore((s) => s.sessions[taskId]);
   const agents = useStore((s) => s.agents);
+  const projects = useStore((s) => s.projects);
   const session = sessions?.at(-1);
+  // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容
+  const notStarted = task?.status === 'backlog' && !session;
+  const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
+  const project = task?.projectId ? projects[task.projectId] : undefined;
+  const start = async (text: string) => (await host()).command('run.start', { taskId, prompt: text });
   // 选择器要返回稳定的引用（仓库里的那份对象），排序放到 useMemo 里做
   const raw = useStore((s) => (session ? s.items[session.id] : undefined));
   const items = useMemo(() => sortItems(raw), [raw]);
@@ -240,12 +266,22 @@ export function TaskPage({ taskId }: { taskId: string }) {
           )}
           {items.map((item) => <ItemView key={item.id} item={item} />)}
           {!items.length && problem && <p role="alert" className="m-0 text-red">工作区没准备成，任务没有开始。{problem}</p>}
-          {!items.length && !problem && <p className="m-0 text-xs text-fg3">这个任务还没有会话。</p>}
+          {!items.length && !problem && notStarted && (
+            <div className="flex flex-col gap-1.5 rounded-[8px] border border-line bg-surface px-3.5 py-3">
+              <span className="font-semibold">任务还没开始</span>
+              <span className="text-fg2">现在只有标题，{agentLabel} 还没收到任何内容。在下面写下具体需求，发送后它才开始干活。</span>
+              <span className="break-all text-xs text-fg3">
+                {agentLabel}
+                {project && <> · 项目 <span className="font-mono">{project.path}</span> · {task?.workspaceMode === 'worktree' ? '在独立的 worktree 里干活' : '直接在项目目录里干活'}</>}
+              </span>
+            </div>
+          )}
+          {!items.length && !problem && !notStarted && <p className="m-0 text-xs text-fg3">这个任务还没有会话。</p>}
           <div ref={end} />
         </div>
       </div>
       <div className="px-5 pb-4 pt-3">
-        <div className="mx-auto w-full max-w-[760px]"><Composer session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} /></div>
+        <div className="mx-auto w-full max-w-[760px]"><Composer session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} /></div>
       </div>
       </>
       )}
