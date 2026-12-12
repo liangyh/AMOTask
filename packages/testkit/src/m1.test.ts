@@ -97,7 +97,7 @@ test('任务的项目目录会作为工作目录交给 agent', async () => {
     const p = await t.client.command('project.add', { path: dir });
     if (!p.ok) throw new Error(p.message);
     const project = (await t.client.query('project.get', { projectId: p.data.projectId })).data!;
-    await t.client.command('task.create', { need: '在项目里干活', projectId: project.id });
+    await t.client.command('task.create', { need: '在项目里干活', projectId: project.id, workspaceMode: 'in_place' });
     await t.waitFor('task.statusChanged', (e) => e.payload.to === 'in_review');
     expect(agent.cwds).toEqual([project.path]);
   } finally {

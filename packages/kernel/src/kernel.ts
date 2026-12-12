@@ -5,7 +5,7 @@ import { CommandBus, type Policy } from './bus';
 import { openDb, type Db } from './db';
 import { EventLog } from './events';
 
-export type QueryHandler<T extends QueryType> = (params: QueryParams<T>) => QueryResult<T>;
+export type QueryHandler<T extends QueryType> = (params: QueryParams<T>) => QueryResult<T> | Promise<QueryResult<T>>;
 
 // 查询只读当前状态，不改任何东西
 export class QueryBus {
@@ -16,13 +16,17 @@ export class QueryBus {
     this.handlers.set(type, fn as unknown as QueryHandler<QueryType>);
   }
 
-  run(type: string, params: unknown): { ok: true; data: unknown } | { ok: false; code: string; message: string } {
+  async run(type: string, params: unknown): Promise<{ ok: true; data: unknown } | { ok: false; code: string; message: string }> {
     if (!isQueryType(type)) return { ok: false, code: 'unknown_query', message: `没有这种查询：${type}` };
     const fn = this.handlers.get(type);
     if (!fn) return { ok: false, code: 'no_handler', message: `没有模块回答 ${type}` };
     const p = queryDefs[type].params.safeParse(params ?? {});
     if (!p.success) return { ok: false, code: 'invalid_params', message: p.error.issues.map((i) => i.message).join('; ') };
-    return { ok: true, data: fn(p.data as QueryParams<QueryType>) };
+    try {
+      return { ok: true, data: await fn(p.data as QueryParams<QueryType>) };
+    } catch (e) {
+      return { ok: false, code: 'query_failed', message: e instanceof Error ? e.message : String(e) };
+    }
   }
 }
 

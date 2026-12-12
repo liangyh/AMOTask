@@ -10,7 +10,7 @@ const USAGE = `用法：amotask <命令> [--data 数据目录]
   cmd <类型> '<JSON>'        发一条命令，例如 amotask cmd task.create '{"need":"给登录加重试"}'
   query <类型> ['<JSON>']    查询，例如 amotask query task.list
   watch [--since 序号]       持续打印事件
-  demo [--agent 名字] [--project 目录] [--need 需求]
+  demo [--agent 名字] [--project 目录 --workspace worktree|in_place] [--need 需求]
                              建一个任务，遇到审批就批准、遇到提问就选第一项，等到待审阅
   stop                       让 Host 停下来`;
 
@@ -23,7 +23,7 @@ const take = (name: string): string | undefined => {
   const i = argv.indexOf(`--${name}`);
   return i >= 0 ? argv.splice(i, 2)[1] : undefined;
 };
-const demoOpts = { agent: take('agent'), project: take('project'), need: take('need') };
+const demoOpts = { agent: take('agent'), project: take('project'), workspace: take('workspace'), need: take('need') };
 const [verb, a, b] = argv;
 
 const print = (x: unknown) => console.log(JSON.stringify(x, null, 2));
@@ -121,7 +121,8 @@ async function demo(host: HostClient): Promise<number> {
   const r = await host.command('task.create', {
     need: demoOpts.need ?? '登录接口偶发 502。给登录请求加重试，补上单元测试。',
     ...(demoOpts.agent ? { agent: demoOpts.agent } : {}),
-    ...(projectId ? { projectId } : {}),
+    // 在哪里干活不给默认值：给了 --project 却没给 --workspace，Host 会拒绝
+    ...(projectId ? { projectId, ...(demoOpts.workspace ? { workspaceMode: demoOpts.workspace as 'worktree' | 'in_place' } : {}) } : {}),
   });
   if (!r.ok) {
     console.error(`建任务失败：${r.code} ${r.message}`);

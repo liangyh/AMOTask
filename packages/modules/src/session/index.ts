@@ -194,6 +194,18 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         return {};
       });
 
+      // 结束一个任务的 agent 进程。会话内容都留着，只是不能再接着聊。
+      k.commands.register('session.close', 'session', async (p) => {
+        for (const [id, l] of [...live.entries()]) {
+          const s = getSession(id);
+          if (s?.task_id !== p.taskId) continue;
+          live.delete(id);
+          await l.agent.dispose();
+          if (s.status !== 'idle' && s.status !== 'failed') setStatus(s, 'idle');
+        }
+        return {};
+      });
+
       k.commands.register('approval.respond', 'session', async (p, ctx) => {
         const { s, l } = liveOf(p.sessionId);
         const item = getItem(p.itemId);

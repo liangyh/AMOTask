@@ -1,0 +1,249 @@
+import { execFile } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve, sep } from 'node:path';
+import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
+import type { ChangedFile, Workspace } from '@amotask/protocol';
+
+// workspace 模块：任务的工作区。按建任务时选的方式，给任务建一个分支和一个 worktree，或者直接用项目目录；
+// 算改动，收尾时合并、保留或丢弃，并清理。它不知道 agent，也不知道任务的状态机。
+// git 一律直接调系统的 git：行为要和用户在终端里看到的完全一致。
+
+interface Row {
+  task_id: string; repo_path: string; mode: string; path: string; branch: string | null;
+  base_branch: string | null; base_commit: string | null; status: string; created_at: number;
+}
+const toWorkspace = (r: Row): Workspace => ({
+  taskId: r.task_id, repoPath: r.repo_path, mode: r.mode as Workspace['mode'], path: r.path, branch: r.branch,
+  baseBranch: r.base_branch, baseCommit: r.base_commit, status: r.status as Workspace['status'], createdAt: r.created_at,
+});
+
+class GitError extends Error {
+  constructor(readonly args: string[], readonly stderr: string) {
+    super(`git ${args.join(' ')} 失败：${stderr.trim().split('\n').slice(-2).join(' ')}`);
+  }
+}
+
+// 不经过 shell，带超时。提交时用固定的身份，不依赖用户有没有配过 user.name。
+function git(cwd: string, args: string[], env: Record<string, string> = {}): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env }, timeout: 60_000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(new GitError(args, stderr || err.message));
+      else resolve(stdout);
+    });
+  });
+}
+const tryGit = (cwd: string, args: string[]) => git(cwd, args).then((s) => s.trim(), () => null);
+
+// 分支名里只留英文、数字和连字符；标题是中文时就只用任务编号
+const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+
+export function workspaceModule(opts: { worktreesDir: string }): Module {
+  // 必须是绝对路径：git worktree add 是在项目仓库里执行的，相对路径会被建到仓库里面去
+  const worktreesDir = resolve(opts.worktreesDir);
+  return {
+    name: 'workspace',
+    setup(k: Kernel) {
+      migrate(k.db, 'workspace', [
+        `CREATE TABLE workspaces (
+          task_id TEXT PRIMARY KEY,
+          repo_path TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          path TEXT NOT NULL,
+          branch TEXT,
+          base_branch TEXT,
+          base_commit TEXT,
+          status TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        )`,
+        `CREATE TABLE workspace_problems (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL)`,
+      ]);
+      const get = (taskId: string) => k.db.prepare('SELECT * FROM workspaces WHERE task_id = ?').get(taskId) as Row | undefined;
+      const need = (taskId: string): Row => {
+        const r = get(taskId);
+        if (!r) throw new CommandError('not_found', `任务 ${taskId} 没有工作区`);
+        return r;
+      };
+      const save = (w: Workspace) =>
+        k.db
+          .prepare(
+            `INSERT INTO workspaces (task_id, repo_path, mode, path, branch, base_branch, base_commit, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(task_id) DO UPDATE SET status = excluded.status`,
+          )
+          .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt);
+
+      // 对比基线看改动。用一份临时的索引把没提交、没跟踪的文件也算进来，不碰工作区真正的索引。
+      const withSnapshot = async <T>(w: Row, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
+        const dir = mkdtempSync(join(tmpdir(), 'amotask-index-'));
+        try {
+          const real = await git(w.path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+          const tmp = join(dir, 'index');
+          if (existsSync(real.trim())) copyFileSync(real.trim(), tmp);
+          const env = { GIT_INDEX_FILE: tmp };
+          await git(w.path, ['add', '-A'], env);
+          return await fn(env);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      };
+
+      k.commands.register('workspace.prepare', 'workspace', async (p, ctx) => {
+        const had = get(p.taskId);
+        if (had) return { path: had.path };
+        // 没准备成：记下原因（任务页要显示），发事件，命令失败。不会悄悄换一种方式。
+        const fail = (reason: string): never => {
+          k.db.prepare('INSERT INTO workspace_problems (task_id, reason) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET reason = excluded.reason').run(p.taskId, reason);
+          ctx.emit('workspace.prepareFailed', { taskId: p.taskId, reason });
+          throw new CommandError('prepare_failed', reason);
+        };
+        const top = await tryGit(p.repoPath, ['rev-parse', '--show-toplevel']);
+        const head = top ? await tryGit(p.repoPath, ['rev-parse', 'HEAD']) : null;
+        const baseBranch = head ? await tryGit(p.repoPath, ['symbolic-ref', '--short', '-q', 'HEAD']) : null;
+        // 直接在项目目录里干活：不建分支。是 git 仓库的话记下开始时的提交，之后可以对比着看改动。
+        let w: Workspace = {
+          taskId: p.taskId, repoPath: p.repoPath, mode: 'in_place', path: p.repoPath, branch: null, baseBranch, baseCommit: head,
+          status: 'active', createdAt: Date.now(),
+        };
+        if (p.mode === 'worktree') {
+          if (!top) fail('这个项目不是 git 仓库，建不了 worktree。新建任务时改选「直接在项目目录里」，或者先在项目里 git init 并提交一次。');
+          if (!head) fail('这个仓库还没有任何提交，建不了 worktree。先提交一次，或者新建任务时改选「直接在项目目录里」。');
+          const short = p.taskId.replace(/^task_/, '').slice(0, 6);
+          const branch = ['task', [short, slug(p.title)].filter(Boolean).join('-')].join('/');
+          const path = join(worktreesDir, basename(p.repoPath), short);
+          mkdirSync(join(worktreesDir, basename(p.repoPath)), { recursive: true });
+          try {
+            await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
+          } catch (e) {
+            fail(`建 worktree 失败：${e instanceof Error ? e.message : String(e)}`);
+          }
+          w = { ...w, mode: 'worktree', path, branch };
+        }
+        save(w);
+        ctx.emit('workspace.ready', { workspace: w });
+        return { path: w.path };
+      });
+
+      // 收尾的第一步：只决定改动的去向，不删任何东西。失败了工作区原样留着。
+      k.commands.register('workspace.finish', 'workspace', async (p, ctx) => {
+        const row = need(p.taskId);
+        if (row.status !== 'active') throw new CommandError('already_finished', '这个任务的工作区已经收尾过了');
+        const fail = (reason: string): never => {
+          ctx.emit('workspace.finishFailed', { taskId: p.taskId, action: p.action, reason });
+          throw new CommandError('finish_failed', reason);
+        };
+        const done = (status: Workspace['status']) => {
+          const w = { ...toWorkspace(row), status };
+          save(w);
+          ctx.emit('workspace.finished', { workspace: w, action: p.action });
+          return {};
+        };
+        // 不隔离的工作区没有分支可合并：收尾只是把状态记下来
+        if (row.mode === 'in_place') return done(p.action === 'discard' ? 'discarded' : 'kept');
+        if (p.action === 'discard') return done('discarded');
+
+        const branch = row.branch!;
+        const message = p.message?.trim() || '完成任务';
+        // 用户自己配过提交身份就用用户的，没配过就用固定的身份，不让提交因为这个失败
+        const who: Record<string, string> = (await tryGit(row.path, ['config', 'user.email']))
+          ? {}
+          : { GIT_AUTHOR_NAME: 'AMOTask', GIT_AUTHOR_EMAIL: 'amotask@localhost', GIT_COMMITTER_NAME: 'AMOTask', GIT_COMMITTER_EMAIL: 'amotask@localhost' };
+        try {
+          // 先把工作区里没提交的改动提交到任务分支上
+          if ((await git(row.path, ['status', '--porcelain'])).trim()) {
+            await git(row.path, ['add', '-A']);
+            await git(row.path, ['commit', '-m', message], who);
+          }
+          if (p.action === 'keep') return done('kept');
+
+          // 合并要在主工作区里做（基线分支在那里检出）。主工作区不干净、或不在基线分支上时不动它。
+          const current = await tryGit(row.repo_path, ['symbolic-ref', '--short', '-q', 'HEAD']);
+          if (row.base_branch && current !== row.base_branch) fail(`主工作区现在在分支 ${current ?? '（游离）'} 上，不在 ${row.base_branch} 上。切回去再合并，或者选「只保留分支」。`);
+          if ((await git(row.repo_path, ['status', '--porcelain'])).trim()) fail('主工作区里有没提交的改动。先提交或收起来再合并，或者选「只保留分支」。');
+          if (!/^[1-9]/.test((await git(row.repo_path, ['rev-list', '--count', `${row.base_commit}..${branch}`])).trim())) fail('任务分支上没有新的提交，没有东西可以合并。');
+
+          try {
+            if ((p.method ?? 'squash') === 'squash') {
+              await git(row.repo_path, ['merge', '--squash', branch]);
+              await git(row.repo_path, ['commit', '-m', message], who);
+            } else {
+              await git(row.repo_path, ['merge', '--no-ff', '-m', message, branch], who);
+            }
+          } catch (e) {
+            // 冲突：把主工作区恢复成合并前的样子，任务分支和 worktree 都留着
+            await tryGit(row.repo_path, ['reset', '--merge']);
+            fail(`合并时有冲突，主工作区已经恢复原样。可以让 agent 先把 ${row.base_branch ?? '基线分支'} 合进任务分支、解决冲突，再来合并。`);
+          }
+          return done('merged');
+        } catch (e) {
+          if (e instanceof CommandError) throw e;
+          return fail(e instanceof Error ? e.message : String(e));
+        }
+      });
+
+      // 收尾的第二步：删掉 worktree 和不再需要的分支。到这一步改动已经有了去向，所以可以强制删。
+      // 可以重复执行；删不掉的目录（比如被别的程序占着）不算失败，告诉调用方就行。
+      k.commands.register('workspace.cleanup', 'workspace', async (p) => {
+        const row = need(p.taskId);
+        if (row.status === 'active') throw new CommandError('not_finished', '工作区还没收尾，不能清理');
+        if (row.mode === 'in_place') return { leftover: null };
+        if (existsSync(row.path)) {
+          const removed = await tryGit(row.repo_path, ['worktree', 'remove', '--force', row.path]);
+          // git 没删掉时自己删。只删数据目录下面的东西。
+          if (removed === null && row.path.startsWith(worktreesDir + sep)) {
+            try {
+              rmSync(row.path, { recursive: true, force: true });
+            } catch {
+              // 删不掉就留着，下面会报给调用方
+            }
+          }
+        }
+        await tryGit(row.repo_path, ['worktree', 'prune']);
+        if (row.status !== 'kept' && row.branch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
+        return { leftover: existsSync(row.path) ? row.path : null };
+      });
+
+      k.queries.register('workspace.get', (p) => {
+        const r = get(p.taskId);
+        return r ? toWorkspace(r) : null;
+      });
+
+      k.queries.register('workspace.problem', (p) => {
+        const r = k.db.prepare('SELECT reason FROM workspace_problems WHERE task_id = ?').get(p.taskId) as { reason: string } | undefined;
+        return { reason: r?.reason ?? null };
+      });
+
+      k.queries.register('workspace.changes', async (p) => {
+        const r = get(p.taskId);
+        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false };
+        if (!r || r.status !== 'active' || !r.base_commit) return empty;
+        return withSnapshot(r, async (env) => {
+          const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', r.base_commit!], env);
+          const names = await git(r.path, ['diff', '--cached', '--name-status', '-M', r.base_commit!], env);
+          const kind = new Map(names.split('\n').filter(Boolean).map((l) => {
+            const parts = l.split('\t');
+            return [parts.at(-1)!, parts[0]![0]] as const;
+          }));
+          const files: ChangedFile[] = stat.split('\n').filter(Boolean).map((l) => {
+            const [a, d, ...rest] = l.split('\t');
+            // 改名的行是「旧名 => 新名」，取新名
+            const path = rest.join('\t').replace(/^.* => /, '').replace(/[{}]/g, '');
+            const k2 = kind.get(path);
+            return { path, additions: Number(a) || 0, deletions: Number(d) || 0, status: k2 === 'A' ? 'added' : k2 === 'D' ? 'deleted' : k2 === 'R' ? 'renamed' : 'modified' };
+          });
+          return {
+            files,
+            additions: files.reduce((n, f) => n + f.additions, 0),
+            deletions: files.reduce((n, f) => n + f.deletions, 0),
+            uncommitted: !!(await git(r.path, ['status', '--porcelain'])).trim(),
+          };
+        });
+      });
+
+      k.queries.register('workspace.diff', async (p) => {
+        const r = get(p.taskId);
+        if (!r || r.status !== 'active' || !r.base_commit) return { diff: '' };
+        return withSnapshot(r, async (env) => ({ diff: await git(r.path, ['diff', '--cached', '-M', r.base_commit!, '--', p.path], env) }));
+      });
+    },
+  };
+}

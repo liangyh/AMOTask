@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Board } from './Board';
+import type { WorkspaceMode } from '@amotask/protocol';
 import { host, inShell, isMac, keyHint } from './host';
 import { start, useStore } from './store';
 import { TaskPage } from './TaskPage';
@@ -13,6 +14,11 @@ const remember = {
 const selectClass = 'h-7 min-w-0 rounded-ctrl border border-line bg-raised px-2 text-fg outline-0 [[data-platform=win]_&]:h-8';
 
 // 新任务：只写一句需求。项目和 agent 沿用上次的选择。
+const MODES: { id: WorkspaceMode; name: string; desc(path: string): string }[] = [
+  { id: 'worktree', name: '独立的 worktree', desc: (path) => `新建一个任务分支和一个独立的工作目录，agent 在那里面改，${path} 不受影响。做完再决定合并、只保留分支还是丢弃。` },
+  { id: 'in_place', name: '直接在项目目录里', desc: (path) => `不建分支，直接改 ${path} 里的文件。改动立刻生效，不能一键丢弃；多个任务同时改这个目录会互相影响。` },
+];
+
 function NewTask() {
   const close = () => useStore.getState().setNewTaskOpen(false);
   const projects = useStore((s) => s.projects);
@@ -23,6 +29,9 @@ function NewTask() {
   const [need, setNeed] = useState('');
   const [agent, setAgent] = useState(() => usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '');
   const [projectId, setProjectId] = useState(() => (projects[remember.get('project')] ? remember.get('project') : (projectList[0]?.id ?? '')));
+  // 在哪里干活：没有默认值，也不记上次的选择，每个任务都要人明确选一次
+  const [mode, setMode] = useState<WorkspaceMode | ''>('');
+  const [modeMissing, setModeMissing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [path, setPath] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +41,19 @@ function NewTask() {
   }, []);
 
   const chosenAgent = usable.find((a) => a.id === agent);
+  const project = projects[projectId];
+  // 换了项目，之前选的方式作废
+  const chooseProject = (id: string) => {
+    setProjectId(id);
+    setMode('');
+    setModeMissing(false);
+    setError(null);
+  };
+  const chooseMode = (m: WorkspaceMode) => {
+    setMode(m);
+    setModeMissing(false);
+    setError(null);
+  };
   const missingProject = !!chosenAgent?.needsProject && !projectId;
   const ready = need.trim() && agent && !missingProject;
 
@@ -39,8 +61,7 @@ function NewTask() {
     if (!dir.trim()) return;
     const r = await (await host()).command('project.add', { path: dir.trim() });
     if (!r.ok) return setError(r.message);
-    setError(null);
-    setProjectId(r.data.projectId);
+    chooseProject(r.data.projectId);
     setAdding(false);
     setPath('');
   };
@@ -53,7 +74,11 @@ function NewTask() {
 
   const create = async () => {
     if (!ready) return;
-    const r = await (await host()).command('task.create', { need: need.trim(), agent, ...(projectId ? { projectId } : {}) });
+    if (project && !mode) {
+      setModeMissing(true);
+      return setError('创建失败：还没选在哪里干活。请先在上面选「独立的 worktree」或「直接在项目目录里」。');
+    }
+    const r = await (await host()).command('task.create', { need: need.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}) });
     if (!r.ok) return setError(r.message);
     remember.set('agent', agent);
     remember.set('project', projectId);
@@ -81,7 +106,7 @@ function NewTask() {
             className="block w-full resize-none rounded-ctrl border border-accent-fg bg-field px-2.5 py-2 text-fg outline-0"
           />
           <div className="flex flex-wrap items-center gap-2">
-            <select aria-label="项目" value={projectId} onChange={(e) => setProjectId(e.target.value)} className={`${selectClass} max-w-[240px]`}>
+            <select aria-label="项目" value={projectId} onChange={(e) => chooseProject(e.target.value)} className={`${selectClass} max-w-[240px]`}>
               <option value="">{projectList.length ? '不选项目' : '还没有项目'}</option>
               {projectList.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
@@ -109,14 +134,35 @@ function NewTask() {
               <Button onClick={() => void addProject(path)}>添加</Button>
             </div>
           )}
-          {/* 现在还没有 worktree：说清楚 agent 会直接在项目目录里改 */}
-          {chosenAgent?.needsProject && projects[projectId] && (
-            <span className="text-xs text-fg3">
-              {chosenAgent.label} 会直接在 <span className="font-mono">{projects[projectId].path}</span> 里干活。改文件、跑命令之前会先问你。
-            </span>
+          {/* 在哪里干活必须由人明确选：这决定 agent 会不会直接改项目目录里的文件。没选时整块用琥珀色提醒。 */}
+          {project && (
+            <fieldset
+              aria-required="true"
+              aria-invalid={modeMissing && !mode}
+              className={`m-0 flex min-w-0 flex-col gap-2 rounded-[8px] border-2 px-3 pb-3 pt-2 ${mode ? 'border-line' : modeMissing ? 'border-red bg-amber-soft' : 'border-amber-line bg-amber-soft'}`}
+            >
+              <legend className={`px-1 text-[13px] font-semibold ${mode ? 'text-fg2' : modeMissing ? 'text-red' : 'text-amber'}`}>在哪里干活（必选）</legend>
+              {!mode && (
+                <p className={`m-0 text-xs font-medium ${modeMissing ? 'text-red' : 'text-amber'}`}>
+                  必须选一种，不选建不了任务。这决定 {chosenAgent?.label ?? 'agent'} 会不会直接改你项目目录里的文件。
+                </p>
+              )}
+              {MODES.map((m) => {
+                const blocked = m.id === 'worktree' && !project.isGit;
+                return (
+                  <label key={m.id} className={`flex gap-2.5 rounded-ctrl border px-2.5 py-2 ${mode === m.id ? 'border-accent-fg bg-accent-soft' : 'border-line bg-surface'} ${blocked ? 'opacity-55' : 'cursor-pointer'}`}>
+                    <input type="radio" name="workspace-mode" value={m.id} checked={mode === m.id} disabled={blocked} onChange={() => chooseMode(m.id)} className="mt-1 accent-accent" />
+                    <span className="flex min-w-0 flex-col">
+                      <span className="font-semibold">{m.name}</span>
+                      <span className="break-words text-xs leading-[17px] text-fg2">{blocked ? '这个项目不是 git 仓库，用不了这种方式。' : m.desc(project.path)}</span>
+                    </span>
+                  </label>
+                );
+              })}
+            </fieldset>
           )}
           {missingProject && <span className="text-xs text-amber">{chosenAgent?.label} 需要先选一个项目。</span>}
-          {error && <span className="text-xs text-red">{error}</span>}
+          {error && <span role="alert" className="text-[13px] font-semibold text-red">{error}</span>}
         </div>
         {/* 按钮顺序跟平台走：mac 主按钮在最右，Windows 主按钮在左 */}
         <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">

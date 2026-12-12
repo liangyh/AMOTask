@@ -1,3 +1,5 @@
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Answer } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentEvent, type AgentSession, type StartOptions } from './types';
 
@@ -14,7 +16,7 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
     label: '演示 agent',
     capabilities: { needsProject: false, questions: true, resume: false, steer: false },
     async probe() {
-      return { installed: true, version: '0', detail: '内置的演示 agent，不调用模型，不会真的改代码' };
+      return { installed: true, version: '0', detail: '内置的演示 agent，不调用模型。选了项目时只会往 AMOTASK_DEMO.md 里加一行' };
     },
     async start(start: StartOptions): Promise<AgentSession> {
       const q = new EventQueue<AgentEvent>();
@@ -70,7 +72,11 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
           if (stopped) return;
           await say(answers ? `好的，按「${answers[0]?.values.join('、') ?? ''}」来做。` : '没有收到回答，我按只重试网络错误和 5xx 来做。');
         }
-        await tool('编辑', 'src/auth/login.ts', '+38 −6');
+        // 有工作目录时真的写一个文件，这样「改动」里有东西可看、可合并
+        if (start.cwd) {
+          appendFileSync(join(start.cwd, 'AMOTASK_DEMO.md'), `- ${start.prompt.split('\n')[0]}\n`);
+          await tool('编辑', 'AMOTASK_DEMO.md', '+1');
+        } else await tool('编辑', 'src/auth/login.ts', '+38 −6');
         await say('改好了。接下来跑一遍测试，确认没有破坏现有行为。');
         const decision = await approve('想运行一条命令', 'npm test -- auth');
         if (stopped) return;

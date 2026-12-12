@@ -1,0 +1,214 @@
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { EventQueue, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
+import { createTestHost, type TestHost } from './index';
+
+// 工作区的整条生命周期，用真的 git 仓库测：建分支和 worktree → agent 改文件 → 看改动 → 合并、保留或丢弃 → 清理。
+
+let t: TestHost;
+let repo: string;
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+// 在工作目录里按给定的动作改文件，然后收工的 agent
+function editor(edit: (cwd: string) => void): AgentAdapter {
+  return {
+    id: 'editor',
+    label: '改文件的 agent',
+    capabilities: { needsProject: true, questions: false, resume: false, steer: false },
+    probe: async () => ({ installed: true }),
+    async start(opts) {
+      const q = new EventQueue<AgentEvent>();
+      edit(opts.cwd!);
+      q.push({ type: 'turn', outcome: 'done' });
+      return { events: q, send: async () => {}, respond: async () => {}, answer: async () => {}, interrupt: async () => {}, dispose: async () => q.end() };
+    },
+  };
+}
+
+async function setup(edit: (cwd: string) => void, workspaceMode: 'worktree' | 'in_place' = 'worktree') {
+  t = await createTestHost({ adapters: [editor(edit)] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: 'Add retry to login', projectId: p.data.projectId, workspaceMode });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  const ws = (await t.client.query('workspace.get', { taskId })).data!;
+  return { taskId, ws };
+}
+
+beforeEach(() => {
+  repo = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-repo-')));
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  writeFileSync(join(repo, 'app.txt'), 'line 1\nline 2\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+});
+afterEach(async () => {
+  await t.stop();
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('任务在自己的分支和 worktree 里干活，主工作区不受影响', async () => {
+  const { ws } = await setup((cwd) => {
+    appendFileSync(join(cwd, 'app.txt'), 'line 3\n');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\n');
+  });
+  expect(ws).toMatchObject({ mode: 'worktree', baseBranch: 'main', status: 'active' });
+  expect(ws.branch).toMatch(/^task\/[0-9a-f]{6}-add-retry-to-login$/);
+  expect(ws.path.startsWith(join(t.dataDir, 'worktrees'))).toBe(true);
+  expect(existsSync(join(ws.path, 'new.txt'))).toBe(true);
+  // 主工作区还是原样，也还在 main 上
+  expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('line 1\nline 2\n');
+  expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+  expect(git(repo, 'branch', '--list', ws.branch!)).toContain(ws.branch!);
+});
+
+test('看改动：没提交、没跟踪的文件也算在里面，而且不碰工作区的索引', async () => {
+  const { taskId, ws } = await setup((cwd) => {
+    appendFileSync(join(cwd, 'app.txt'), 'line 3\n');
+    writeFileSync(join(cwd, 'new.txt'), 'hello\nworld\n');
+  });
+  const changes = (await t.client.query('workspace.changes', { taskId })).data;
+  expect(changes).toEqual({
+    files: [
+      { path: 'app.txt', status: 'modified', additions: 1, deletions: 0 },
+      { path: 'new.txt', status: 'added', additions: 2, deletions: 0 },
+    ],
+    additions: 3, deletions: 0, uncommitted: true,
+  });
+  const diff = (await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff;
+  expect(diff).toContain('+line 3');
+  // 新文件在工作区里仍然是没跟踪的：看改动没有往真正的索引里加东西
+  expect(git(ws.path, 'status', '--porcelain')).toContain('?? new.txt');
+});
+
+test('合并：改动进了 main，worktree 和任务分支都清掉，任务完成', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  expect(await t.client.command('run.finish', { taskId, action: 'merge', message: '登录加重试' })).toEqual({ ok: true, data: { leftover: null } });
+
+  expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
+  expect(git(repo, 'log', '-1', '--format=%s')).toBe('登录加重试');
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+  expect(existsSync(ws.path)).toBe(false);
+  expect(git(repo, 'branch', '--list', ws.branch!)).toBe('');
+  expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+  expect((await t.client.query('workspace.get', { taskId })).data?.status).toBe('merged');
+});
+
+test('只保留分支：改动提交在任务分支上，worktree 清掉，main 不变', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  expect((await t.client.command('run.finish', { taskId, action: 'keep' })).ok).toBe(true);
+  expect(existsSync(ws.path)).toBe(false);
+  expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+  expect(git(repo, 'show', `${ws.branch}:new.txt`)).toBe('hello');
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+});
+
+test('丢弃：worktree 和分支都删掉，改动不保留，任务标成已取消', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  expect((await t.client.command('run.finish', { taskId, action: 'discard' })).ok).toBe(true);
+  expect(existsSync(ws.path)).toBe(false);
+  expect(git(repo, 'branch', '--list', ws.branch!)).toBe('');
+  expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
+});
+
+test('合并有冲突：主工作区恢复原样，任务回到待审阅，分支和 worktree 都留着', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'app.txt'), 'task version\n'));
+  // 任务干活期间，main 上同一个文件也改了
+  writeFileSync(join(repo, 'app.txt'), 'main version\n');
+  git(repo, 'commit', '-q', '-am', 'main change');
+
+  const r = await t.client.command('run.finish', { taskId, action: 'merge' });
+  expect(r).toMatchObject({ ok: false, code: 'finish_failed' });
+  expect(!r.ok && r.message).toContain('冲突');
+  expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('main version\n');
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+  expect(existsSync(ws.path)).toBe(true);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('in_review');
+  expect((await t.client.query('workspace.get', { taskId })).data?.status).toBe('active');
+  // agent 还在：可以接着让它去解决冲突
+  const session = (await t.client.query('session.byTask', { taskId })).data[0]!;
+  expect((await t.client.command('session.send', { sessionId: session.id, text: '把 main 合进来，解决冲突' })).ok).toBe(true);
+});
+
+test('主工作区有没提交的改动时不合并，也不去动它', async () => {
+  const { taskId } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  writeFileSync(join(repo, 'wip.txt'), '我还没提交\n');
+  const r = await t.client.command('run.finish', { taskId, action: 'merge' });
+  expect(r).toMatchObject({ ok: false, code: 'finish_failed' });
+  expect(readFileSync(join(repo, 'wip.txt'), 'utf8')).toBe('我还没提交\n');
+  expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('in_review');
+});
+
+test('不是 git 仓库的项目，选「直接在项目目录里」：在项目目录里干活，收尾只记状态', async () => {
+  rmSync(join(repo, '.git'), { recursive: true, force: true });
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'), 'in_place');
+  expect(ws).toMatchObject({ mode: 'in_place', path: repo, branch: null });
+  expect(existsSync(join(repo, 'new.txt'))).toBe(true);
+  expect((await t.client.command('run.finish', { taskId, action: 'keep' })).ok).toBe(true);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+});
+
+test('数据目录给的是相对路径时，worktree 也建在数据目录下，不会建到项目仓库里', async () => {
+  const { relative } = await import('node:path');
+  const abs = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-rel-')));
+  t = await createTestHost({ adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))], dataDir: relative(process.cwd(), abs) });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: 'relative data dir', projectId: p.data.projectId, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'in_review');
+  const ws = (await t.client.query('workspace.get', { taskId: created.data.taskId })).data!;
+  expect(ws.path.startsWith(join(abs, 'worktrees'))).toBe(true);
+  expect(existsSync(join(ws.path, 'new.txt'))).toBe(true);
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+});
+
+test('选了项目却没选在哪里干活：建不了任务', async () => {
+  t = await createTestHost({ adapters: [editor(() => {})] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const r = await t.client.command('task.create', { need: '没选方式', projectId: p.data.projectId });
+  expect(r).toMatchObject({ ok: false, code: 'workspace_mode_required' });
+  expect(!r.ok && r.message).toContain('创建失败');
+  expect((await t.client.query('task.list', {})).data).toEqual([]);
+  expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+});
+
+test('git 仓库里选「直接在项目目录里」：不建分支和 worktree，agent 直接改项目目录，改动照样能看', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'), 'in_place');
+  expect(ws).toMatchObject({ mode: 'in_place', path: repo, branch: null, baseBranch: 'main' });
+  expect(existsSync(join(repo, 'new.txt'))).toBe(true);
+  expect(git(repo, 'branch', '--list')).toBe('* main');
+  expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
+  expect(existsSync(join(t.dataDir, 'worktrees'))).toBe(false);
+  expect((await t.client.query('workspace.changes', { taskId })).data.files).toEqual([{ path: 'new.txt', status: 'added', additions: 1, deletions: 0 }]);
+  // 收尾只是标记完成，不提交也不删东西
+  expect((await t.client.command('run.finish', { taskId, action: 'keep' })).ok).toBe(true);
+  expect(existsSync(join(repo, 'new.txt'))).toBe(true);
+  expect(git(repo, 'log', '--oneline').split('\n')).toHaveLength(1);
+});
+
+test('不是 git 仓库却选了 worktree：任务失败并说明原因，不会悄悄改成直接在目录里干活', async () => {
+  rmSync(join(repo, '.git'), { recursive: true, force: true });
+  let ran = false;
+  t = await createTestHost({ adapters: [editor(() => { ran = true; })] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: '选错了方式', projectId: p.data.projectId, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'failed');
+  expect(ran).toBe(false);
+  expect((await t.client.query('workspace.get', { taskId: created.data.taskId })).data).toBeNull();
+  expect((await t.client.query('workspace.problem', { taskId: created.data.taskId })).data.reason).toContain('不是 git 仓库');
+});

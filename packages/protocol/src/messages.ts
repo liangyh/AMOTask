@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { AgentInfoSchema, AnswerSchema, ItemSchema, ProjectSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema } from './entities';
+import {
+  AgentInfoSchema, AnswerSchema, ChangedFileSchema, FinishActionSchema, ItemSchema, ProjectSchema, SessionSchema, SessionStatusSchema,
+  TaskSchema, TaskStatusSchema, WorkspaceModeSchema, WorkspaceSchema,
+} from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -19,12 +22,42 @@ export const commandDefs = {
       title: z.string().optional(),
       agent: z.string().optional(),
       projectId: z.string().optional(),
+      // 选了项目就必须给：在独立的 worktree 里干活，还是直接在项目目录里改。不给就建不成。
+      workspaceMode: WorkspaceModeSchema.optional(),
       autoStart: z.boolean().optional(),
     }),
     result: z.object({ taskId: z.string() }),
   },
   'task.move': {
     payload: z.object({ taskId: z.string(), status: TaskStatusSchema }),
+    result: z.object({}),
+  },
+  'workspace.prepare': {
+    // 给任务准备工作区。按 mode 来，不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交）就失败
+    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema }),
+    result: z.object({ path: z.string() }),
+  },
+  'workspace.finish': {
+    // 收尾的第一步，只处理改动的去向：合并进基线分支、只保留分支、或丢弃。合并和保留会先把没提交的改动提交掉。
+    // 这一步不删任何东西，失败了任务可以原样继续。
+    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional() }),
+    result: z.object({}),
+  },
+  'run.finish': {
+    // 界面发这一条来收尾。它按顺序做：任务进「收尾中」→ 处理改动的去向 → 结束 agent 进程 → 清理工作区 → 任务完成。
+    // 第二步失败（比如合并冲突）时任务回到待审阅，agent 还在，可以接着让它解决。
+    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional() }),
+    result: z.object({ leftover: z.string().nullable() }),
+  },
+  'workspace.cleanup': {
+    // 收尾的第二步：删掉 worktree，合并或丢弃时连任务分支一起删。可以重复执行。
+    // leftover 是没删掉的目录（比如文件被别的程序占着），没有就是 null。
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({ leftover: z.string().nullable() }),
+  },
+  'session.close': {
+    // 结束任务的 agent 进程。清理工作区之前要做：进程还开着的话，工作区的目录删不掉
+    payload: z.object({ taskId: z.string() }),
     result: z.object({}),
   },
   'session.start': {
@@ -60,6 +93,11 @@ export const eventDefs = {
   'project.removed': z.object({ projectId: z.string() }),
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
+  'workspace.ready': z.object({ workspace: WorkspaceSchema }),
+  'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),
+  'workspace.finished': z.object({ workspace: WorkspaceSchema, action: FinishActionSchema }),
+  // 没收尾成：合并冲突，或主工作区不干净。reason 是给人看的说明
+  'workspace.finishFailed': z.object({ taskId: z.string(), action: FinishActionSchema, reason: z.string() }),
   'session.started': z.object({ session: SessionSchema }),
   'session.updated': z.object({ session: SessionSchema }),
   'session.statusChanged': z.object({ sessionId: z.string(), taskId: z.string(), status: SessionStatusSchema }),
@@ -80,6 +118,14 @@ export const queryDefs = {
   'project.list': { params: z.object({}), result: z.array(ProjectSchema) },
   'project.get': { params: z.object({ projectId: z.string() }), result: ProjectSchema.nullable() },
   'agent.list': { params: z.object({}), result: z.array(AgentInfoSchema) },
+  'workspace.get': { params: z.object({ taskId: z.string() }), result: WorkspaceSchema.nullable() },
+  // 工作区没准备成的原因，给任务页显示；没出过问题就是 null
+  'workspace.problem': { params: z.object({ taskId: z.string() }), result: z.object({ reason: z.string().nullable() }) },
+  'workspace.changes': {
+    params: z.object({ taskId: z.string() }),
+    result: z.object({ files: z.array(ChangedFileSchema), additions: z.number(), deletions: z.number(), uncommitted: z.boolean() }),
+  },
+  'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },
   'task.list': { params: z.object({}), result: z.array(TaskSchema) },
   'task.get': { params: z.object({ taskId: z.string() }), result: TaskSchema.nullable() },
   'session.byTask': { params: z.object({ taskId: z.string() }), result: z.array(SessionSchema) },

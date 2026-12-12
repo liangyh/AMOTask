@@ -15,11 +15,16 @@ export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   running: ['needs_input', 'in_review', 'failed'],
   needs_input: ['running', 'in_review', 'failed'], // in_review：等人的时候被人叫停
   in_review: ['running', 'finishing'],
-  finishing: ['in_review', 'done'],
+  finishing: ['in_review', 'done', 'cancelled'], // cancelled：收尾时选了丢弃
   done: [],
   failed: ['queued'],
   cancelled: [],
 };
+
+// 任务在哪里干活。建任务时由人明确选，系统不替人决定：
+// worktree：新建一个分支和一个独立的工作目录；in_place：不隔离，直接在项目目录里改
+export const WorkspaceModeSchema = z.enum(['worktree', 'in_place']);
+export type WorkspaceMode = z.infer<typeof WorkspaceModeSchema>;
 
 export const TaskSchema = z.object({
   id: z.string(),
@@ -28,6 +33,7 @@ export const TaskSchema = z.object({
   status: TaskStatusSchema,
   agent: z.string(),
   projectId: z.string().nullable(), // 在哪个项目里干活；演示用的假 agent 可以没有
+  workspaceMode: WorkspaceModeSchema.nullable().default(null), // 选了项目的任务一定有；没选项目的是 null
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -42,6 +48,31 @@ export const ProjectSchema = z.object({
   createdAt: z.number(),
 });
 export type Project = z.infer<typeof ProjectSchema>;
+
+// 任务的工作区：任务在哪个目录、哪个分支上干活
+export const WorkspaceSchema = z.object({
+  taskId: z.string(),
+  repoPath: z.string(), // 项目的主工作区
+  mode: WorkspaceModeSchema,
+  path: z.string(), // agent 实际干活的目录
+  branch: z.string().nullable(),
+  baseBranch: z.string().nullable(),
+  baseCommit: z.string().nullable(),
+  status: z.enum(['active', 'merged', 'kept', 'discarded']),
+  createdAt: z.number(),
+});
+export type Workspace = z.infer<typeof WorkspaceSchema>;
+
+export const ChangedFileSchema = z.object({
+  path: z.string(),
+  status: z.enum(['added', 'modified', 'deleted', 'renamed']),
+  additions: z.number(),
+  deletions: z.number(),
+});
+export type ChangedFile = z.infer<typeof ChangedFileSchema>;
+
+export const FinishActionSchema = z.enum(['merge', 'keep', 'discard']);
+export type FinishAction = z.infer<typeof FinishActionSchema>;
 
 // 这台设备上能用的 agent
 export const AgentInfoSchema = z.object({

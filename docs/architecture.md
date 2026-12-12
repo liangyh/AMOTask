@@ -20,7 +20,7 @@ AMOTask 是一个跨 Windows 和 macOS 的多任务编排平台，要做到五�
 - **技术栈统一用 TypeScript：Electron + React 做桌面端，独立的 Node 常驻进程做设备上的执行节点，Node + WebSocket 做组织服务器。** agent 生态（Claude Agent SDK、Codex app-server、ACP）都是 Node 优先，Orca 和 AMO Studio 也都是这套栈，能直接借鉴。
 - **新开仓库，不在 AMO Studio 上直接改，但把它验证过的模块搬过来。** 可搬的有 Host 进程模型、协议和事件模型、Codex 和 Claude 的接入、审批和提问模型、远程会话协议。AMO Studio 没有的三块要新做：worktree 生命周期、组织和权限、完整的双平台支持（§3.4）。
 - **功能逻辑和视图分离，功能模块只由命令驱动。** 界面只发命令、读状态；桌面界面、命令行、Hub 转来的远程操作、agent 的工具走同一条命令总线；底层按功能拆成互不直接调用的模块（§5.4）。
-- **装上就能用，是硬指标。** 单机使用不需要账号、不需要服务器；首次启动自动检测本机的 git、agent 和最近用过的仓库；新建任务只需要写一句需求（§5.11）。
+- **装上就能用，是硬指标。** 单机使用不需要账号、不需要服务器；首次启动自动检测本机的 git、agent 和最近用过的仓库；新建任务只需要写一句需求、选项目、选在哪里干活（§5.11）。
 - **团队功能不需要另外部署服务器。** Hub 内嵌在应用里：任何一台设备点「创建组织」就成为主机，同一局域网里的其他设备用邀请码加入。团队大了再把 Hub 挪到独立服务器上（§5.7）。
 - **跨成员派发有一个要先确认的前提：任务用的是执行设备主人的模型账号。** AMO Studio 做远程会话时的结论是个人订阅不能给别人用。建议先支持「派给自己的设备」和「派给团队共享服务器」，派给别人的个人设备默认关闭（§5.8）。
 
@@ -285,7 +285,7 @@ type CommandResult =
 | `project` | 项目登记、仓库探测、项目配置 | `project.add`、`project.configure` | `project.added` |
 | `task` | 任务和看板的状态机 | `task.create`、`task.update`、`task.move`、`task.archive` | `task.created`、`task.statusChanged` |
 | `run` | 一次执行的编排：排队、并发上限，把准备工作区、启动会话、收尾串起来 | `run.dispatch`、`run.accept`、`run.cancel`、`run.retry` | `run.statusChanged` |
-| `workspace` | worktree 和分支的创建、对比、提交、合并、清理（§5.6） | `workspace.prepare`、`workspace.commit`、`workspace.finish`、`workspace.cleanup` | `workspace.ready`、`workspace.finished`、`workspace.conflicted` |
+| `workspace` | worktree 和分支的创建、对比、提交、合并、清理（§5.6） | `workspace.prepare`、`workspace.finish`、`workspace.cleanup` | `workspace.ready`、`workspace.finished`、`workspace.finishFailed` |
 | `session` | agent 会话：适配器、会话内容、审批、提问（§5.5） | `session.start`、`session.send`、`session.interrupt`、`approval.respond`、`question.answer` | `session.itemAppended`、`approval.requested`、`question.asked`、`session.turnCompleted` |
 | `inbox` | 「需要你」：从别的模块的事件里汇总出等人处理的事 | 无，只读 | `inbox.changed` |
 | `device` | 本机设备身份、能力上报、设备策略 | `device.setPolicy`、`device.rename` | `device.policyChanged` |
@@ -379,9 +379,11 @@ interface AgentSession {
 
 | 模式 | 做法 | 适用 |
 |---|---|---|
-| worktree（默认） | `git worktree add -b task/<编号>-<短名> <路径> <基线>` | 多个任务并行，互不影响 |
+| worktree | `git worktree add -b task/<编号>-<短名> <路径> <基线>` | 多个任务并行，互不影响 |
 | 分支 | 在主工作区里切到新分支 | 不想多占磁盘；同一个仓库同时只能有一个这样的任务，且要求主工作区干净 |
 | 原地 | 不隔离，直接在当前目录工作 | 不是 git 仓库的文件夹，或很小的改动 |
+
+用哪种模式没有默认值，由人在新建任务时明确选（§5.11）。
 
 worktree 放在仓库外面的统一目录下（`<数据目录>/worktrees/<项目>/<任务>`），不放进仓库里，避免被工具当成仓库内容扫描。
 
@@ -403,6 +405,18 @@ worktree 放在仓库外面的统一目录下（`<数据目录>/worktrees/<项�
 - **冲突**。合并冲突时回到「待审阅」，提供「让 agent 解决冲突」的按钮，把冲突信息作为一条消息发回会话。
 
 Windows 上的已知坑：删除 worktree 前要先结束它下面的所有子进程（agent、终端、dev server），否则文件被占用删不掉；打开 `core.longpaths`；路径大小写和换行符按仓库自己的设置，不要自作主张改。
+
+**收尾的顺序。** 界面只发一条 `run.finish`，`run` 模块按下面的顺序发命令：
+
+1. `task.move` → 收尾中；
+2. `workspace.finish`：只决定改动的去向（提交、合并），不删任何东西。失败（冲突、主工作区不干净、不在基线分支上）时任务回到待审阅，工作区和 agent 进程都原样留着，可以接着让 agent 解决；
+3. `session.close`：结束 agent 进程；
+4. `workspace.cleanup`：删 worktree，合并或丢弃时连分支一起删。到这一步改动已经有了去向，所以可以强制删；删不掉的目录不算失败，报给界面让人手动处理；
+5. `task.move` → 完成（丢弃时是已取消）。
+
+先合并、后结束 agent，是为了冲突时还能让 agent 接着干；先结束 agent、后清理，是为了目录能删掉。
+
+**现在做到哪了（M1）。** 已经有：worktree 模式和原地模式，用哪种由人在建任务时明确选（§5.11）；对比基线看改动，没提交和没跟踪的文件也算（用一份临时索引，不碰工作区的索引），原地模式在 git 仓库里也能看，对比的是任务开始时的那次提交；合并（squash 或 merge）、只保留分支、丢弃；清理。还没做：分支模式、`git fetch` 和选基线（现在基线就是主工作区当前的 HEAD）、`.worktreeinclude` 和 setup 脚本、推送和开 PR、rebase 合并、行内批注、「让 agent 解决冲突」的按钮（现在要自己在对话里说）。
 
 ### 5.7 组织、设备和派发
 
@@ -525,7 +539,8 @@ AMOTask/
   - 找 git、Claude Code、Codex，检查是否已登录；
   - 从 Claude Code 和 Codex 的本机会话记录里找出最近用过的仓库，列出来让人选一个；
   - 都找到就直接进看板。缺哪一项只提示那一项，并且不拦着人先用已有的。
-- **新建任务只需要一句话**。必填的只有需求和项目。agent、权限、工作区模式、执行设备都有默认值：第一次用内置默认（本机、Worktree、每次询问、检测到的第一个 agent），之后沿用上次的选择。这些收在「更多选项」里，对话框里用一行字显示当前会用什么。
+- **新建任务只需要一句话**。必填的是需求、项目，和「在哪里干活」。agent、权限、执行设备都有默认值：第一次用内置默认（本机、每次询问、检测到的第一个 agent），之后沿用上次的选择。这些收在「更多选项」里，对话框里用一行字显示当前会用什么。
+- **「在哪里干活」是唯一没有默认值的选项**（用户在 2026-12-12 定的）。选了项目就必须在「独立的 worktree」和「直接在项目目录里」之间明确选一个：对话框里用一整块醒目的提醒，不预选、不记上次的选择；没选就点创建，提示创建失败。Host 这边同样把关：`task.create` 带了项目却没带 `workspaceMode` 会被拒绝，所以命令行和以后的 Hub 也绕不过去。系统也不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交），任务失败并说明原因，不会悄悄改成直接在目录里干活。这样做的理由是，agent 会不会直接改项目目录里的文件，后果差别太大，不能让人在不知情的情况下被默认值决定。
 - **团队功能不引入新的安装步骤**。创建组织是应用里的一个按钮，加入组织是邀请码加名字（§5.7）。
 
 衡量标准：从装好应用到第一个任务开始执行，不离开应用，不超过三次点击加一句需求。
@@ -560,7 +575,7 @@ AMOTask/
 
 | 功能 | 优先级 |
 |---|---|
-| 新建任务：只需要写需求、选项目；agent、权限、工作区、设备沿用上次的选择，收在「更多选项」里 | P0 |
+| 新建任务：写需求、选项目、明确选在哪里干活（worktree 或直接在项目目录里，必选，没有默认值）；agent、权限、设备沿用上次的选择，收在「更多选项」里 | P0 |
 | 看板：待办、进行中、待审阅、完成；卡片显示状态、分支、是否在等人 | P0 |
 | 任务页：对话、改动、终端、Git 操作条 | P0 |
 | 「需要你」汇总：所有待审批、待回答的事 | P1 |

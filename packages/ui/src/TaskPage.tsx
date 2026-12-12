@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Answer, Item, ItemOf, Session } from '@amotask/protocol';
+import { ChangesTab, useChanges } from './Changes';
 import { host, keyHint } from './host';
 import { sortItems, useStore } from './store';
 import { Button, Icon } from './ui';
@@ -138,9 +139,10 @@ function ItemView({ item }: { item: Item }) {
   );
 }
 
-function Composer({ session }: { session: Session | undefined }) {
+function Composer({ session, closed }: { session: Session | undefined; closed: boolean }) {
   const [text, setText] = useState('');
-  const idle = session?.status === 'idle';
+  // 任务收尾之后 agent 进程已经结束，不能再接着聊
+  const idle = session?.status === 'idle' && !closed;
   const working = session?.status === 'running';
   const send = async () => {
     if (!session || !idle || !text.trim()) return;
@@ -148,7 +150,9 @@ function Composer({ session }: { session: Session | undefined }) {
     if (r.ok) setText('');
   };
   const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
-  const placeholder = !session
+  const placeholder = closed
+    ? '任务已经结束'
+    : !session
     ? '会话还没开始'
     : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '这个会话已经结束' }[session.status];
   return (
@@ -183,6 +187,8 @@ function Composer({ session }: { session: Session | undefined }) {
 }
 
 export function TaskPage({ taskId }: { taskId: string }) {
+  const task = useStore((s) => s.tasks[taskId]);
+  const [tab, setTab] = useState<'chat' | 'changes'>('chat');
   const sessions = useStore((s) => s.sessions[taskId]);
   const agents = useStore((s) => s.agents);
   const session = sessions?.at(-1);
@@ -197,8 +203,32 @@ export function TaskPage({ taskId }: { taskId: string }) {
     end.current?.scrollIntoView({ block: 'end' });
   }, [items.length, tail]);
 
+  // 工具调用每结束一个、任务状态每变一次，就重新算一遍改动
+  const toolsDone = items.filter((i) => i.kind === 'tool' && i.state !== 'running').length;
+  const refresh = `${toolsDone}:${task?.status}`;
+  const { workspace, changes, problem, reload } = useChanges(taskId, refresh);
+  const tabClass = (on: boolean) => `inline-flex h-9 items-center gap-1.5 border-b-2 [[data-platform=win]_&]:h-10 ${on ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2'}`;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line px-4">
+        <button type="button" aria-current={tab === 'chat' ? 'page' : undefined} onClick={() => setTab('chat')} className={tabClass(tab === 'chat')}>对话</button>
+        <button type="button" aria-current={tab === 'changes' ? 'page' : undefined} onClick={() => setTab('changes')} className={tabClass(tab === 'changes')}>
+          改动
+          {!!changes?.files.length && <span className="inline-flex h-4 items-center rounded-full bg-bubble px-1.5 text-[11px] font-medium leading-none text-fg2">{changes.files.length}</span>}
+        </button>
+        <span className="flex-1" />
+        {workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept') && (
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg3">
+            <span className="min-w-0 truncate font-mono text-fg2">{workspace.branch}</span>来自<span className="font-mono text-fg2">{workspace.baseBranch}</span>
+          </span>
+        )}
+        {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="text-xs text-fg3">直接在项目目录里</span>}
+      </div>
+      {tab === 'changes' && task ? (
+        <ChangesTab task={task} workspace={workspace} changes={changes} refresh={refresh} onDone={reload} />
+      ) : (
+      <>
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
         <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
           {session && (
@@ -209,13 +239,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </span>
           )}
           {items.map((item) => <ItemView key={item.id} item={item} />)}
-          {!items.length && <p className="m-0 text-xs text-fg3">这个任务还没有会话。</p>}
+          {!items.length && problem && <p role="alert" className="m-0 text-red">工作区没准备成，任务没有开始。{problem}</p>}
+          {!items.length && !problem && <p className="m-0 text-xs text-fg3">这个任务还没有会话。</p>}
           <div ref={end} />
         </div>
       </div>
       <div className="px-5 pb-4 pt-3">
-        <div className="mx-auto w-full max-w-[760px]"><Composer session={session} /></div>
+        <div className="mx-auto w-full max-w-[760px]"><Composer session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} /></div>
       </div>
+      </>
+      )}
     </div>
   );
 }

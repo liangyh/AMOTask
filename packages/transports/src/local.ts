@@ -100,7 +100,7 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<LocalS
         }
         if (url.pathname === '/api/query') {
           const seq = k.events.head(); // 先取序号再查，界面从这个序号订阅不会漏
-          const r = k.queries.run(String(body.type), body.params);
+          const r = await k.queries.run(String(body.type), body.params);
           return json(res, 200, r.ok ? { ...r, seq } : r);
         }
         if (url.pathname === '/api/shutdown') {

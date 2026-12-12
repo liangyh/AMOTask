@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { createClaudeAdapter, createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
 import { createKernel, type KernelHandle } from '@amotask/kernel';
-import { projectModule, runModule, sessionModule, taskModule } from '@amotask/modules';
+import { projectModule, runModule, sessionModule, taskModule, workspaceModule } from '@amotask/modules';
 import { defaultDataDir, hostFilePath, readHostFile, tokenFilePath, type HostFile } from '@amotask/protocol/node';
 import { startLocalServer } from '@amotask/transports';
 
@@ -43,7 +44,8 @@ export interface HostOptions {
 export const DEFAULT_PORT = 47600;
 
 export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
-  const dataDir = opts.dataDir ?? defaultDataDir();
+  // 一律用绝对路径：数据目录下的 worktree 路径会交给 git 和 agent，它们的当前目录不是 Host 的
+  const dataDir = resolve(opts.dataDir ?? defaultDataDir());
   mkdirSync(dataDir, { recursive: true });
   const hostFile = hostFilePath(dataDir);
   const tokenFile = tokenFilePath(dataDir);
@@ -69,7 +71,8 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
   const defaultAgent = adapters.find((_, i) => installed[i])?.id ?? adapters.at(-1)!.id;
   const kernel = await createKernel({
     dataDir,
-    modules: [projectModule(), taskModule({ defaultAgent }), sessionModule({ adapters }), runModule()],
+    // 任务的 worktree 放在数据目录下面，不放进项目仓库里
+    modules: [projectModule(), taskModule({ defaultAgent }), sessionModule({ adapters }), workspaceModule({ worktreesDir: join(dataDir, 'worktrees') }), runModule()],
   });
 
   const listen = (port: number) =>
