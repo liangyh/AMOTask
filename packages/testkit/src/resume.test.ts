@@ -195,3 +195,44 @@ test('agent 在等审批时不能插话，要先处理审批', async () => {
   expect(agent.sends).toEqual([]);
   expect((await sessionOf(taskId))[0]).toMatchObject({ status: 'waiting_approval' });
 });
+
+test('放弃一个正在等审批的任务：agent 被停掉，审批标为已取消，之后 agent 再吐的事件不算数', async () => {
+  let late: (e: AgentEvent) => void = () => {};
+  const agent = recorder(true, (_n, push) => {
+    late = push;
+    push({ type: 'approval', ref: 'a', title: '想运行', command: 'npm test' });
+  });
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('会被放弃');
+  const { sessionId, itemId } = (await t.waitFor('approval.requested', (e) => e.payload.taskId === taskId)).payload;
+
+  expect((await t.client.command('run.cancel', { taskId })).ok).toBe(true);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
+  expect((await sessionOf(taskId))[0]).toMatchObject({ status: 'closed' });
+  expect((await t.client.query('session.items', { sessionId })).data.find((i) => i.id === itemId)).toMatchObject({ state: 'cancelled' });
+
+  // 被停掉的 agent 就算还吐出一个「失败」，会话和任务的状态也不会被它改掉
+  const before = (await t.client.query('session.items', { sessionId })).data.length;
+  late({ type: 'turn', outcome: 'failed', error: '进程被杀了' });
+  await new Promise((r) => setTimeout(r, 50));
+  expect((await sessionOf(taskId))[0]).toMatchObject({ status: 'closed' });
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
+  expect((await t.client.query('session.items', { sessionId })).data).toHaveLength(before);
+});
+
+test('放弃还在待办的任务；已取消的任务可以归档，归档后不在任务列表里', async () => {
+  t = await createTestHost({ adapters: [recorder(true, () => {})] });
+  const created = await t.client.command('task.create', { title: '只起了个标题' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+
+  // 没结束的任务不能归档
+  expect(await t.client.command('task.archive', { taskId })).toMatchObject({ ok: false, code: 'not_finished' });
+  expect((await t.client.command('run.cancel', { taskId })).ok).toBe(true);
+  expect((await t.client.query('task.get', { taskId })).data).toMatchObject({ status: 'cancelled', archived: false });
+
+  expect((await t.client.command('task.archive', { taskId })).ok).toBe(true);
+  expect((await t.client.query('task.list', {})).data).toEqual([]);
+  expect((await t.client.query('task.list', { includeArchived: true })).data).toHaveLength(1);
+  expect((await t.client.query('task.get', { taskId })).data).toMatchObject({ archived: true });
+});

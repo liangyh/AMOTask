@@ -227,3 +227,26 @@ test('不是 git 仓库却选了 worktree：任务失败并说明原因，不会
   expect((await t.client.query('workspace.get', { taskId: created.data.taskId })).data).toMatchObject({ mode: 'worktree', status: 'active' });
   expect((await t.client.query('workspace.problem', { taskId: created.data.taskId })).data.reason).toBeNull();
 });
+
+test('放弃一个待审阅的任务：worktree 和分支删掉，改动不保留，任务已取消，会话不能再聊', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  expect(await t.client.command('run.cancel', { taskId })).toEqual({ ok: true, data: { leftover: null } });
+  expect(existsSync(ws.path)).toBe(false);
+  expect(git(repo, 'branch', '--list', ws.branch!)).toBe('');
+  expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+  expect(git(repo, 'status', '--porcelain')).toBe('');
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
+  expect((await t.client.query('workspace.get', { taskId })).data?.status).toBe('discarded');
+  const [s] = (await t.client.query('session.byTask', { taskId })).data;
+  expect(s).toMatchObject({ status: 'closed' });
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: '还在吗' })).toMatchObject({ ok: false, code: 'session_closed' });
+  // 已经结束的任务不能再放弃一次
+  expect(await t.client.command('run.cancel', { taskId })).toMatchObject({ ok: false, code: 'already_finished' });
+});
+
+test('放弃直接在项目目录里干活的任务：已经改过的文件留着，不会被撤销', async () => {
+  const { taskId } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'), 'in_place');
+  expect((await t.client.command('run.cancel', { taskId })).ok).toBe(true);
+  expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
+});

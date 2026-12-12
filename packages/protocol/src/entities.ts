@@ -12,12 +12,13 @@ export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   backlog: ['queued', 'cancelled'],
   queued: ['preparing', 'cancelled'],
   preparing: ['running', 'failed'],
-  running: ['needs_input', 'in_review', 'failed'],
-  needs_input: ['running', 'in_review', 'failed'], // in_review：等人的时候被人叫停
-  in_review: ['running', 'finishing'],
+  // cancelled：人放弃了这个任务。除了正在准备和收尾的那一小会儿，没结束的任务都可以放弃。
+  running: ['needs_input', 'in_review', 'failed', 'cancelled'],
+  needs_input: ['running', 'in_review', 'failed', 'cancelled'], // in_review：等人的时候被人叫停
+  in_review: ['running', 'finishing', 'cancelled'],
   finishing: ['in_review', 'done', 'cancelled'], // cancelled：收尾时选了丢弃
   done: [],
-  failed: ['queued', 'running'], // running：断开的会话重新接上了
+  failed: ['queued', 'running', 'cancelled'], // running：断开的会话重新接上了
   cancelled: [],
 };
 
@@ -34,6 +35,7 @@ export const TaskSchema = z.object({
   agent: z.string(),
   projectId: z.string().nullable(), // 在哪个项目里干活；演示用的假 agent 可以没有
   workspaceMode: WorkspaceModeSchema.nullable().default(null), // 选了项目的任务一定有；没选项目的是 null
+  archived: z.boolean().default(false), // 归档了的任务不在看板上显示
   createdAt: z.number(),
   updatedAt: z.number(),
 });

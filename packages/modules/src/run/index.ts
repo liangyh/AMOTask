@@ -1,5 +1,5 @@
 import { CommandError, type Kernel, type Module } from '@amotask/kernel';
-import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Project, Session, Task, TaskStatus } from '@amotask/protocol';
+import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
 // 它不直接调 task、project、workspace 和 session，只做三件事：听事件、查公开的查询、发命令。
@@ -98,6 +98,29 @@ export function runModule(): Module {
           const r = await begin(task, prompt, step);
           if (!r.ok) throw new CommandError('start_failed', r.message);
           return {};
+        }),
+      );
+
+      // 放弃任务：结束 agent → 丢弃工作区 → 任务标为已取消。和事件处理排在同一条队里，不会和「开始」「收尾」撞上。
+      k.commands.register('run.cancel', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (task.status === 'done' || task.status === 'cancelled') throw new CommandError('already_finished', '这个任务已经结束了');
+          if (task.status === 'preparing' || task.status === 'finishing') throw new CommandError('busy', '任务正在准备或收尾，稍等一下再试');
+          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+
+          await step('close', 'session.close', { taskId: task.id });
+          let leftover: string | null = null;
+          const workspace = await query<Workspace>('workspace.get', { taskId: task.id });
+          if (workspace?.status === 'active') {
+            const discarded = await step('discard', 'workspace.finish', { taskId: task.id, action: 'discard' });
+            if (!discarded.ok) throw new CommandError(discarded.code, discarded.message);
+            const cleaned = await step('cleanup', 'workspace.cleanup', { taskId: task.id });
+            leftover = cleaned.ok ? (cleaned.data as CommandData<'workspace.cleanup'>).leftover : null;
+          }
+          await step('cancelled', 'task.move', { taskId: task.id, status: 'cancelled' });
+          return { leftover };
         }),
       );
 

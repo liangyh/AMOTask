@@ -75,6 +75,11 @@ function apply(e: EventEnvelope) {
       const t = s.tasks[e.payload.task.id];
       return { tasks: { ...s.tasks, [e.payload.task.id]: { ...e.payload.task, status: t?.status ?? e.payload.task.status } } };
     }
+    if (is(e, 'task.archived')) {
+      // 归档了的任务从看板上拿掉；正开着它的话回到看板
+      const { [e.payload.taskId]: _gone, ...tasks } = s.tasks;
+      return { tasks, ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}) };
+    }
     if (is(e, 'task.statusChanged')) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};

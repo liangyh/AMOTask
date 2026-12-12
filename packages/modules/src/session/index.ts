@@ -133,8 +133,13 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
 
       const pump = async (s: SessionRow, l: Live) => {
         try {
-          for await (const e of l.agent.events) onAgentEvent(s, l, e);
+          for await (const e of l.agent.events) {
+            // 这个 agent 已经被摘掉了（会话结束了，或者换了新的 agent）：它之后吐的事件不再算数
+            if (live.get(s.id) !== l) break;
+            onAgentEvent(s, l, e);
+          }
         } catch (err) {
+          if (live.get(s.id) !== l) return;
           console.error(`[session] ${s.id} 的事件流出错`, err);
           onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: err instanceof Error ? err.message : String(err) });
         } finally {
@@ -242,6 +247,11 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
           if (l) {
             live.delete(s.id);
             await l.agent.dispose();
+          }
+          // 还在等人的审批和提问不再需要回答了
+          for (const r of k.db.prepare('SELECT data FROM items WHERE session_id = ?').all(s.id) as { data: string }[]) {
+            const item = JSON.parse(r.data) as Item;
+            if ((item.kind === 'approval' || item.kind === 'question') && item.state === 'pending') updateItem({ ...item, state: 'cancelled' } as Item, ctx.commandId);
           }
           setStatus(s, 'closed', ctx.commandId);
         }

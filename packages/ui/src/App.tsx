@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Board } from './Board';
-import type { WorkspaceMode } from '@amotask/protocol';
+import type { Task, Workspace, WorkspaceMode } from '@amotask/protocol';
 import { host, inShell, isMac, keyHint } from './host';
 import { start, useStore } from './store';
 import { TaskPage } from './TaskPage';
@@ -179,6 +179,53 @@ function NewTask() {
   );
 }
 
+// 放弃任务前的确认。说清楚会丢掉什么：用 worktree 的任务会连改动一起删，直接在项目目录里干活的不会撤销已经改的文件。
+function CancelTask({ task, onClose }: { task: Task; onClose(): void }) {
+  const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void (async () => setWorkspace((await (await host()).query('workspace.get', { taskId: task.id })).data))();
+  }, [task.id]);
+
+  const active = workspace?.status === 'active' ? workspace : null;
+  const working = task.status === 'running' || task.status === 'needs_input';
+  const confirm = async () => {
+    setBusy(true);
+    const r = await (await host()).command('run.cancel', { taskId: task.id });
+    setBusy(false);
+    if (!r.ok) return setError(r.message);
+    if (r.data.leftover) return setError(`任务已放弃，但工作区的目录没能删掉，可以手动删除：${r.data.leftover}`);
+    onClose();
+  };
+  const cancel = <Button onClick={onClose}>不放弃</Button>;
+  const ok = <Button disabled={busy || workspace === undefined} onClick={() => void confirm()} className="text-red">{busy ? '正在处理…' : '放弃任务'}</Button>;
+
+  return (
+    <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/55 p-6" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div role="alertdialog" aria-modal="true" aria-labelledby="ct-title" className="w-full max-w-[460px] overflow-hidden rounded-xl border border-line bg-surface shadow-2xl">
+        <div className="flex flex-col gap-2.5 px-5 pb-4 pt-[18px]">
+          <h1 id="ct-title" className="m-0 text-[15px] font-semibold">放弃「{task.title}」？</h1>
+          <ul className="m-0 flex list-disc flex-col gap-1.5 pl-5 text-fg2">
+            {working && <li>agent 正在干活，会被立刻停掉。</li>}
+            {active?.mode === 'worktree' && (
+              <li>
+                任务的 worktree 和分支 <span className="font-mono text-fg">{active.branch}</span> 会被删掉，<span className="font-semibold text-red">里面的改动不保留，不能恢复</span>。
+              </li>
+            )}
+            {active?.mode === 'in_place' && <li>这个任务是直接在项目目录里改的，已经改过的文件会留在那里，不会被撤销。</li>}
+            <li>任务标为「已取消」，对话记录留着，之后不能再接着聊。</li>
+          </ul>
+          {error && <span role="alert" className="break-all text-xs text-red">{error}</span>}
+        </div>
+        <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+          {isMac ? <>{cancel}{ok}</> : <>{ok}{cancel}</>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const { view, open, tasks, projects, agents, connected, loaded, error, newTaskOpen, setNewTaskOpen } = useStore();
   useEffect(() => {
@@ -196,6 +243,10 @@ export function App() {
   }, [setNewTaskOpen]);
 
   const task = view.name === 'task' ? tasks[view.taskId] : undefined;
+  const [cancelling, setCancelling] = useState<string | null>(null); // 正在确认要不要放弃的任务
+  // 还没结束、也不在准备或收尾中的任务可以放弃；已经结束的可以归档
+  const canCancel = !!task && ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  const canArchive = !!task && (task.status === 'done' || task.status === 'cancelled');
   const waiting = Object.values(tasks).filter((t) => t.status === 'needs_input').length;
   // 在 mac 的桌面壳里，红绿灯压在侧栏左上角，要给它让出位置
   const lights = inShell && isMac;
@@ -248,6 +299,8 @@ export function App() {
             <h1 className="m-0 text-[15px] font-semibold">看板</h1>
           )}
           <span className="flex-1" />
+          {canCancel && <Button kind="ghost" onClick={() => setCancelling(task!.id)}>放弃任务</Button>}
+          {canArchive && <Button kind="ghost" title="从看板上收起来，记录留着" onClick={async () => void (await host()).command('task.archive', { taskId: task!.id })}>归档</Button>}
           {/* Windows 的桌面壳里，右上角是系统画的窗口按钮，要让开 */}
           <div className={inShell && !isMac ? 'mr-[140px]' : ''}>
             <Button kind="primary" hint={keyHint('N')} onClick={() => setNewTaskOpen(true)}>
@@ -267,6 +320,7 @@ export function App() {
         )}
       </main>
       {newTaskOpen && <NewTask />}
+      {cancelling && tasks[cancelling] && <CancelTask task={tasks[cancelling]} onClose={() => setCancelling(null)} />}
     </div>
   );
 }

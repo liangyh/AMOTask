@@ -1,4 +1,5 @@
 import type { Task, TaskStatus } from '@amotask/protocol';
+import { host } from './host';
 import { useStore } from './store';
 import { Empty, StatusLine } from './ui';
 
@@ -31,6 +32,12 @@ function Card({ task }: { task: Task }) {
   );
 }
 
+const isOver = (t: Task) => t.status === 'done' || t.status === 'cancelled';
+async function archiveAll(tasks: Task[]) {
+  const h = await host();
+  for (const t of tasks) await h.command('task.archive', { taskId: t.id });
+}
+
 export function Board() {
   const tasks = useStore((s) => s.tasks);
   const all = Object.values(tasks).sort((a, b) => b.createdAt - a.createdAt);
@@ -45,6 +52,11 @@ export function Board() {
             <div className="flex h-7 items-center gap-2 px-1">
               <h2 className="m-0 text-[13px] font-semibold">{col.name}</h2>
               <span className="text-xs text-fg3">{list.length}</span>
+              <span className="flex-1" />
+              {/* 完成和已取消的任务可以一次收起来；失败的留着，它们还能接着聊或者放弃 */}
+              {col.name === '完成' && list.some(isOver) && (
+                <button type="button" onClick={() => void archiveAll(list.filter(isOver))} className="rounded-ctrl px-1.5 text-xs text-fg3 hover:text-fg">全部归档</button>
+              )}
             </div>
             {list.length ? list.map((t) => <Card key={t.id} task={t} />) : <Empty>没有任务</Empty>}
           </section>

@@ -34,6 +34,11 @@ export const commandDefs = {
     payload: z.object({ taskId: z.string(), title: z.string().min(1).optional(), need: z.string().optional() }),
     result: z.object({}),
   },
+  'task.archive': {
+    // 把已经结束（完成或已取消）的任务从看板上收起来。记录都留着。
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
+  },
   'task.move': {
     payload: z.object({ taskId: z.string(), status: TaskStatusSchema }),
     result: z.object({}),
@@ -54,6 +59,12 @@ export const commandDefs = {
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
     payload: z.object({ taskId: z.string(), prompt: z.string().min(1) }),
     result: z.object({}),
+  },
+  'run.cancel': {
+    // 放弃一个还没结束的任务：结束 agent 进程 → 丢弃工作区（worktree 和任务分支删掉，改动不保留）→ 任务标为已取消。
+    // 直接在项目目录里干活的任务，已经改过的文件不会被撤销。
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({ leftover: z.string().nullable() }),
   },
   'run.finish': {
     // 界面发这一条来收尾。它按顺序做：任务进「收尾中」→ 处理改动的去向 → 结束 agent 进程 → 清理工作区 → 任务完成。
@@ -107,6 +118,7 @@ export const eventDefs = {
   'project.removed': z.object({ projectId: z.string() }),
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),
   'task.updated': z.object({ task: TaskSchema }),
+  'task.archived': z.object({ taskId: z.string() }),
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
   'workspace.ready': z.object({ workspace: WorkspaceSchema }),
   'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),
@@ -141,7 +153,7 @@ export const queryDefs = {
     result: z.object({ files: z.array(ChangedFileSchema), additions: z.number(), deletions: z.number(), uncommitted: z.boolean() }),
   },
   'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },
-  'task.list': { params: z.object({}), result: z.array(TaskSchema) },
+  'task.list': { params: z.object({ includeArchived: z.boolean().optional() }), result: z.array(TaskSchema) },
   'task.get': { params: z.object({ taskId: z.string() }), result: TaskSchema.nullable() },
   'session.byTask': { params: z.object({ taskId: z.string() }), result: z.array(SessionSchema) },
   'session.items': { params: z.object({ sessionId: z.string() }), result: z.array(ItemSchema) },
