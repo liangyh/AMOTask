@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Answer, Item, ItemOf, Session } from '@amotask/protocol';
 import { ChangesTab, useChanges } from './Changes';
 import { host, keyHint } from './host';
+import { Markdown } from './Markdown';
 import { sortItems, useStore } from './store';
 import { Button, Icon } from './ui';
 
@@ -126,7 +127,7 @@ function QuestionCard({ item }: { item: ItemOf<'question'> }) {
 
 function ItemView({ item }: { item: Item }) {
   if (item.kind === 'user') return <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>;
-  if (item.kind === 'agent') return <p className="m-0 whitespace-pre-wrap text-pretty">{item.text}</p>;
+  if (item.kind === 'agent') return <Markdown text={item.text} />;
   if (item.kind === 'notice') return <p className="m-0 text-xs text-fg3">{item.text}</p>;
   if (item.kind === 'approval') return <Approval item={item} />;
   if (item.kind === 'question') return <QuestionCard item={item} />;
@@ -144,15 +145,17 @@ function ItemView({ item }: { item: Item }) {
 type Result = { ok: true } | { ok: false; message: string };
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel, initial = '' }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string }) {
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean }) {
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 任务收尾之后 agent 进程已经结束，不能再接着聊
   // 断开的会话（failed）也能发：发出去会重新接上 agent
   const idle = (session?.status === 'idle' || session?.status === 'failed') && !closed;
-  const canType = (!!onStart || idle) && !busy;
   const working = session?.status === 'running';
+  // agent 支持的话，它干活途中也能发：消息会并进它正在做的这一轮
+  const steering = working && canSteer && !closed;
+  const canType = (!!onStart || idle || steering) && !busy;
   const send = async () => {
     const body = text.trim();
     if (!canType || !body) return;
@@ -171,6 +174,8 @@ function Composer({ session, closed, onStart, agentLabel, initial = '' }: { sess
     ? `写下具体需求和验收标准。发送后 ${agentLabel} 才开始干活`
     : !session
     ? '会话还没开始'
+    : steering
+    ? `${agentLabel} 正在干活。可以直接补充要求，它会在下一步看到…`
     : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '会话断开了。发一条消息接着聊…', closed: '任务已经结束' }[session.status];
   return (
     <div className="flex flex-col gap-2">
@@ -190,9 +195,8 @@ function Composer({ session, closed, onStart, agentLabel, initial = '' }: { sess
         />
         <div className="flex items-center gap-2">
           <span className="flex-1" />
-          {working ? (
-            <Button onClick={() => void stop()}>停下</Button>
-          ) : onStart ? (
+          {working && <Button onClick={() => void stop()}>停下</Button>}
+          {working && !steering ? null : onStart ? (
             <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? '再试一次' : '发送并开始'}</Button>
           ) : (
             <>
@@ -287,7 +291,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </div>
       </div>
       <div className="px-5 pb-4 pt-3">
-        <div className="mx-auto w-full max-w-[760px]"><Composer key={notStarted ? 'start' : 'chat'} session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} initial={notStarted ? task?.need : ''} /></div>
+        <div className="mx-auto w-full max-w-[760px]"><Composer key={notStarted ? 'start' : 'chat'} session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} initial={notStarted ? task?.need : ''} canSteer={agents.find((a) => a.id === session?.agent)?.steer} /></div>
       </div>
       </>
       )}

@@ -51,7 +51,8 @@ function createWindow(addr: HostAddress) {
   win.on('closed', () => (win = null));
   // 界面里的外部链接交给系统浏览器，窗口本身不离开 Host 的地址
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url);
+    // 只把 http 和 https 交给系统打开：对话里的链接是 agent 生成的，别的协议可能会拉起本机的其他程序
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e, url) => {

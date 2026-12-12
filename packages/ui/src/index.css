@@ -55,3 +55,29 @@ textarea::placeholder { color: var(--fg3); }
 /* 在桌面壳里：标题栏区域可以拖动窗口，里面的控件不可拖 */
 .drag { -webkit-app-region: drag; }
 .drag button, .drag a, .drag input, .no-drag { -webkit-app-region: no-drag; }
+
+/* agent 回复里的 Markdown。间距收紧，贴近对话的密度，不做成文档的样子 */
+.md { display: flex; flex-direction: column; gap: 8px; min-width: 0; text-wrap: pretty; overflow-wrap: anywhere; }
+.md :is(p, ul, ol, pre, blockquote, table, hr, h1, h2, h3, h4, h5, h6) { margin: 0; }
+.md :is(h1, h2, h3, h4, h5, h6) { margin-top: 4px; font-weight: 600; line-height: 1.4; }
+.md h1 { font-size: 1.2em; }
+.md h2 { font-size: 1.12em; }
+.md :is(h3, h4, h5, h6) { font-size: 1em; }
+.md :is(ul, ol) { display: flex; flex-direction: column; gap: 3px; padding-left: 20px; }
+/* 全局的样式重置把列表符号去掉了，这里要回来 */
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li::marker { color: var(--fg3); }
+.md li > :is(ul, ol) { margin-top: 3px; }
+.md li > p + p { margin-top: 4px; }
+.md li:has(> input[type='checkbox']) { list-style: none; margin-left: -20px; }
+.md input[type='checkbox'] { margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); }
+.md code { border: 1px solid var(--line); border-radius: 4px; background: var(--field); padding: 0 4px; font-family: var(--font-code); font-size: 0.94em; }
+.md pre { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--field); padding: 8px 12px; line-height: 18px; }
+.md pre code { border: 0; background: none; padding: 0; overflow-wrap: normal; white-space: pre; }
+.md a { color: var(--accent-fg); text-decoration: underline; text-underline-offset: 2px; }
+.md blockquote { border-left: 3px solid var(--line); padding-left: 10px; color: var(--fg2); }
+.md table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.md :is(th, td) { border: 1px solid var(--line); padding: 3px 8px; text-align: left; vertical-align: top; }
+.md th { background: var(--surface); font-weight: 600; }
+.md hr { border: 0; border-top: 1px solid var(--line); }

@@ -82,7 +82,8 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
         if (stopped) return;
         if (decision === 'approve') {
           await tool('运行', 'npm test -- auth', '12 个通过');
-          await say('测试通过，改动已完成，可以审阅了。');
+          // 和真的 agent 一样用 Markdown 回复，演示时能看到列表、行内代码和代码块的样子
+          await say('测试通过，改动已完成，可以审阅了。\n\n**改了什么**\n\n- `src/auth/login.ts`：登录请求失败时最多重试 3 次，间隔逐次加倍\n- 补了对应的单元测试\n\n验证用的命令：\n\n```bash\nnpm test -- auth\n```');
         } else {
           await say('好的，不运行测试。改动已经做完，测试需要你自己跑一下。');
         }

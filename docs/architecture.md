@@ -369,6 +369,8 @@ interface AgentSession {
 - **Codex 的 app-server 要比 Host 活得久**，新 Host 起来后接管它们，Host 重启才不会打断 Codex 会话。Claude 会话空闲时关掉进程，下一条消息用 `resume` 拉起。
 - **断开的会话，发一条消息就接上**（已实现）。会话没有在跑的 agent 进程时（Host 重启过、进程退出了、上次没启动成），`session.send` 会重新起一个 agent，还是同一个会话、同一份会话内容。agent 声明了 `resume` 并且之前报过自己的会话编号，就用它接上原来的对话；否则重新开始，并在会话里明说它不记得前面的内容。任务跟着从「失败」或「待审阅」回到「进行中」。任务收尾时会话被标成 `closed`，之后不能再发。
 - **「本次会话内总是允许」由 agent 自己说放行什么**（已实现）。适配器在审批事件里带一句 `always` 说明，界面才显示这个按钮。Claude 这边用的是 SDK 给的放行建议，原样交回但把生效范围改成只在这次会话里，不写进用户或项目的设置文件；建议里有看不懂的、或会放开太多的内容（比如切到跳过权限的模式），就不提供这个选项。
+- **干活途中插话**（已实现）。适配器声明了 `steer` 的 agent，在它干活途中也能发消息；界面按这个声明决定输入框能不能用，Host 也按它把关。实测 Claude Code 会把途中收到的消息并进当前这一轮，只有一次回合结束，所以不需要额外处理回合。agent 在等审批或提问时不能插话，要先处理它。
+- **agent 的回复按 Markdown 显示，但不全信**。内容是 agent 生成的：不渲染原始 HTML，链接只认 http 和 https（桌面壳也只把这两种交给系统打开），图片不加载、只显示成文字。
 - **需要人批准的 MCP 工具要显式标成要询问**。Codex 的 auto 模式对声明为非破坏性的工具不征求批准。
 - Claude Agent SDK 默认用本机 Claude Code 的登录，不需要用户另外配置 key。用 `pathToClaudeCodeExecutable` 指向用户装的 `claude`，不把它的二进制打进安装包：SDK 是 Anthropic 的专有许可，AMO Studio 和 Orca 都不随包分发。
 - Codex app-server 的方法名随版本变化，以所装版本生成的 schema 为准，适配器启动时先探测版本。AMO Studio 的 `protocol` 包里有从本机 CLI 生成类型的脚本。

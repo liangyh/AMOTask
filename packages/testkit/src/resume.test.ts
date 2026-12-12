@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'vitest';
 import { EventQueue, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
 import { createTestHost, type TestHost } from './index';
 
-// 会话断开之后接着聊，和审批里的「本次会话内总是允许」。
+// 会话断开之后接着聊、审批里的「本次会话内总是允许」、干活途中插话。
 
 let t: TestHost;
 afterEach(async () => {
@@ -12,13 +12,14 @@ afterEach(async () => {
 interface Start { prompt: string; cwd?: string; resume?: string }
 
 // 记下每次启动和每次审批答复的 agent。behave 决定第 n 次启动后吐什么事件。
-function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => void) => void) {
+function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => void) => void, steer = false) {
   const starts: Start[] = [];
+  const sends: string[] = [];
   const responds: { decision: string; note?: string; always?: boolean }[] = [];
   const adapter: AgentAdapter = {
     id: 'rec',
     label: '记录 agent',
-    capabilities: { needsProject: false, questions: false, resume, steer: false },
+    capabilities: { needsProject: false, questions: false, resume, steer },
     probe: async () => ({ installed: true }),
     async start(o) {
       starts.push({ prompt: o.prompt, cwd: o.cwd, resume: o.resume });
@@ -27,7 +28,9 @@ function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => 
       behave(starts.length, (e) => q.push(e));
       return {
         events: q,
-        send: async () => {},
+        send: async (text) => {
+          sends.push(text);
+        },
         respond: async (_ref, decision, opts) => {
           responds.push({ decision, ...opts });
           q.push({ type: 'turn', outcome: 'done' });
@@ -38,7 +41,7 @@ function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => 
       };
     },
   };
-  return Object.assign(adapter, { starts, responds });
+  return Object.assign(adapter, { starts, responds, sends });
 }
 
 const done = (push: (e: AgentEvent) => void) => {
@@ -152,4 +155,43 @@ test('agent 没说会放行什么时，「总是允许」不生效，只当成�
   const item = (await t.client.query('session.items', { sessionId })).data.find((i) => i.id === itemId);
   expect(item).toMatchObject({ state: 'approved' });
   expect(item && 'alwaysAllowed' in item).toBe(false);
+});
+
+test('agent 干活途中插话：支持的 agent 收得到，消息记进会话，任务还是进行中', async () => {
+  // 启动后一直在干活，不结束
+  const agent = recorder(true, (_n, push) => push({ type: 'tool', ref: 't', verb: '读取', target: 'a.ts', state: 'running' }), true);
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('长任务');
+  await t.waitFor('session.itemAppended', (e) => e.payload.item.kind === 'tool');
+  const [s] = await sessionOf(taskId);
+  expect(s).toMatchObject({ status: 'running' });
+
+  expect((await t.client.command('session.send', { sessionId: s!.id, text: '顺便把 b.ts 也改了' })).ok).toBe(true);
+  expect(agent.sends).toEqual(['顺便把 b.ts 也改了']);
+  expect(agent.starts).toHaveLength(1);
+  const items = (await t.client.query('session.items', { sessionId: s!.id })).data;
+  expect(items.at(-1)).toMatchObject({ kind: 'user', text: '顺便把 b.ts 也改了' });
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('running');
+  expect((await t.client.query('agent.list', {})).data[0]).toMatchObject({ steer: true });
+});
+
+test('不支持插话的 agent，干活途中发消息会被拒绝', async () => {
+  const agent = recorder(true, (_n, push) => push({ type: 'tool', ref: 't', verb: '读取', target: 'a.ts', state: 'running' }));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('长任务');
+  await t.waitFor('session.itemAppended', (e) => e.payload.item.kind === 'tool');
+  const [s] = await sessionOf(taskId);
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: '插一句' })).toMatchObject({ ok: false, code: 'cannot_steer' });
+  expect(agent.sends).toEqual([]);
+});
+
+test('agent 在等审批时不能插话，要先处理审批', async () => {
+  const agent = recorder(true, (_n, push) => push({ type: 'approval', ref: 'a', title: '想运行', command: 'npm test' }), true);
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('跑测试');
+  await t.waitFor('approval.requested', (e) => e.payload.taskId === taskId);
+  const [s] = await sessionOf(taskId);
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: '插一句' })).toMatchObject({ ok: false, code: 'waiting_for_you' });
+  expect(agent.sends).toEqual([]);
+  expect((await sessionOf(taskId))[0]).toMatchObject({ status: 'waiting_approval' });
 });

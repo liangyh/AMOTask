@@ -188,6 +188,9 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         if (s.status === 'closed') throw new CommandError('session_closed', '任务已经收尾，这个会话不能再接着聊');
         const l = live.get(s.id);
         if (l) {
+          // agent 正在干活时发消息是插话：要 agent 支持才行。它在等人的时候不能插，先把审批或提问处理掉。
+          if (s.status === 'waiting_approval' || s.status === 'waiting_answer') throw new CommandError('waiting_for_you', 'agent 在等你处理上面的审批或提问，先处理它');
+          if (s.status === 'running' && !adapters.get(s.agent)?.capabilities.steer) throw new CommandError('cannot_steer', '这个 agent 干活途中不能插话，等它做完这一轮再发');
           appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
           setStatus(s, 'running', ctx.commandId);
           void l.agent.send(p.text).catch((e) => onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: String(e) }));
@@ -294,7 +297,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
       agents = await Promise.all(
         [...adapters.values()].map(async (a) => {
           const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
-          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject };
+          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, steer: a.capabilities.steer };
         }),
       );
 

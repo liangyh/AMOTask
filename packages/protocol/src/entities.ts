@@ -82,6 +82,7 @@ export const AgentInfoSchema = z.object({
   version: z.string().optional(),
   detail: z.string().optional(),
   needsProject: z.boolean(), // 要在一个项目目录里才能干活
+  steer: z.boolean().default(false), // 干活途中能插话
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;
 
