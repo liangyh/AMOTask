@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve, sep } from 'node:path';
-import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
-import type { ChangedFile, Workspace } from '@amotask/protocol';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { CommandError, cleanOutput, killTree, migrate, spawnShell, type Kernel, type Module } from '@amotask/kernel';
+import type { ChangedFile, PrepStep, Workspace } from '@amotask/protocol';
 
 // workspace 模块：任务的工作区。按建任务时选的方式，给任务建一个分支和一个 worktree，或者直接用项目目录；
 // 算改动，收尾时合并、保留或丢弃，并清理。它不知道 agent，也不知道任务的状态机。
@@ -51,6 +52,85 @@ function git(cwd: string, args: string[], env: Record<string, string> = {}): Pro
 }
 const tryGit = (cwd: string, args: string[]) => git(cwd, args).then((s) => s.trim(), () => null);
 
+// 能取消的 git：git fetch 可能要等网络，取消时把它停掉
+function gitAbortable(cwd: string, args: string[], signal: AbortSignal, timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout, signal, maxBuffer: 32 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(new GitError(args, stderr || err.message));
+      else resolve(stdout);
+    });
+  });
+}
+
+// 把一串路径从标准输入交给 git（路径可能很多，放在命令行上会超长）。git check-ignore 一个都不匹配时退出码是 1，不算错
+function gitStdin(cwd: string, args: string[], input: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', args, { cwd, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d: Buffer) => (out += d.toString('utf8')));
+    child.stderr.on('data', (d: Buffer) => (err += d.toString('utf8')));
+    child.on('error', reject);
+    child.on('close', (code) => (code === 0 || code === 1 ? resolve(out) : reject(new GitError(args, err))));
+    child.stdin.end(input);
+  });
+}
+
+// 把项目目录里被 git 忽略、又写在复制清单里的文件或目录复制到 worktree（比如 .env）。清单的写法和 .gitignore 一样。
+// 只复制真的被 git 忽略的：还没提交的新文件不算。用异步复制，大目录也不会卡住 Host。
+async function copyIgnored(from: string, to: string, patterns: string, signal: AbortSignal): Promise<string[]> {
+  const dir = mkdtempSync(join(tmpdir(), 'amotask-include-'));
+  try {
+    const list = join(dir, 'include');
+    writeFileSync(list, `${patterns}\n`);
+    // 符合清单、又没被跟踪的；整个目录都符合时只算一项（目录名带 /）
+    const matched = (await git(from, ['ls-files', '-z', '--others', '--ignored', '--directory', `--exclude-from=${list}`])).split('\0').filter(Boolean);
+    if (!matched.length) return [];
+    const ignored = (await gitStdin(from, ['check-ignore', '-z', '--stdin'], `${matched.join('\0')}\0`)).split('\0').filter(Boolean);
+    const copied: string[] = [];
+    for (const rel of ignored) {
+      if (signal.aborted) break;
+      const name = rel.replace(/\/$/, '');
+      await mkdir(dirname(join(to, name)), { recursive: true });
+      await cp(join(from, name), join(to, name), { recursive: true, force: true, verbatimSymlinks: true });
+      copied.push(name);
+    }
+    return copied;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// 在 worktree 里跑项目的 setup 脚本（比如 npm install）。超过时间就停掉；取消时连子进程一起停
+const SETUP_MINUTES = 20;
+const SETUP_LOG = 64 * 1024; // setup 的输出只留最后这么多
+function runSetup(script: string, cwd: string, env: Record<string, string>, signal: AbortSignal, onOutput: (text: string) => void): Promise<{ code: number | null; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = spawnShell(script, { cwd, env });
+    let timedOut = false;
+    let ended = false;
+    const stop = () => killTree(child);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, SETUP_MINUTES * 60_000);
+    signal.addEventListener('abort', stop, { once: true });
+    const add = (d: Buffer) => onOutput(cleanOutput(d.toString('utf8')));
+    child.stdout?.on('data', add);
+    child.stderr?.on('data', add);
+    const end = (code: number | null, error?: string) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', stop);
+      if (error) onOutput(`\n${error}\n`);
+      resolve({ code, timedOut });
+    };
+    child.on('error', (e) => end(null, e.message));
+    child.on('close', (code) => end(code));
+  });
+}
+
 // 分支名里只留英文、数字和连字符；标题是中文时就只用任务编号。
 // 太长时在单词边界截断，不截出半个词（clean-up-deprecated-feature-flags → clean-up-deprecated-feature）
 export const slug = (title: string) => {
@@ -83,8 +163,15 @@ const systemOpen: Opener = (kind, path) => {
 export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?: GhRunner }): Module {
   // 必须是绝对路径：git worktree add 是在项目仓库里执行的，相对路径会被建到仓库里面去
   const worktreesDir = resolve(opts.worktreesDir);
+  // 正在准备工作区的任务：取消时用它停掉正在跑的 git fetch 或 setup 脚本
+  const preparing = new Map<string, AbortController>();
+  // setup 脚本正在跑时的输出（跑完存进数据库）
+  const liveLogs = new Map<string, string>();
   return {
     name: 'workspace',
+    async stop() {
+      for (const c of preparing.values()) c.abort();
+    },
     setup(k: Kernel) {
       migrate(k.db, 'workspace', [
         `CREATE TABLE workspaces (
@@ -100,7 +187,14 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         )`,
         `CREATE TABLE workspace_problems (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL)`,
         `ALTER TABLE workspaces ADD COLUMN pr_url TEXT`,
+        `CREATE TABLE workspace_prep (task_id TEXT PRIMARY KEY, steps TEXT NOT NULL, log TEXT NOT NULL, running INTEGER NOT NULL)`,
       ]);
+      // 上次 Host 退出时还在准备的，现在已经不在跑了
+      k.db.prepare('UPDATE workspace_prep SET running = 0 WHERE running = 1').run();
+      const savePrep = (taskId: string, steps: PrepStep[], log: string) =>
+        k.db
+          .prepare('INSERT INTO workspace_prep (task_id, steps, log, running) VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET steps = excluded.steps, log = excluded.log, running = excluded.running')
+          .run(taskId, JSON.stringify(steps), log, preparing.has(taskId) ? 1 : 0);
       const get = (taskId: string) => k.db.prepare('SELECT * FROM workspaces WHERE task_id = ?').get(taskId) as Row | undefined;
       const need = (taskId: string): Row => {
         const r = get(taskId);
@@ -162,10 +256,95 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           let { branch, path } = named(name);
           if (name !== short && (await taken(branch, path))) ({ branch, path } = named(`${name}-${short}`));
           mkdirSync(join(worktreesDir, basename(p.repoPath)), { recursive: true });
+
+          // 准备分四步，每一步发 workspace.progress，界面上看得到进行到哪了；能随时取消（workspace.cancelPrepare）
+          const ctrl = new AbortController();
+          preparing.set(p.taskId, ctrl);
+          const steps: PrepStep[] = (['fetch', 'worktree', 'copy', 'setup'] as const).map((step) => ({ step, state: 'pending', detail: '' }));
+          let log = '';
+          const mark = (step: PrepStep['step'], state: PrepStep['state'], detail = '') => {
+            Object.assign(steps.find((s) => s.step === step)!, { state, detail });
+            savePrep(p.taskId, steps, log);
+            ctx.emit('workspace.progress', { taskId: p.taskId, steps: steps.map((s) => ({ ...s })) });
+          };
+          let created = false;
+          // 取消：停在哪一步就把哪一步标成取消；建了一半的 worktree 和分支删掉，不留东西，下次重新来
+          const cancelled = async (step: PrepStep['step']): Promise<never> => {
+            if (created) {
+              await tryGit(p.repoPath, ['worktree', 'remove', '--force', path]);
+              await tryGit(p.repoPath, ['branch', '-D', branch]);
+              if (existsSync(path) && path.startsWith(worktreesDir + sep)) rmSync(path, { recursive: true, force: true });
+            }
+            mark(step, 'cancelled');
+            throw new CommandError('cancelled', '准备已取消，任务回到了待办。');
+          };
+          const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
           try {
-            await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
-          } catch (e) {
-            fail(`建 worktree 失败：${e instanceof Error ? e.message : String(e)}`);
+            // 1. 拉取远端：只更新远端引用，不动本地分支（主工作区可能正检出着它）。本地落后时说清楚，任务照样从本地的开始
+            const remote = await tryGit(p.repoPath, ['remote', 'get-url', 'origin']);
+            if (!remote) mark('fetch', 'skipped', '项目没有远端');
+            else if (p.fetch === false) mark('fetch', 'skipped', '项目设置里关掉了');
+            else {
+              mark('fetch', 'running');
+              const fetched = await gitAbortable(p.repoPath, ['fetch', '--quiet', '--no-tags', 'origin', ...(baseBranch ? [baseBranch] : [])], ctrl.signal, 30_000).then(() => true, () => false);
+              if (ctrl.signal.aborted) await cancelled('fetch');
+              if (!fetched) mark('fetch', 'warn', baseBranch ? `连不上远端，任务从本地的 ${baseBranch} 开始` : '连不上远端');
+              else {
+                const behind = baseBranch ? Number(await tryGit(p.repoPath, ['rev-list', '--count', `${head}..refs/remotes/origin/${baseBranch}`])) || 0 : 0;
+                if (behind) mark('fetch', 'warn', `本地的 ${baseBranch} 比远端落后 ${behind} 个提交。任务从本地的 ${baseBranch} 开始；想从最新的开始，先在项目目录里 git pull`);
+                else mark('fetch', 'done', baseBranch ? `本地的 ${baseBranch} 已经是最新的` : '');
+              }
+            }
+
+            // 2. 建分支和 worktree
+            if (ctrl.signal.aborted) await cancelled('worktree');
+            mark('worktree', 'running');
+            try {
+              await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
+              created = true;
+            } catch (e) {
+              mark('worktree', 'failed', msg(e));
+              fail(`建 worktree 失败：${msg(e)}`);
+            }
+            mark('worktree', 'done', branch);
+
+            // 3. 复制被 git 忽略的文件：项目里的 .worktreeinclude 加上项目设置里写的
+            if (ctrl.signal.aborted) await cancelled('copy');
+            const includeFile = join(top!, '.worktreeinclude');
+            const patterns = [existsSync(includeFile) ? readFileSync(includeFile, 'utf8') : '', p.include ?? ''].join('\n').trim();
+            if (!patterns) mark('copy', 'skipped', '没有要复制的（项目里没有 .worktreeinclude，项目设置里也没写）');
+            else {
+              mark('copy', 'running');
+              try {
+                const copied = await copyIgnored(top!, path, patterns, ctrl.signal);
+                if (ctrl.signal.aborted) await cancelled('copy');
+                if (copied.length) mark('copy', 'done', `复制了 ${copied.length} 项：${copied.slice(0, 5).join('、')}${copied.length > 5 ? ' 等' : ''}`);
+                else mark('copy', 'skipped', '项目目录里没有符合清单的被忽略文件');
+              } catch (e) {
+                if (e instanceof CommandError) throw e;
+                mark('copy', 'warn', `复制时出错：${msg(e)}`);
+              }
+            }
+
+            // 4. setup 脚本：没跑成功标成 failed，但不挡着任务，agent 照样开始，缺什么可以让它补
+            if (ctrl.signal.aborted) await cancelled('setup');
+            const script = p.setup?.trim();
+            if (!script) mark('setup', 'skipped', '项目设置里没写 setup 脚本');
+            else {
+              mark('setup', 'running');
+              const env = { AMOTASK_PROJECT_PATH: top!, AMOTASK_WORKSPACE_PATH: path, AMOTASK_BRANCH: branch };
+              const r = await runSetup(script, path, env, ctrl.signal, (text) => {
+                log = (log + text).slice(-SETUP_LOG);
+                liveLogs.set(p.taskId, log);
+              });
+              if (ctrl.signal.aborted) await cancelled('setup');
+              if (r.code === 0) mark('setup', 'done', '跑完了');
+              else mark('setup', 'failed', r.timedOut ? `超过 ${SETUP_MINUTES} 分钟没跑完，已经停掉。任务照样开始` : `没跑成功（退出码 ${r.code ?? '—'}）。任务照样开始，缺什么可以让 agent 补上`);
+            }
+          } finally {
+            preparing.delete(p.taskId);
+            liveLogs.delete(p.taskId);
+            savePrep(p.taskId, steps, log);
           }
           w = { ...w, mode: 'worktree', path, branch };
         }
@@ -306,6 +485,19 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
       });
 
       k.queries.register('workspace.list', () => (k.db.prepare('SELECT * FROM workspaces ORDER BY created_at').all() as unknown as Row[]).map(toWorkspace));
+
+      k.commands.register('workspace.cancelPrepare', 'workspace', async (p) => {
+        const c = preparing.get(p.taskId);
+        if (!c) throw new CommandError('not_preparing', '这个任务现在没在准备工作区');
+        c.abort();
+        return {};
+      });
+
+      k.queries.register('workspace.preparation', (p) => {
+        const r = k.db.prepare('SELECT * FROM workspace_prep WHERE task_id = ?').get(p.taskId) as { steps: string; log: string } | undefined;
+        if (!r) return null;
+        return { steps: JSON.parse(r.steps) as PrepStep[], log: liveLogs.get(p.taskId) ?? r.log, running: preparing.has(p.taskId) };
+      });
 
       k.queries.register('workspace.problem', (p) => {
         const r = k.db.prepare('SELECT reason FROM workspace_problems WHERE task_id = ?').get(p.taskId) as { reason: string } | undefined;

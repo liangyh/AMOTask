@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
 import { newId, type Project, type ProjectGit } from '@amotask/protocol';
@@ -13,8 +13,12 @@ const git = (cwd: string, args: string[]): Promise<string | null> =>
   });
 
 async function inspect(path: string): Promise<ProjectGit> {
-  const none: ProjectGit = { isGit: false, hasCommits: false, current: null, defaultBranch: null, branches: [], remote: null };
-  if (!existsSync(path) || (await git(path, ['rev-parse', '--show-toplevel'])) === null) return none;
+  const none: ProjectGit = { isGit: false, hasCommits: false, current: null, defaultBranch: null, branches: [], remote: null, worktreeInclude: null };
+  const top = existsSync(path) ? await git(path, ['rev-parse', '--show-toplevel']) : null;
+  if (top === null) return none;
+  // 项目里的 .worktreeinclude（只读，给项目设置里显示）
+  const includeFile = join(top, '.worktreeinclude');
+  const worktreeInclude = existsSync(includeFile) ? readFileSync(includeFile, 'utf8') : null;
   const [head, current, list, remote, originHead] = await Promise.all([
     git(path, ['rev-parse', '--verify', '-q', 'HEAD']),
     git(path, ['symbolic-ref', '--short', '-q', 'HEAD']),
@@ -26,11 +30,13 @@ async function inspect(path: string): Promise<ProjectGit> {
   // 远端说了默认分支就用它（本地也得有这个分支）；没说就猜 main、master
   const fromRemote = originHead?.replace(/^origin\//, '');
   const defaultBranch = [fromRemote, 'main', 'master'].find((b) => b && branches.includes(b)) ?? null;
-  return { isGit: true, hasCommits: !!head, current: current || null, defaultBranch, branches, remote: remote || null };
+  return { isGit: true, hasCommits: !!head, current: current || null, defaultBranch, branches, remote: remote || null, worktreeInclude };
 }
 
-interface Row { id: string; name: string; path: string; is_git: number; created_at: number }
-const toProject = (r: Row): Project => ({ id: r.id, name: r.name, path: r.path, isGit: r.is_git === 1, createdAt: r.created_at });
+interface Row { id: string; name: string; path: string; is_git: number; created_at: number; setup_script: string; include: string; fetch: number }
+const toProject = (r: Row): Project => ({
+  id: r.id, name: r.name, path: r.path, isGit: r.is_git === 1, createdAt: r.created_at, setupScript: r.setup_script ?? '', include: r.include ?? '', fetch: r.fetch !== 0,
+});
 
 export function projectModule(): Module {
   return {
@@ -44,6 +50,9 @@ export function projectModule(): Module {
           is_git INTEGER NOT NULL,
           created_at INTEGER NOT NULL
         )`,
+        `ALTER TABLE projects ADD COLUMN setup_script TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE projects ADD COLUMN include TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE projects ADD COLUMN fetch INTEGER NOT NULL DEFAULT 1`,
       ]);
 
       k.commands.register('project.add', 'project', (p, ctx) => {
@@ -54,13 +63,23 @@ export function projectModule(): Module {
         const had = k.db.prepare('SELECT * FROM projects WHERE path = ?').get(path) as Row | undefined;
         if (had) return { projectId: had.id };
         const project: Project = {
-          id: newId('proj'), name: p.name?.trim() || basename(path), path, isGit: existsSync(join(path, '.git')), createdAt: Date.now(),
+          id: newId('proj'), name: p.name?.trim() || basename(path), path, isGit: existsSync(join(path, '.git')), createdAt: Date.now(), setupScript: '', include: '', fetch: true,
         };
         k.db
           .prepare('INSERT INTO projects (id, name, path, is_git, created_at) VALUES (?, ?, ?, ?, ?)')
           .run(project.id, project.name, project.path, project.isGit ? 1 : 0, project.createdAt);
         ctx.emit('project.added', { project });
         return { projectId: project.id };
+      });
+
+      // 项目设置只记在这里，不往项目目录里写东西
+      k.commands.register('project.configure', 'project', (p, ctx) => {
+        const r = k.db.prepare('SELECT * FROM projects WHERE id = ?').get(p.projectId) as Row | undefined;
+        if (!r) throw new CommandError('not_found', `没有项目 ${p.projectId}`);
+        const next: Row = { ...r, setup_script: p.setupScript ?? r.setup_script, include: p.include ?? r.include, fetch: p.fetch === undefined ? r.fetch : p.fetch ? 1 : 0 };
+        k.db.prepare('UPDATE projects SET setup_script = ?, include = ?, fetch = ? WHERE id = ?').run(next.setup_script, next.include, next.fetch, r.id);
+        ctx.emit('project.updated', { project: toProject(next) });
+        return {};
       });
 
       // 只是从列表里拿掉，不动磁盘上的任何东西

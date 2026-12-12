@@ -32,26 +32,36 @@ export function runModule(): Module {
 
       type Step = <T extends CommandType>(name: string, type: T, payload: CommandPayload<T>) => Promise<CommandResult<T>>;
 
-      // 开始一个任务：排队 → 准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
-      // 没开始成时任务标为失败，并把原因带回去。
-      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; attachments?: string[] } = {}): Promise<{ ok: true } | { ok: false; message: string }> => {
+      // 开始一个任务：（调用方已经把任务移到「准备中」）准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
+      // 准备工作区可能要很久（git fetch、复制文件、setup 脚本），这段不排在事件队列里，免得别的任务的状态变化跟着等；
+      // 前后改任务状态、启动会话还是排在队里。没开始成时任务标为失败；人取消了准备，任务回到待办。
+      type Begun = { ok: true } | { ok: false; code: string; message: string };
+      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; attachments?: string[] } = {}): Promise<Begun> => {
         const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
-        await move('queued');
-        await move('preparing');
-        // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录
+        // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录；worktree 带上项目设置
         let cwd: string | undefined;
         const project = t.projectId ? await query<Project>('project.get', { projectId: t.projectId }) : null;
         if (project) {
-          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place', ...(t.baseBranch ? { base: t.baseBranch } : {}), ...(t.number ? { number: t.number } : {}) });
+          const prepared = await step('prepare', 'workspace.prepare', {
+            taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place',
+            ...(t.baseBranch ? { base: t.baseBranch } : {}), ...(t.number ? { number: t.number } : {}),
+            setup: project.setupScript, include: project.include, fetch: project.fetch,
+          });
           if (!prepared.ok) {
-            await move('failed');
-            return { ok: false, message: prepared.message };
+            await serial(() => move(prepared.code === 'cancelled' ? 'backlog' : 'failed'));
+            return { ok: false, code: prepared.code, message: prepared.message };
           }
           cwd = (prepared.data as CommandData<'workspace.prepare'>).path;
         }
-        const started = await step('start', 'session.start', { taskId: t.id, agent: t.agent, prompt, ...(cwd ? { cwd } : {}), ...extra });
-        await move(started.ok ? 'running' : 'failed');
-        return started.ok ? { ok: true } : { ok: false, message: started.message };
+        return serial(async (): Promise<Begun> => {
+          const started = await step('start', 'session.start', { taskId: t.id, agent: t.agent, prompt, ...(cwd ? { cwd } : {}), ...extra });
+          await move(started.ok ? 'running' : 'failed');
+          return started.ok ? { ok: true } : { ok: false, code: started.code, message: started.message };
+        });
+      };
+      const queueUp = async (t: Task, step: Step) => {
+        await step('move-queued', 'task.move', { taskId: t.id, status: 'queued' });
+        await step('move-preparing', 'task.move', { taskId: t.id, status: 'preparing' });
       };
 
       const handle = async (e: EventEnvelope) => {
@@ -59,8 +69,10 @@ export function runModule(): Module {
         const move = (taskId: string, status: TaskStatus) => on(`move-${status}`, 'task.move', { taskId, status });
 
         if (is(e, 'task.created') && e.payload.autoStart) {
-          // 建任务时就给了需求的（命令行、以后的派发）：直接开始
-          await begin(e.payload.task, e.payload.task.need, on);
+          // 建任务时就给了需求的（命令行、以后的派发）：直接开始。准备工作区不占着队列，所以这里不等它
+          const task = e.payload.task;
+          await queueUp(task, on);
+          void begin(task, task.need, on).catch((err) => console.error('[run] 开始任务出错', err));
         } else if (is(e, 'session.statusChanged')) {
           // 会话在等人（审批或提问）→ 任务「等你」；人答完了 → 回到进行中；审阅时追加要求 → 也回到进行中
           const { taskId, status } = e.payload;
@@ -96,22 +108,25 @@ export function runModule(): Module {
       };
 
       // 发起人在任务里发出第一条具体需求：这时任务才真的开始，agent 才第一次收到内容
-      k.commands.register('run.start', 'run', (p, ctx) =>
-        serial(async () => {
-          const task = await taskOf(p.taskId);
-          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+      k.commands.register('run.start', 'run', async (p, ctx) => {
+        const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+        const prompt = p.prompt.trim();
+        // 检查、记下需求、移到准备中：一起排在队里，连点两下也只会开始一次
+        const task = await serial(async () => {
+          const t = await taskOf(p.taskId);
+          if (!t) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
           // 待办的任务可以开始；上次没开始成、连会话都没有的失败任务可以再试一次
-          const sessions = (await query<Session[]>('session.byTask', { taskId: task.id })) ?? [];
-          const retry = task.status === 'failed' && !sessions.length;
-          if (task.status !== 'backlog' && !retry) throw new CommandError('already_started', '这个任务已经开始过了');
-          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
-          const prompt = p.prompt.trim();
-          await step('need', 'task.update', { taskId: task.id, need: prompt });
-          const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
-          if (!r.ok) throw new CommandError('start_failed', r.message);
-          return {};
-        }),
-      );
+          const sessions = (await query<Session[]>('session.byTask', { taskId: t.id })) ?? [];
+          const retry = t.status === 'failed' && !sessions.length;
+          if (t.status !== 'backlog' && !retry) throw new CommandError('already_started', '这个任务已经开始过了');
+          await step('need', 'task.update', { taskId: t.id, need: prompt });
+          await queueUp(t, step);
+          return t;
+        });
+        const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
+        if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
+        return {};
+      });
 
       // 让 agent 起草提交信息：就是在任务的会话里问它一句，等这一轮结束时取它的回答（见上面 turnCompleted 的处理）。
       // 问的话和它的回答都留在对话里，看得见。

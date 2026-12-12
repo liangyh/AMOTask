@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema } from './entities';
+import { AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -15,6 +15,11 @@ export const commandDefs = {
   'project.add': {
     payload: z.object({ path: z.string().min(1), name: z.string().optional() }),
     result: z.object({ projectId: z.string() }),
+  },
+  'project.configure': {
+    // 改项目设置：setup 脚本、要复制的被忽略文件、开始前要不要 git fetch。只记在 AMOTask 里，不往项目目录里写东西
+    payload: z.object({ projectId: z.string(), setupScript: z.string().max(20_000).optional(), include: z.string().max(20_000).optional(), fetch: z.boolean().optional() }),
+    result: z.object({}),
   },
   'project.remove': {
     payload: z.object({ projectId: z.string() }),
@@ -56,7 +61,8 @@ export const commandDefs = {
   'workspace.prepare': {
     // 给任务准备工作区。按 mode 来，不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交）就失败
     // number：任务编号，分支名和 worktree 目录用它（task/12-login-retry）；不给就用任务 id 的前几位
-    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional(), number: z.number().int().positive().optional() }),
+    // setup、include、fetch 是项目设置（只对 worktree 有用）。准备的每一步发 workspace.progress；可以用 workspace.cancelPrepare 取消，取消时建了一半的 worktree 和分支会删掉
+    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional(), number: z.number().int().positive().optional(), setup: z.string().optional(), include: z.string().optional(), fetch: z.boolean().optional() }),
     result: z.object({ path: z.string() }),
   },
   'workspace.finish': {
@@ -89,6 +95,11 @@ export const commandDefs = {
     // deleteRemote：合并之后连远端 origin 上的同名分支一起删（只对合并有用）。删不掉不算收尾失败，原因放在 remoteError 里
     payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional(), keepBranch: z.boolean().optional(), deleteRemote: z.boolean().optional() }),
     result: z.object({ leftover: z.string().nullable(), remoteError: z.string().nullable().optional() }),
+  },
+  'workspace.cancelPrepare': {
+    // 取消正在准备的工作区：停掉正在跑的 git fetch 或 setup 脚本，删掉建了一半的 worktree 和分支，任务回到待办
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
   },
   'workspace.open': {
     // 在这台设备上打开任务干活的目录：用文件管理器，或者开一个终端窗口停在那里
@@ -154,6 +165,9 @@ export const commandDefs = {
 export const eventDefs = {
   'project.added': z.object({ project: ProjectSchema }),
   'project.removed': z.object({ projectId: z.string() }),
+  'project.updated': z.object({ project: ProjectSchema }),
+  // 准备工作区时每一步的进展（setup 脚本的输出不在这里，用 workspace.preparation 取）
+  'workspace.progress': z.object({ taskId: z.string(), steps: z.array(PrepStepSchema) }),
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),
   'task.updated': z.object({ task: TaskSchema }),
   'task.archived': z.object({ taskId: z.string() }),
@@ -202,6 +216,8 @@ export const queryDefs = {
   // 所有任务的工作区，看板卡片上显示分支用
   'workspace.list': { params: z.object({}), result: z.array(WorkspaceSchema) },
   // 工作区没准备成的原因，给任务页显示；没出过问题就是 null
+  // 准备工作区的过程：每一步的状态，和 setup 脚本的输出（只留最后一段）。没准备过是 null
+  'workspace.preparation': { params: z.object({ taskId: z.string() }), result: z.object({ steps: z.array(PrepStepSchema), log: z.string(), running: z.boolean() }).nullable() },
   'workspace.problem': { params: z.object({ taskId: z.string() }), result: z.object({ reason: z.string().nullable() }) },
   'workspace.changes': {
     params: z.object({ taskId: z.string() }),

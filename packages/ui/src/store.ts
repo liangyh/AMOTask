@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, ModelOption, Project, QueryResult, Session, Task, Workspace } from '@amotask/protocol';
+import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, ModelOption, PrepStep, Project, QueryResult, Session, Task, Workspace } from '@amotask/protocol';
 import { host } from './host';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
@@ -19,6 +19,8 @@ interface State {
   error: string | null;
   view: View;
   newTaskOpen: boolean;
+  projectSettings: string | null; // 打开着哪个项目的设置
+  prep: Record<string, PrepStep[]>; // 准备工作区的进度，按任务（收到 workspace.progress 才有）
   tasks: Record<string, Task>; // 看板上的任务
   archived: Record<string, Task>; // 归档了的任务：打开「已归档」时才去取
   projects: Record<string, Project>;
@@ -35,6 +37,7 @@ interface State {
   items: Record<string, Record<string, Versioned<Item>>>; // 按会话
   open(view: View): void;
   setNewTaskOpen(open: boolean): void;
+  setProjectSettings(projectId: string | null): void;
   setQuery(q: string): void;
   setProjectFilter(id: string): void;
   loadTask(taskId: string): Promise<void>;
@@ -65,6 +68,8 @@ export const useStore = create<State>((set, get) => ({
   error: null,
   view: { name: 'board' },
   newTaskOpen: false,
+  projectSettings: null,
+  prep: {},
   tasks: {},
   archived: {},
   projects: {},
@@ -85,6 +90,7 @@ export const useStore = create<State>((set, get) => ({
     if (view.name === 'task') void get().loadTask(view.taskId);
   },
   setNewTaskOpen: (newTaskOpen) => set({ newTaskOpen }),
+  setProjectSettings: (projectSettings) => set({ projectSettings }),
   // 搜索结果显示在看板上
   setQuery: (query) => set((s) => ({ query, ...(query && s.view.name !== 'board' ? { view: { name: 'board' as const } } : {}) })),
   setProjectFilter: (projectFilter) => set({ projectFilter, view: { name: 'board' } }),
@@ -169,6 +175,8 @@ function apply(e: EventEnvelope) {
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};
     }
     if (is(e, 'project.added')) return { projects: { ...s.projects, [e.payload.project.id]: e.payload.project } };
+    if (is(e, 'project.updated')) return { projects: { ...s.projects, [e.payload.project.id]: e.payload.project } };
+    if (is(e, 'workspace.progress')) return { prep: { ...s.prep, [e.payload.taskId]: e.payload.steps } };
     if (is(e, 'project.removed')) {
       const { [e.payload.projectId]: _gone, ...rest } = s.projects;
       return { projects: rest };

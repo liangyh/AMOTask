@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Answer, Item, ItemOf, ModelOption, Session, Task, Workspace } from '@amotask/protocol';
+import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
 import { ChangesTab, useChanges } from './Changes';
 import { host, isMac, keyHint } from './host';
-import { formatDate, t, tr } from './i18n';
+import { formatDate, t, tr, type MsgKey } from './i18n';
 import { Markdown } from './Markdown';
 import { TerminalTab } from './Terminal';
 import { Header } from './Shell';
 import { prettyModel, sortItems, useStore, useTask, useTilde, type TaskTab } from './store';
-import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, STATUS, deviceIcon, order, type IconName } from './ui';
+import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
 
@@ -216,6 +216,86 @@ function blocks(items: Item[]): Block[] {
   return out;
 }
 
+// ---------- 准备工作区 ----------
+const PREP_LABEL: Record<PrepStep['step'], MsgKey> = { fetch: 'prep.fetch', worktree: 'prep.worktree', copy: 'prep.copy', setup: 'prep.setup' };
+function StepMark({ state }: { state: PrepStep['state'] }) {
+  if (state === 'done') return <span className="flex text-green"><Icon name="check" size={14} /></span>;
+  if (state === 'warn') return <span className="flex text-accent-fg"><Icon name="info" size={14} /></span>;
+  if (state === 'failed') return <span className="flex text-red"><Icon name="x" size={14} /></span>;
+  if (state === 'running') return <span className="flex size-3.5 items-center justify-center"><span className="size-2 animate-pulse rounded-full bg-accent-fg" /></span>;
+  if (state === 'skipped' || state === 'cancelled') return <span className="flex size-3.5 items-center justify-center text-fg3">–</span>;
+  return <span className="flex size-3.5 items-center justify-center"><Ring /></span>;
+}
+
+// 准备工作区的过程。准备中：一步步显示，能取消，setup 在跑时自动展开它的输出。
+// 准备完了：只在有要注意的事（本地分支落后、连不上远端、setup 没跑成功）时留一张卡片；取消了就说一句怎么重来
+function Preparation({ task }: { task: Task }) {
+  const live = useStore((s) => s.prep[task.id]);
+  const [prep, setPrep] = useState<{ steps: PrepStep[]; log: string; running: boolean } | null>(null);
+  const [showLog, setShowLog] = useState<boolean | null>(null); // null：跟着走（setup 在跑就展开）
+  const [cancelling, setCancelling] = useState(false);
+  const logBox = useRef<HTMLPreElement>(null);
+  const preparing = task.status === 'preparing';
+  // 准备中每秒取一次（主要是 setup 的输出）；步骤的变化另外有事件实时推过来
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      const r = await (await host()).query('workspace.preparation', { taskId: task.id }).then((x) => x.data, () => null);
+      if (alive) setPrep(r);
+    };
+    void load();
+    const timer = preparing ? setInterval(() => void load(), 1000) : undefined;
+    if (!preparing) setCancelling(false);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [task.id, preparing]);
+  const log = prep?.log ?? '';
+  useEffect(() => {
+    if (logBox.current) logBox.current.scrollTop = logBox.current.scrollHeight;
+  }, [log]);
+
+  const steps = (preparing ? (live ?? prep?.steps) : (prep?.steps ?? live)) ?? [];
+  if (!steps.length) return preparing ? <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('prep.title')}…</p> : null;
+  const warns = steps.filter((s) => s.state === 'warn' || s.state === 'failed');
+  if (!preparing && steps.some((s) => s.state === 'cancelled')) return task.status === 'backlog' ? <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('prep.cancelledHint')}</p> : null;
+  if (!preparing && !warns.length) return null;
+  const setupRunning = steps.some((s) => s.step === 'setup' && s.state === 'running');
+  const logOpen = showLog ?? (preparing && setupRunning);
+  const cancel = async () => {
+    setCancelling(true);
+    const r = await (await host()).command('workspace.cancelPrepare', { taskId: task.id });
+    if (!r.ok) setCancelling(false);
+  };
+  return (
+    <div className="flex flex-col gap-2.5 rounded-card border border-line bg-surface px-3.5 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 font-semibold">{preparing ? t('prep.title') : t('prep.doneTitle')}</span>
+        {task.projectId && <Button small kind="ghost" icon="gear" onClick={() => useStore.getState().setProjectSettings(task.projectId!)}>{t('prep.settings')}</Button>}
+        {preparing && <Button small disabled={cancelling} onClick={() => void cancel()}>{cancelling ? t('prep.cancelling') : t('prep.cancel')}</Button>}
+      </div>
+      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+        {(preparing ? steps : warns).map((s) => (
+          <li key={s.step} className="flex gap-2">
+            <span className="mt-[3px]"><StepMark state={s.state} /></span>
+            <span className="flex min-w-0 flex-col">
+              <span className={s.state === 'pending' || s.state === 'skipped' ? 'text-fg3' : ''}>{t(PREP_LABEL[s.step])}</span>
+              {s.detail && <span className={`break-words text-[length:var(--fs2)] ${s.state === 'warn' ? 'text-fg2' : s.state === 'failed' ? 'text-red' : 'text-fg3'}`}>{s.detail}</span>}
+            </span>
+          </li>
+        ))}
+      </ul>
+      {log && (
+        <div className="flex flex-col gap-1.5">
+          <button type="button" onClick={() => setShowLog(!logOpen)} className="w-fit rounded-ctrl text-[length:var(--fs2)] text-accent-fg hover:underline">{logOpen ? t('prep.hideLog') : t('prep.showLog')}</button>
+          {logOpen && <pre ref={logBox} className="m-0 max-h-56 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-2.5 py-2 font-mono text-xs leading-5 text-fg2">{log}</pre>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------- 图片 ----------
 // 消息里附的图片：显示成小缩略图。图片本身向 Host 取一次，记在这里
 const imageCache = new Map<string, Promise<string | null>>();
@@ -266,8 +346,8 @@ const modeLabel = (id: string) => ({ default: t('mode.default'), acceptEdits: t(
 export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: string[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false }: {
-  session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean;
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false }: {
+  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean;
 }) {
   const [text, setText] = useState(initial);
   const [picked, setPicked] = useState<Picked[]>([]);
@@ -316,7 +396,9 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
   const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
     ? t('composer.closed')
-    : busy
+    : preparing
+      ? t('composer.preparing', { agent: agentLabel })
+      : busy
       ? t('composer.starting')
       : onStart
         ? t('composer.firstNeed', { agent: agentLabel })
@@ -537,7 +619,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const usingModel = session?.activeModel ? prettyModel(session.activeModel) : session?.model ? modelLabel(session.model, modelList) : null;
   const [startModel, setStartModel] = useState('');
   const [startMode, setStartMode] = useState('');
-  const start = async (text: string, attachments?: string[]) =>
+  // 开始任务。人在准备过程中点了取消，不算出错：输入框里的话留着，再发一次就重新准备
+  const start = async (text: string, attachments?: string[]): Promise<Result> => {
+    const r = await runStart(text, attachments);
+    return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
+  };
+  const runStart = async (text: string, attachments?: string[]) =>
     (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0] ? { permissionMode: startMode } : {}) });
   const [tuneError, setTuneError] = useState<string | null>(null);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
@@ -629,6 +716,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               { label: t('task.rename'), icon: 'pencil', onSelect: () => setEditing(true) },
               { label: t('task.openFolder'), icon: 'folder', disabled: !workspace, onSelect: () => void openIn('folder') },
               { label: t('task.openTerminal'), icon: 'terminal', disabled: !workspace, onSelect: () => void openIn('terminal') },
+              ...(task.projectId ? [{ label: t('task.projectSettings'), icon: 'gear' as const, onSelect: () => useStore.getState().setProjectSettings(task.projectId!) }] : []),
               'sep',
               ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.archive', { taskId }))() }] : []),
               ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
@@ -681,6 +769,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
         <>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
             <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
+              {/* 准备中还没有会话：先把发出去的需求显示出来 */}
+              {!items.length && task.status === 'preparing' && task.need && <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{task.need}</div>}
+              <Preparation task={task} />
               {blocks(items).map((b) => {
                 if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}{usingModel && ` · ${usingModel}`}</span>;
                 if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
@@ -706,7 +797,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   <span className="text-fg2">{t('task.notStartedBody', { agent: agentLabel })}</span>
                 </div>
               )}
-              {!items.length && !problem && !notStarted && sessions !== undefined && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
+              {!items.length && !problem && !notStarted && sessions !== undefined && task.status !== 'preparing' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
               <div ref={end} />
             </div>
           </div>
@@ -721,6 +812,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 initial={notStarted ? task.need : ''}
                 canSteer={agents.find((a) => a.id === session?.agent)?.steer}
                 canAttach={agentInfo?.images}
+                preparing={task.status === 'preparing'}
                 tuning={{
                   models: modelOptions,
                   modes,

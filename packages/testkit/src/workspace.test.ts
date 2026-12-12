@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -259,7 +259,7 @@ test('项目的 git 情况是现查的：分支、当前分支、有没有提交
   const p = await t.client.command('project.add', { path: repo });
   if (!p.ok) throw new Error(p.message);
   expect((await t.client.query('project.git', { projectId: p.data.projectId })).data).toEqual({
-    isGit: true, hasCommits: true, current: 'main', defaultBranch: 'main', branches: ['dev', 'main'], remote: null,
+    isGit: true, hasCommits: true, current: 'main', defaultBranch: 'main', branches: ['dev', 'main'], remote: null, worktreeInclude: null,
   });
   // 之后把 .git 删了，再查就是「不是 git 仓库」，不用重新添加项目
   rmSync(join(repo, '.git'), { recursive: true, force: true });
@@ -480,4 +480,117 @@ test('合并后删远端分支：远端连不上时合并照样完成，只报�
   if (!r.ok) throw new Error(r.message);
   expect(r.data.remoteError).toBeTruthy();
   expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+});
+
+// 建一个只起了标题的任务，用 run.start 开始（不等它，方便中途看进度、取消）
+async function startTask(projectId: string, need = 'Add retry to login') {
+  const created = await t.client.command('task.create', { title: need, projectId, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  return { taskId: created.data.taskId, started: t.client.command('run.start', { taskId: created.data.taskId, prompt: need }) };
+}
+const win = process.platform === 'win32';
+
+test('项目配置：开始前 git fetch（本地落后时说清楚），复制被忽略的文件，跑 setup 脚本；每一步都有进度', async () => {
+  const origin = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-origin-')));
+  const other = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-other-')));
+  try {
+    // 被忽略的文件：.env 写在项目的 .worktreeinclude 里，node_modules 写在项目设置里；secret.txt 被忽略但没写，不复制
+    writeFileSync(join(repo, '.gitignore'), '.env\nnode_modules/\nsecret.txt\n');
+    writeFileSync(join(repo, '.worktreeinclude'), '.env\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'ignore');
+    git(origin, 'init', '-q', '--bare', '-b', 'main');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', '-u', 'origin', 'main');
+    // 别人往远端推了一个提交，本地的 main 落后一个
+    git(other, 'clone', '-q', origin, '.');
+    git(other, 'config', 'user.email', 'o@example.com');
+    git(other, 'config', 'user.name', 'O');
+    writeFileSync(join(other, 'remote.txt'), 'x\n');
+    git(other, 'add', '-A');
+    git(other, 'commit', '-q', '-m', 'remote change');
+    git(other, 'push', '-q', 'origin', 'main');
+    writeFileSync(join(repo, '.env'), 'TOKEN=dev\n');
+    writeFileSync(join(repo, 'secret.txt'), 'no\n');
+    mkdirSync(join(repo, 'node_modules', 'pkg'), { recursive: true });
+    writeFileSync(join(repo, 'node_modules', 'pkg', 'index.js'), 'ok\n');
+    // 没被忽略、也没提交的新文件：就算写进清单也不复制
+    writeFileSync(join(repo, 'draft.txt'), 'draft\n');
+
+    t = await createTestHost({ adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))] });
+    const p = await t.client.command('project.add', { path: repo });
+    if (!p.ok) throw new Error(p.message);
+    const setup = win ? 'echo hello-setup && if exist .env (exit 0) else (exit 1)' : 'echo hello-setup from "$(basename "$AMOTASK_PROJECT_PATH")" && test -f .env';
+    expect((await t.client.command('project.configure', { projectId: p.data.projectId, setupScript: setup, include: 'node_modules/\ndraft.txt\n' })).ok).toBe(true);
+    expect((await t.client.query('project.get', { projectId: p.data.projectId })).data).toMatchObject({ setupScript: setup, include: 'node_modules/\ndraft.txt\n', fetch: true });
+    expect((await t.client.query('project.git', { projectId: p.data.projectId })).data?.worktreeInclude).toBe('.env\n');
+
+    const { taskId, started } = await startTask(p.data.projectId);
+    expect((await started).ok).toBe(true);
+    await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+    const ws = (await t.client.query('workspace.get', { taskId })).data!;
+    const prep = (await t.client.query('workspace.preparation', { taskId })).data!;
+    expect(prep.running).toBe(false);
+    expect(prep.steps.map((s) => [s.step, s.state])).toEqual([['fetch', 'warn'], ['worktree', 'done'], ['copy', 'done'], ['setup', 'done']]);
+    expect(prep.steps[0]!.detail).toContain('落后 1 个提交');
+    expect(prep.steps[2]!.detail).toContain('2 项');
+    expect(prep.log).toContain('hello-setup');
+    if (!win) expect(prep.log).toContain(`from ${basename(repo)}`);
+    expect(readFileSync(join(ws.path, '.env'), 'utf8')).toBe('TOKEN=dev\n');
+    expect(existsSync(join(ws.path, 'node_modules', 'pkg', 'index.js'))).toBe(true);
+    expect(existsSync(join(ws.path, 'secret.txt'))).toBe(false);
+    expect(existsSync(join(ws.path, 'draft.txt'))).toBe(false);
+    // 本地分支没被动过：任务从本地的 main 开始
+    expect(git(ws.path, 'log', '-1', '--format=%s', 'HEAD')).toBe('ignore');
+    // 进度一步步发了出来
+    expect(t.events.filter((e) => e.type === 'workspace.progress' && (e.payload as { taskId: string }).taskId === taskId).length).toBeGreaterThanOrEqual(8);
+  } finally {
+    rmSync(origin, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  }
+});
+
+test('项目配置：setup 脚本没跑成功不挡着任务，agent 照样开始；直接在项目目录里干活时不跑 setup', async () => {
+  t = await createTestHost({ adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  await t.client.command('project.configure', { projectId: p.data.projectId, setupScript: 'echo broken && exit 3' });
+  const { taskId, started } = await startTask(p.data.projectId);
+  expect((await started).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  const prep = (await t.client.query('workspace.preparation', { taskId })).data!;
+  expect(prep.steps.map((s) => [s.step, s.state])).toEqual([['fetch', 'skipped'], ['worktree', 'done'], ['copy', 'skipped'], ['setup', 'failed']]);
+  expect(prep.steps[3]!.detail).toContain('退出码 3');
+  expect(prep.log).toContain('broken');
+
+  const inPlace = await t.client.command('task.create', { title: 'in place', projectId: p.data.projectId, workspaceMode: 'in_place' });
+  if (!inPlace.ok) throw new Error(inPlace.message);
+  expect((await t.client.command('run.start', { taskId: inPlace.data.taskId, prompt: 'go' })).ok).toBe(true);
+  expect((await t.client.query('workspace.preparation', { taskId: inPlace.data.taskId })).data).toBeNull();
+});
+
+test('项目配置：准备到一半可以取消，建了一半的 worktree 和分支删掉，任务回到待办；之后可以重新开始', async () => {
+  t = await createTestHost({ adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  await t.client.command('project.configure', { projectId: p.data.projectId, setupScript: win ? 'ping -n 31 127.0.0.1 >nul' : 'sleep 30' });
+  const { taskId, started } = await startTask(p.data.projectId);
+  await t.waitFor('workspace.progress', (e) => e.payload.taskId === taskId && e.payload.steps.some((s) => s.step === 'setup' && s.state === 'running'), 20000);
+  expect((await t.client.query('workspace.preparation', { taskId })).data?.running).toBe(true);
+  expect((await t.client.command('workspace.cancelPrepare', { taskId })).ok).toBe(true);
+  expect(await started).toMatchObject({ ok: false, code: 'cancelled' });
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'backlog');
+  // 没留东西：worktree 目录和任务分支都没了
+  expect(git(repo, 'branch', '--list', 'task/*')).toBe('');
+  expect(existsSync(join(t.dataDir, 'worktrees', basename(repo), '1'))).toBe(false);
+  expect((await t.client.query('workspace.get', { taskId })).data).toBeNull();
+  expect((await t.client.query('workspace.preparation', { taskId })).data?.steps.find((s) => s.step === 'setup')?.state).toBe('cancelled');
+  // 不在准备时取消：说清楚
+  expect(await t.client.command('workspace.cancelPrepare', { taskId })).toMatchObject({ ok: false, code: 'not_preparing' });
+
+  // 改掉 setup 再开始一次，正常走完
+  await t.client.command('project.configure', { projectId: p.data.projectId, setupScript: '' });
+  expect((await t.client.command('run.start', { taskId, prompt: 'again' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  expect((await t.client.query('workspace.get', { taskId })).data?.branch).toBe('task/1-add-retry-to-login');
 });

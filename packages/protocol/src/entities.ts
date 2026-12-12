@@ -11,7 +11,7 @@ export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   backlog: ['queued', 'cancelled'],
   queued: ['preparing', 'cancelled'],
-  preparing: ['running', 'failed'],
+  preparing: ['running', 'failed', 'backlog'], // backlog：人取消了准备，任务回到待办
   // cancelled：人放弃了这个任务。除了正在准备和收尾的那一小会儿，没结束的任务都可以放弃。
   running: ['needs_input', 'in_review', 'failed', 'cancelled'],
   needs_input: ['running', 'in_review', 'failed', 'cancelled'], // in_review：等人的时候被人叫停
@@ -50,8 +50,21 @@ export const ProjectSchema = z.object({
   path: z.string(),
   isGit: z.boolean(),
   createdAt: z.number(),
+  // 项目设置，只用在「独立的 worktree」上（直接在项目目录里干活时不动这些）：
+  setupScript: z.string().default(''), // 建好 worktree 之后在里面跑的命令，比如 npm install；空的就不跑
+  include: z.string().default(''), // 要从项目目录复制到 worktree 的被 git 忽略的文件，写法和 .gitignore 一样；和项目里的 .worktreeinclude 一起算
+  fetch: z.boolean().default(true), // 开始前先 git fetch，看本地的基线分支是不是落后了
 });
 export type Project = z.infer<typeof ProjectSchema>;
+
+// 准备工作区的一步：拉取远端、建分支和 worktree、复制被忽略的文件、跑 setup 脚本
+export const PrepStepSchema = z.object({
+  step: z.enum(['fetch', 'worktree', 'copy', 'setup']),
+  // warn：要提醒一下（连不上远端、本地分支落后、复制出错），不挡着任务；failed：这一步没成（setup 脚本出错也算，但它不挡着任务）
+  state: z.enum(['pending', 'running', 'done', 'skipped', 'warn', 'failed', 'cancelled']),
+  detail: z.string().default(''),
+});
+export type PrepStep = z.infer<typeof PrepStepSchema>;
 
 // 任务的工作区：任务在哪个目录、哪个分支上干活
 export const WorkspaceSchema = z.object({
@@ -114,6 +127,7 @@ export const ProjectGitSchema = z.object({
   defaultBranch: z.string().nullable(), // 远端的默认分支，没有远端时猜 main 或 master
   branches: z.array(z.string()), // 本地分支
   remote: z.string().nullable(), // origin 的地址
+  worktreeInclude: z.string().nullable().default(null), // 项目里 .worktreeinclude 的内容；没有这个文件是 null
 });
 export type ProjectGit = z.infer<typeof ProjectGitSchema>;
 

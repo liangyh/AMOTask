@@ -5,7 +5,7 @@ import { remember } from './prefs';
 import { Header, PageTitle } from './Shell';
 import { useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
-import { Button, Dot, Empty, Icon, Popup, Seg, StatusLine, useMinuteTick } from './ui';
+import { Button, Dot, Empty, Icon, IconButton, Popup, Seg, StatusLine, useMinuteTick } from './ui';
 
 // 看板，照设计稿的 board.mjs：四列，卡片上有项目、agent、标题、分支、一行状态；在等人的卡片底下多一条琥珀色，写着要批准或回答什么。
 
@@ -202,6 +202,7 @@ export function BoardPage() {
       />
       <div className={`flex shrink-0 flex-wrap items-center gap-2 pt-2.5 ${pad}`}>
         <Popup small icon="folder" label={t('board.filterProject')} value={projectFilter} options={projectOptions} onChange={setProjectFilter} />
+        {projectFilter && <IconButton icon="gear" label={t('nav.projectSettings')} title={t('nav.projectSettings')} onClick={() => useStore.getState().setProjectSettings(projectFilter)} />}
         {q && (
           <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg2">
             {t('board.searchResult', { query: query.trim(), n: all.length })}

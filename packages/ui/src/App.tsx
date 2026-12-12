@@ -4,6 +4,7 @@ import { BoardPage } from './Board';
 import { InboxPage } from './Inbox';
 import { t } from './i18n';
 import { NewTask } from './NewTask';
+import { ProjectSettings } from './ProjectSettings';
 import { SettingsPage, SettingsWindow } from './Settings';
 import { Shell, addProject, openSettings, pickProjectFolder } from './Shell';
 import { start, useStore } from './store';
@@ -18,6 +19,7 @@ export function App() {
   const archived = useStore((s) => s.archived);
   const loaded = useStore((s) => s.loaded);
   const error = useStore((s) => s.error);
+  const projectSettings = useStore((s) => s.projectSettings);
   const newTaskOpen = useStore((s) => s.newTaskOpen);
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const [welcomed, setWelcomed] = useState(isWelcomed());
@@ -74,6 +76,7 @@ export function App() {
       {addError && <div role="alert" className="shrink-0 border-b border-line bg-red-soft px-4 py-1.5 text-[length:var(--fs2)] text-red">{addError}</div>}
       {task ? <TaskPage key={task.id} taskId={task.id} /> : view.name === 'settings' ? <SettingsPage /> : view.name === 'archived' ? <ArchivedPage /> : view.name === 'inbox' ? <InboxPage /> : <BoardPage />}
       {newTaskOpen && <NewTask />}
+      {projectSettings && <ProjectSettings projectId={projectSettings} onClose={() => useStore.getState().setProjectSettings(null)} />}
     </Shell>
   );
 }

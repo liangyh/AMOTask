@@ -65,10 +65,12 @@ export function PageTitle({ children }: { children: ReactNode }) {
   return <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold">{children}</h1>;
 }
 
-function NavItem({ icon, label, active, badge, count, trail, onClick, title }: {
+// action：鼠标移上去（或键盘移到这一行）时在右边出现的小按钮，比如项目设置；出现时盖住数字
+function NavItem({ icon, label, active, badge, count, trail, onClick, title, action }: {
   icon: IconName; label: string; active?: boolean; badge?: number; count?: number; trail?: ReactNode; onClick(): void; title?: string;
+  action?: { icon: IconName; label: string; onClick(): void };
 }) {
-  return (
+  const row = (
     <button
       type="button"
       title={title}
@@ -81,9 +83,24 @@ function NavItem({ icon, label, active, badge, count, trail, onClick, title }: {
       <span className={`flex ${active ? 'text-accent-fg' : 'text-fg3'}`}><Icon name={icon} /></span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {!!badge && <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[9px] bg-amber-solid px-[5px] text-[11px] font-semibold leading-none text-on-amber">{badge}</span>}
-      {!!count && <span className={`text-[length:var(--fs2)] ${active ? 'text-fg2' : 'text-fg3'}`}>{count}</span>}
+      {!!count && <span className={`text-[length:var(--fs2)] ${active ? 'text-fg2' : 'text-fg3'} ${action ? 'group-hover:invisible group-focus-within:invisible' : ''}`}>{count}</span>}
       {trail}
     </button>
+  );
+  if (!action) return row;
+  return (
+    <div className="group relative flex shrink-0 flex-col">
+      {row}
+      <button
+        type="button"
+        aria-label={action.label}
+        title={action.label}
+        onClick={action.onClick}
+        className={`absolute top-1/2 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-[5px] text-fg3 opacity-0 hover:text-fg focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 ${isMac ? 'right-1' : 'right-2'}`}
+      >
+        <Icon name={action.icon} size={13} />
+      </button>
+    </div>
   );
 }
 
@@ -127,6 +144,7 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
           active={view.name === 'board' && projectFilter === p.id}
           count={Object.values(tasks).filter((x) => x.projectId === p.id).length}
           onClick={() => setProjectFilter(projectFilter === p.id ? '' : p.id)}
+          action={{ icon: 'gear', label: t('nav.projectSettings'), onClick: () => useStore.getState().setProjectSettings(p.id) }}
         />
       ))}
       {!list.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
