@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { hostname } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import type { Kernel, Module } from '@amotask/kernel';
 import type { DeviceInfo } from '@amotask/protocol';
 
@@ -22,7 +22,7 @@ export function deviceModule(opts: { dataDir: string; version: string }): Module
     name: 'device',
     setup(k: Kernel) {
       k.queries.register('device.info', (): DeviceInfo => ({
-        name: hostname(), platform: process.platform, arch: process.arch, dataDir: opts.dataDir, version: opts.version, git, gh,
+        name: hostname(), platform: process.platform, arch: process.arch, dataDir: opts.dataDir, version: opts.version, git, gh, home: homedir(),
       }));
     },
     async start() {

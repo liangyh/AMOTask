@@ -3,7 +3,7 @@ import { inShell, isMac, type ShellPrefs } from './host';
 import { t } from './i18n';
 import { getAppearance, remember, setAppearance, type Appearance } from './prefs';
 import { Header, PageTitle } from './Shell';
-import { useStore } from './store';
+import { useStore, useTilde } from './store';
 import { Button, Icon, Mono, Popup, Ring, type IconName } from './ui';
 
 // 设置，照设计稿的 settings.mjs。macOS 是单独的偏好设置窗口（顶上一排图标标签，标签在左、控件在右）；
@@ -36,12 +36,14 @@ function useAppearance(): [Appearance, (a: Appearance) => void] {
 function useDefaultAgent(): [string, (id: string) => void, { value: string; label: string }[]] {
   const agents = useStore((s) => s.agents);
   const usable = agents.filter((a) => a.installed);
-  const [agent, setAgent] = useState(() => usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '');
-  return [agent, (id) => { setAgent(id); remember.set('agent', id); }, usable.map((a) => ({ value: a.id, label: a.label }))];
+  // 只记人选过的；显示的值每次现算。设置窗口打开时 agent 列表还没取到，不能在一开始就定下来（那样会一直是空的）
+  const [picked, setPicked] = useState(() => remember.get('agent'));
+  const agent = usable.find((a) => a.id === picked)?.id ?? usable[0]?.id ?? '';
+  return [agent, (id) => { setPicked(id); remember.set('agent', id); }, usable.map((a) => ({ value: a.id, label: a.label }))];
 }
 
-// 这台电脑上检测到了什么：git 和各个 agent
-function Detected() {
+// 这台电脑上检测到了什么：agent 放在 Agent 那里；git、gh 这些工具单独一块
+function Detected({ show }: { show: 'agents' | 'tools' }) {
   const agents = useStore((s) => s.agents);
   const device = useStore((s) => s.device);
   const row = (ok: boolean, name: string, detail: string, first?: boolean) => (
@@ -54,14 +56,20 @@ function Detected() {
   return (
     // Windows 的设置页里和上下的卡片一样用控件圆角
     <div className={`overflow-hidden border border-line bg-surface ${isMac ? 'rounded-card' : 'rounded-ctrl'}`}>
-      {row(!!device?.git.installed, 'Git', !device ? '…' : device.git.installed ? (device.git.version ?? '') : t('settings.gitMissing'), true)}
-      {agents.map((a) =>
+      {show === 'tools' && (
+        <>
+          {row(!!device?.git.installed, 'Git', !device ? '…' : device.git.installed ? (device.git.version ?? '') : t('settings.gitMissing'), true)}
+          {row(!!device?.gh.installed, 'GitHub CLI（gh）', !device ? '…' : device.gh.installed ? (device.gh.version ?? '') : t('settings.ghMissing'))}
+        </>
+      )}
+      {show === 'agents' && agents.map((a, i) =>
         row(
           a.installed && a.login !== 'none',
           a.label,
           !a.installed
             ? (a.detail ?? t('settings.agentMissing'))
             : [a.version && a.version !== '0' ? a.version : '', a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? t('welcome.notLoggedIn', { agent: a.label }) : a.detail].filter(Boolean).join(' · '),
+          i === 0,
         ),
       )}
     </div>
@@ -94,6 +102,7 @@ function MacPane() {
   const [agent, setAgent, agentOptions] = useDefaultAgent();
   const [prefs, setPref] = useShellPrefs();
   const device = useStore((s) => s.device);
+  const tilde = useTilde();
   const tabBtn = (key: 'general' | 'agent', icon: IconName, label: string) => (
     <button type="button" aria-pressed={tab === key} onClick={() => setTab(key)} className={`no-drag flex min-w-16 flex-col items-center gap-[3px] rounded-[6px] px-2 pb-[5px] pt-1.5 text-[11px] ${tab === key ? 'bg-sel text-accent-fg' : 'text-fg2 hover:text-fg'}`}>
       <Icon name={icon} size={20} />
@@ -153,10 +162,11 @@ function MacPane() {
                 {row(t('settings.notify'), <div className="flex flex-col gap-0.5">{tick(t('settings.notifyTick'), prefs.notify, (v) => setPref('notify', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.notifyHint')}</span></div>)}
               </>
             )}
+            {row(t('settings.tools'), <Detected show="tools" />, true)}
             {row(
               t('settings.dataDir'),
               <div className="flex flex-wrap items-center gap-2.5">
-                <Mono className="break-all text-fg2">{device?.dataDir ?? '…'}</Mono>
+                <Mono className="break-all text-fg2">{device ? tilde(device.dataDir) : '…'}</Mono>
                 {window.amotask?.revealDataDir && <Button small onClick={() => void window.amotask?.revealDataDir?.()}>{t('settings.revealMac')}</Button>}
               </div>,
             )}
@@ -165,7 +175,7 @@ function MacPane() {
         ) : (
           <div className="flex flex-col gap-[18px] pb-6 pl-6 pr-14 pt-[26px]">
             {row(t('settings.defaultAgent'), <div className="flex flex-col gap-1.5"><span className="w-fit"><Popup label={t('settings.defaultAgent')} value={agent} onChange={setAgent} options={agentOptions} /></span><span className="text-[length:var(--fs2)] text-fg3">{t('settings.defaultAgentHint')}</span></div>)}
-            {row(t('settings.detected'), <Detected />, true)}
+            {row(t('settings.detectedAgents'), <Detected show="agents" />, true)}
           </div>
         )}
       </div>
@@ -188,6 +198,7 @@ function WinPage() {
   const [agent, setAgent, agentOptions] = useDefaultAgent();
   const [prefs, setPref] = useShellPrefs();
   const device = useStore((s) => s.device);
+  const tilde = useTilde();
   const group = (text: string) => <h2 className="m-0 mt-3 text-[length:var(--fs)] font-semibold">{text}</h2>;
   const card = (icon: IconName, title: string, desc: ReactNode, control?: ReactNode, extra?: ReactNode) => (
     <div className="rounded-ctrl border border-line bg-surface">
@@ -244,9 +255,11 @@ function WinPage() {
         )}
         {group('Agent')}
         {card('spark', t('settings.defaultAgent'), t('settings.defaultAgentHint'), <Popup label={t('settings.defaultAgent')} value={agent} onChange={setAgent} options={agentOptions} />)}
-        <Detected />
+        <Detected show="agents" />
+        {group(t('settings.tools'))}
+        <Detected show="tools" />
         {group(t('settings.data'))}
-        {card('folder', t('settings.dataDir'), <Mono className="break-all">{device?.dataDir ?? '…'}</Mono>, window.amotask?.revealDataDir ? <Button onClick={() => void window.amotask?.revealDataDir?.()}>{t('settings.revealWin')}</Button> : undefined)}
+        {card('folder', t('settings.dataDir'), <Mono className="break-all">{device ? tilde(device.dataDir) : '…'}</Mono>, window.amotask?.revealDataDir ? <Button onClick={() => void window.amotask?.revealDataDir?.()}>{t('settings.revealWin')}</Button> : undefined)}
         <p className="m-0 mt-3 text-[length:var(--fs2)] text-fg3">{t('settings.about', { version: device?.version ?? '…', device: device?.name ?? '…' })}</p>
       </div>
     </div>

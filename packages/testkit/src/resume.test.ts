@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from 'vitest';
-import { EventQueue, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
+import { EventQueue, normalizeModels, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
 import { createTestHost, type TestHost } from './index';
 
 // 会话断开之后接着聊、审批里的「本次会话内总是允许」、干活途中插话。
 
 let t: TestHost;
+// 有的测试不起 Host（只测整理规则），收尾时没起就不停
 afterEach(async () => {
-  await t.stop();
+  await (t as TestHost | undefined)?.stop();
+  t = undefined as unknown as TestHost;
 });
 
 interface Start { prompt: string; cwd?: string; resume?: string }
@@ -383,4 +385,103 @@ test('附上图片：先上传拿编号，发消息时带上，agent 收到图�
   expect(row.payload).toBe('{}');
   // 找不到的图片、不支持图片的 agent：都报错
   expect(await t.client.command('session.send', { sessionId: s!.id, text: 'x', attachments: ['att_nope'] })).toMatchObject({ ok: false, code: 'not_found' });
+});
+
+test('搜索会话内容：人和 agent 说过的话能找到，一个任务一条；agent 报上来的实际模型记在会话上', async () => {
+  const agent = recorder(true, (_n, push) => {
+    push({ type: 'session', sessionRef: 'ref-1', model: 'claude-opus-5-5' });
+    push({ type: 'message', ref: 'm1', text: '已经把重试的间隔改成指数退避了', done: true });
+    done(push);
+  });
+  t = await createTestHost({ adapters: [agent] });
+  const created = await t.client.command('task.create', { title: '搜索' });
+  if (!created.ok) throw new Error(created.message);
+  expect((await t.client.command('run.start', { taskId: created.data.taskId, prompt: '登录接口偶发 502，加上重试' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'in_review');
+  expect((await t.client.query('session.search', { text: '指数退避' })).data).toEqual([{ taskId: created.data.taskId, text: '已经把重试的间隔改成指数退避了' }]);
+  expect((await t.client.query('session.search', { text: '502' })).data.map((h) => h.taskId)).toEqual([created.data.taskId]);
+  expect((await t.client.query('session.search', { text: '没说过的话' })).data).toEqual([]);
+  const [s] = await sessionOf(created.data.taskId);
+  expect(s).toMatchObject({ agentRef: 'ref-1', activeModel: 'claude-opus-5-5' });
+  expect((await t.client.query('device.info', {})).data.home).toBeTruthy();
+});
+
+test('模型列表：向 agent 实时要，Host 记住；开始和中途换模型都按这个列表认；要不到时用 agent 自带的备用列表', async () => {
+  let asked = 0;
+  let broken = false;
+  const agent = recorder(true, (_n, push) => done(push));
+  agent.capabilities.models = ['default', 'opus'];
+  agent.listModels = async () => {
+    asked++;
+    if (broken) throw new Error('没登录');
+    return [
+      { id: 'default', label: 'Opus 5.5', isDefault: true },
+      { id: 'claude-fable-5-2[1m]', label: 'Fable 5.2' },
+      { id: 'claude-opus-4-8', label: 'Opus 4.8', main: false },
+    ];
+  };
+  const models: (string | undefined)[] = [];
+  const start = agent.start.bind(agent);
+  agent.start = async (o) => {
+    models.push(o.model);
+    const sess = await start(o);
+    sess.setModel = async () => {};
+    return sess;
+  };
+  t = await createTestHost({ adapters: [agent] });
+  const list = (await t.client.query('agent.models', { agent: 'rec' })).data;
+  expect(list).toEqual([
+    { id: 'default', label: 'Opus 5.5', description: '', isDefault: true, main: true },
+    { id: 'claude-fable-5-2[1m]', label: 'Fable 5.2', description: '', isDefault: false, main: true },
+    { id: 'claude-opus-4-8', label: 'Opus 4.8', description: '', isDefault: false, main: false },
+  ]);
+  await t.client.query('agent.models', { agent: 'rec' });
+  expect(asked).toBe(1); // 记住了，不重复去问
+
+  const created = await t.client.command('task.create', { title: '换模型' });
+  if (!created.ok) throw new Error(created.message);
+  expect((await t.client.command('run.start', { taskId: created.data.taskId, prompt: '干活', model: 'claude-fable-5-2[1m]' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'in_review');
+  expect(models[0]).toBe('claude-fable-5-2[1m]');
+  const [s] = await sessionOf(created.data.taskId);
+  expect(s?.model).toBe('claude-fable-5-2[1m]');
+  // 换成列表里的老版本可以；选回「默认」就不记；列表里没有的拒绝（备用列表里的 opus 也不算了）
+  expect((await t.client.command('session.configure', { sessionId: s!.id, model: 'claude-opus-4-8' })).ok).toBe(true);
+  expect((await t.client.command('session.configure', { sessionId: s!.id, model: 'default' })).ok).toBe(true);
+  expect((await sessionOf(created.data.taskId))[0]?.model).toBeNull();
+  expect(await t.client.command('session.configure', { sessionId: s!.id, model: 'opus' })).toMatchObject({ ok: false, code: 'unsupported' });
+
+  // 要不到（比如没登录）：给备用列表，下次再要
+  await t.restart();
+  broken = true;
+  expect((await t.client.query('agent.models', { agent: 'rec' })).data.map((m) => [m.id, m.isDefault])).toEqual([['default', true], ['opus', false]]);
+  broken = false;
+  expect((await t.client.query('agent.models', { agent: 'rec' })).data.map((m) => m.id)).toEqual(['default', 'claude-fable-5-2[1m]', 'claude-opus-4-8']);
+});
+
+test('整理 Claude Code 给的模型列表：默认写明指向哪个模型，同一个模型不重复，每个系列的最新版在前，老版本按系列排在后面', () => {
+  // 本机 Claude Code 实际给的（2026-12-12）
+  const rows = [
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5', description: 'Best for everyday, complex tasks' },
+    { value: 'claude-fable-5-2[1m]', resolvedModel: 'claude-fable-5-2', displayName: 'Fable 5.2', description: 'Most capable for your hardest and longest-running tasks' },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet 5.5', description: 'Efficient for routine tasks' },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5', description: 'Fastest for quick answers' },
+    { value: 'claude-fable-5-1', resolvedModel: 'claude-fable-5-1', displayName: 'Fable 5.1', description: '' },
+    { value: 'claude-haiku-4-5-20251001', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5', description: '' },
+    { value: 'claude-sonnet-5', resolvedModel: 'claude-sonnet-5', displayName: 'Sonnet 5', description: '' },
+    { value: 'claude-opus-5', resolvedModel: 'claude-opus-5', displayName: 'Opus 5', description: '' },
+    { value: 'claude-opus-4-8', resolvedModel: 'claude-opus-4-8', displayName: 'Opus 4.8', description: '' },
+  ];
+  const out = normalizeModels(rows);
+  expect(out.filter((m) => m.main).map((m) => [m.id, m.label])).toEqual([
+    ['default', 'Opus 5.5'],
+    ['claude-fable-5-2[1m]', 'Fable 5.2'],
+    ['sonnet', 'Sonnet 5.5'],
+    ['haiku', 'Haiku 5.5'],
+  ]);
+  expect(out[0]).toMatchObject({ isDefault: true, description: 'Best for everyday, complex tasks' });
+  expect(out.filter((m) => !m.main).map((m) => m.label)).toEqual(['Opus 5', 'Opus 4.8', 'Fable 5.1', 'Sonnet 5', 'Haiku 4.5']);
+  // 没有同一个模型的那一项时，从默认的说明里取名字
+  expect(normalizeModels([rows[0]!])[0]).toMatchObject({ id: 'default', label: 'Opus 5.5', isDefault: true });
 });

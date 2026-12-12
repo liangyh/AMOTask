@@ -4,7 +4,7 @@ import { formatAgo, formatElapsed, t } from './i18n';
 import { remember } from './prefs';
 import { Header, PageTitle } from './Shell';
 import { useStore, type Pending } from './store';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button, Dot, Empty, Icon, Popup, Seg, StatusLine, useMinuteTick } from './ui';
 
 // 看板，照设计稿的 board.mjs：四列，卡片上有项目、agent、标题、分支、一行状态；在等人的卡片底下多一条琥珀色，写着要批准或回答什么。
@@ -60,7 +60,18 @@ function useCardInfo(task: Task, now: number) {
 
 const openTask = (task: Task) => useStore.getState().open({ name: 'task', taskId: task.id, ...(task.status === 'in_review' ? { tab: 'changes' as const } : {}) });
 
-function Card({ task, now }: { task: Task; now: number }) {
+// 搜索命中会话内容时，在卡片上显示找到的那句话（截出关键字前后一段）
+const around = (text: string, q: string) => {
+  const flat = text.replace(/\s+/g, ' ');
+  const i = flat.toLowerCase().indexOf(q);
+  const from = Math.max(0, i - 16);
+  return (from ? '…' : '') + flat.slice(from, from + 80);
+};
+function Hit({ text }: { text?: string }) {
+  return text ? <span className="line-clamp-2 text-[length:var(--fs2)] text-fg3">{t('board.hitInSession', { text })}</span> : null;
+}
+
+function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
   const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input';
   return (
@@ -81,6 +92,7 @@ function Card({ task, now }: { task: Task; now: number }) {
         </span>
       )}
       <span className="flex min-w-0 text-[length:var(--fs2)]"><StatusLine status={task.status}>{status}</StatusLine></span>
+      <Hit text={hit} />
       {waiting && pending && (
         <span className="-mx-3 -mb-3 mt-0.5 truncate rounded-b-[calc(var(--radius-card)-1px)] border-t border-amber-line bg-amber-soft px-3 py-2 text-[length:var(--fs2)] text-amber">
           {pendingText(pending)}
@@ -92,7 +104,7 @@ function Card({ task, now }: { task: Task; now: number }) {
 
 // 列表视图：一行一个任务，等你的排在最前面
 const ORDER: TaskStatus[] = ['needs_input', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
-function Row({ task, now }: { task: Task; now: number }) {
+function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
   const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input';
   return (
@@ -101,6 +113,7 @@ function Row({ task, now }: { task: Task; now: number }) {
         {waiting && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-[2px] bg-amber" />}
         <button type="button" onClick={(e) => { e.stopPropagation(); openTask(task); }} className="block max-w-full truncate text-left font-semibold">{task.title}</button>
         <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={12} /><span className="truncate">{project ?? t('card.noProject')}</span></span>
+        <Hit text={hit} />
       </td>
       <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
         <span className="flex min-w-0"><StatusLine status={task.status}>{status}</StatusLine></span>
@@ -115,7 +128,7 @@ function Row({ task, now }: { task: Task; now: number }) {
   );
 }
 
-function ListView({ tasks, now, empty }: { tasks: Task[]; now: number; empty: string }) {
+function ListView({ tasks, now, empty, hits }: { tasks: Task[]; now: number; empty: string; hits: Record<string, string> }) {
   const list = [...tasks].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updatedAt - a.updatedAt);
   if (!list.length) return <Empty>{empty}</Empty>;
   const th = (text: string, cls = '') => <th scope="col" className={`border-b border-line px-2.5 py-2 text-left text-[length:var(--fs2)] font-semibold text-fg3 ${cls}`}>{text}</th>;
@@ -124,7 +137,7 @@ function ListView({ tasks, now, empty }: { tasks: Task[]; now: number; empty: st
       <table className="w-full min-w-[720px] table-fixed border-separate border-spacing-0 [&_tbody_tr:last-child_td]:border-b-0">
         <colgroup><col className="w-[38%]" /><col className="w-[24%]" /><col className="w-[18%]" /><col className="w-[10%]" /><col className="w-[10%]" /></colgroup>
         <thead><tr>{th(t('list.task'), 'pl-3')}{th(t('list.status'))}{th(t('list.branch'))}{th('Agent')}{th(t('list.updated'), 'pr-3 text-right')}</tr></thead>
-        <tbody>{list.map((x) => <Row key={x.id} task={x} now={now} />)}</tbody>
+        <tbody>{list.map((x) => <Row key={x.id} task={x} now={now} hit={hits[x.id]} />)}</tbody>
       </table>
     </div>
   );
@@ -153,12 +166,30 @@ export function BoardPage() {
     remember.set('boardView', m);
   };
 
-  // 搜索：标题、需求、项目名、分支里有这几个字就算
+  // 搜索：标题、需求、项目名、分支里有这几个字就算；「#12」找编号；会话里说过的话向 Host 查（停手 0.25 秒再查）
   const q = query.trim().toLowerCase();
+  const [session, setSession] = useState<{ q: string; hits: Record<string, string> }>({ q: '', hits: {} });
+  useEffect(() => {
+    if (!q || /^#\d+$/.test(q)) return;
+    let live = true;
+    const timer = setTimeout(async () => {
+      const r = await (await host()).query('session.search', { text: q.slice(0, 200) }).then((x) => x.data, () => []);
+      if (live) setSession({ q, hits: Object.fromEntries(r.map((h) => [h.taskId, around(h.text, q)])) });
+    }, 250);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [q]);
+  const hits = q && session.q === q ? session.hits : {};
+  const matches = (x: Task) =>
+    /^#\d+$/.test(q) ? x.number === Number(q.slice(1)) : [x.title, x.need, x.projectId ? projects[x.projectId]?.name : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q));
   const all = Object.values(tasks)
     .filter((x) => !projectFilter || x.projectId === projectFilter)
-    .filter((x) => !q || [x.title, x.need, x.projectId ? projects[x.projectId]?.name : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q)))
+    .filter((x) => !q || matches(x) || x.id in hits)
     .sort((a, b) => b.createdAt - a.createdAt);
+  // 只是会话里命中的才显示那句话；标题本身就命中的不用
+  const hitOf = (x: Task) => (q && !matches(x) ? hits[x.id] : undefined);
   const waiting = Object.values(tasks).filter((x) => x.status === 'needs_input' && (!projectFilter || x.projectId === projectFilter)).length;
   const projectOptions = [{ value: '', label: t('board.allProjects') }, ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ value: p.id, label: p.name }))];
   const pad = isMac ? 'px-4' : 'px-5';
@@ -184,7 +215,7 @@ export function BoardPage() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {mode === 'list' ? (
-          <div className={`pb-5 pt-3 ${pad}`}><ListView tasks={all} now={now} empty={q ? t('board.noMatch') : t('board.empty')} /></div>
+          <div className={`pb-5 pt-3 ${pad}`}><ListView tasks={all} now={now} hits={Object.fromEntries(all.flatMap((x) => (hitOf(x) ? [[x.id, hitOf(x)!]] : [])))} empty={q ? t('board.noMatch') : t('board.empty')} /></div>
         ) : (
         <div className={`flex flex-wrap items-start gap-3 pb-5 pt-3 ${pad}`}>
           {COLUMNS.map((col) => {
@@ -206,7 +237,7 @@ export function BoardPage() {
                     <button type="button" title={t('board.archiveAllHint')} onClick={() => void archiveAll(over)} className="rounded-ctrl px-1 text-[length:var(--fs2)] text-fg3 hover:text-fg">{t('board.archiveAll')}</button>
                   )}
                 </div>
-                {list.length ? list.map((x) => <Card key={x.id} task={x} now={now} />) : <Empty>{q ? t('board.noMatch') : t('board.empty')}</Empty>}
+                {list.length ? list.map((x) => <Card key={x.id} task={x} now={now} hit={hitOf(x)} />) : <Empty>{q ? t('board.noMatch') : t('board.empty')}</Empty>}
               </section>
             );
           })}

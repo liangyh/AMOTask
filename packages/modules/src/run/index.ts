@@ -42,7 +42,7 @@ export function runModule(): Module {
         let cwd: string | undefined;
         const project = t.projectId ? await query<Project>('project.get', { projectId: t.projectId }) : null;
         if (project) {
-          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place', ...(t.baseBranch ? { base: t.baseBranch } : {}) });
+          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place', ...(t.baseBranch ? { base: t.baseBranch } : {}), ...(t.number ? { number: t.number } : {}) });
           if (!prepared.ok) {
             await move('failed');
             return { ok: false, message: prepared.message };
@@ -173,9 +173,11 @@ export function runModule(): Module {
           throw new CommandError(finished.code, finished.message);
         }
         await step('close', 'session.close', { taskId: task.id });
-        const cleaned = noWorkspace ? null : await step('cleanup', 'workspace.cleanup', { taskId: task.id, keepBranch: p.action === 'merge' && !!p.keepBranch });
+        const merge = p.action === 'merge';
+        const cleaned = noWorkspace ? null : await step('cleanup', 'workspace.cleanup', { taskId: task.id, keepBranch: merge && !!p.keepBranch, deleteRemote: merge && !!p.deleteRemote });
         await step('done', 'task.move', { taskId: task.id, status: p.action === 'discard' ? 'cancelled' : 'done' });
-        return { leftover: cleaned?.ok ? (cleaned.data as CommandData<'workspace.cleanup'>).leftover : null };
+        const c = cleaned?.ok ? (cleaned.data as CommandData<'workspace.cleanup'>) : null;
+        return { leftover: c?.leftover ?? null, remoteError: c?.remoteError ?? null };
       });
     },
     async stop() {

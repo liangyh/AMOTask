@@ -51,8 +51,14 @@ function git(cwd: string, args: string[], env: Record<string, string> = {}): Pro
 }
 const tryGit = (cwd: string, args: string[]) => git(cwd, args).then((s) => s.trim(), () => null);
 
-// 分支名里只留英文、数字和连字符；标题是中文时就只用任务编号
-const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+// 分支名里只留英文、数字和连字符；标题是中文时就只用任务编号。
+// 太长时在单词边界截断，不截出半个词（clean-up-deprecated-feature-flags → clean-up-deprecated-feature）
+export const slug = (title: string) => {
+  const s = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  if (s.length <= 30) return s;
+  const cut = s.slice(0, 31).lastIndexOf('-');
+  return (cut > 10 ? s.slice(0, cut) : s.slice(0, 30)).replace(/-+$/, '');
+};
 
 // 在这台设备上打开一个目录：用文件管理器，或者开一个终端窗口停在那里。
 // 起的是系统自带的程序，和 Host 脱开，不等它结束。
@@ -147,9 +153,14 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         if (p.mode === 'worktree') {
           if (!top) fail('这个项目不是 git 仓库，建不了 worktree。新建任务时改选「直接在项目目录里」，或者先在项目里 git init 并提交一次。');
           if (!head) fail('这个仓库还没有任何提交，建不了 worktree。先提交一次，或者新建任务时改选「直接在项目目录里」。');
+          // 分支和目录用任务编号起名：task/12-login-retry、worktrees/项目/12。
+          // 同名的分支或目录已经有了（比如换过数据目录、编号又从头数），后面加上任务 id 的前几位
           const short = p.taskId.replace(/^task_/, '').slice(0, 6);
-          const branch = ['task', [short, slug(p.title)].filter(Boolean).join('-')].join('/');
-          const path = join(worktreesDir, basename(p.repoPath), short);
+          const name = p.number ? String(p.number) : short;
+          const taken = async (b: string, dir: string) => existsSync(dir) || (await tryGit(p.repoPath, ['rev-parse', '--verify', '-q', `refs/heads/${b}`])) !== null;
+          const named = (n: string) => ({ branch: ['task', [n, slug(p.title)].filter(Boolean).join('-')].join('/'), path: join(worktreesDir, basename(p.repoPath), n) });
+          let { branch, path } = named(name);
+          if (name !== short && (await taken(branch, path))) ({ branch, path } = named(`${name}-${short}`));
           mkdirSync(join(worktreesDir, basename(p.repoPath)), { recursive: true });
           try {
             await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
@@ -277,7 +288,16 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         await tryGit(row.repo_path, ['worktree', 'prune']);
         // 只保留分支、开了 PR 的，本地分支留着
         if (row.status !== 'kept' && row.status !== 'pr' && row.branch && !p.keepBranch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
-        return { leftover: existsSync(row.path) ? row.path : null };
+        // 合并之后删远端分支：要联网，删不掉（没网、没权限、已经被别人删了）不算清理失败，把原因交回去
+        let remoteError: string | null = null;
+        if (p.deleteRemote && row.status === 'merged' && row.branch) {
+          try {
+            await git(row.repo_path, ['push', 'origin', '--delete', row.branch]);
+          } catch (e) {
+            remoteError = (e instanceof Error ? e.message : String(e)).split('\n').filter(Boolean).slice(-2).join(' ');
+          }
+        }
+        return { leftover: existsSync(row.path) ? row.path : null, remoteError };
       });
 
       k.queries.register('workspace.get', (p) => {
@@ -294,23 +314,26 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
 
       k.queries.register('workspace.changes', async (p) => {
         const r = get(p.taskId);
-        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false, commits: 0, baseAhead: 0, repoClean: null, onBase: null, remote: null };
+        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false, commits: 0, baseAhead: 0, repoClean: null, onBase: null, remote: null, remoteBranch: false };
         if (!r || r.status !== 'active' || !r.base_commit) return empty;
         // 收尾面板要用的：任务分支上几个提交、基线又多了几个提交、项目目录干不干净、在不在基线分支上
         const count = async (cwd: string, range: string) => Number(await tryGit(cwd, ['rev-list', '--count', range])) || 0;
         const worktree = r.mode === 'worktree';
-        const [commits, baseAhead, repoStatus, current, remote] = await Promise.all([
+        const [commits, baseAhead, repoStatus, current, remote, remoteBranch] = await Promise.all([
           worktree ? count(r.path, `${r.base_commit}..HEAD`) : Promise.resolve(0),
           r.base_branch ? count(r.repo_path, `${r.base_commit}..refs/heads/${r.base_branch}`) : Promise.resolve(0),
           worktree ? tryGit(r.repo_path, ['status', '--porcelain']) : Promise.resolve(null),
           worktree ? tryGit(r.repo_path, ['symbolic-ref', '--short', '-q', 'HEAD']) : Promise.resolve(null),
           worktree ? tryGit(r.repo_path, ['remote', 'get-url', 'origin']) : Promise.resolve(null),
+          // 远端有没有这个分支：只看本地记下的远端引用（推送、fetch 之后才有），不联网
+          worktree && r.branch ? tryGit(r.repo_path, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${r.branch}`]) : Promise.resolve(null),
         ]);
         const extra = {
           commits, baseAhead,
           repoClean: worktree && repoStatus !== null ? repoStatus === '' : null,
           onBase: worktree && r.base_branch ? current === r.base_branch : null,
           remote: remote || null,
+          remoteBranch: !!remoteBranch,
         };
         return withSnapshot(r, async (env) => {
           const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', r.base_commit!], env);

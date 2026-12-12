@@ -132,8 +132,8 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
       {!list.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
       <div className="flex-[1_1_12px]" />
       <NavItem icon="archive" label={t('nav.archived')} active={view.name === 'archived' || openTask === 'archived'} onClick={() => open({ name: 'archived' })} />
-      {/* 设置入口：Windows 在侧栏底部；mac 在应用菜单里（单独的窗口），在浏览器里没有应用菜单，也放在这里 */}
-      {(!isMac || !inShell) && <NavItem icon="gear" label={t('nav.settings')} active={view.name === 'settings'} onClick={() => openSettings()} />}
+      {/* 设置入口放在侧栏底部。mac 桌面应用里点了打开单独的设置窗口（应用菜单里的「设置…」⌘, 也行），别的情况在主窗口里打开 */}
+      <NavItem icon="gear" label={t('nav.settings')} active={view.name === 'settings'} onClick={() => openSettings()} />
       {/* 这台设备：名字和 Host 连没连上 */}
       <div className={`flex h-[calc(var(--nav-h)+8px)] shrink-0 items-center gap-2 ${pad}`} title={connected ? t('nav.hostOnline') : t('nav.hostOffline')}>
         <span aria-hidden="true" className="inline-flex size-[22px] items-center justify-center rounded-full border border-line bg-raised text-fg2"><Icon name={deviceIcon} size={12} /></span>

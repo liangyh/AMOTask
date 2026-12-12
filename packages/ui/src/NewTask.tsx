@@ -4,7 +4,7 @@ import { host, keyHint } from './host';
 import { t, tr } from './i18n';
 import { remember } from './prefs';
 import { addProject, pickProjectFolder } from './Shell';
-import { useStore } from './store';
+import { useStore, useTilde } from './store';
 import { Button, Dialog, Icon, Mono, Popup, order } from './ui';
 
 // 新任务对话框。样子照设计稿（board.mjs 的 dialog），内容按后来定的两条（docs/decisions.md D9、D10）：
@@ -18,6 +18,7 @@ const MODES: { id: WorkspaceMode; name: 'newTask.worktree' | 'newTask.inPlace'; 
 const label = (text: string) => <div className="mb-1.5 text-[length:var(--fs2)] font-semibold text-fg2">{text}</div>;
 
 export function NewTask() {
+  const tilde = useTilde();
   const close = () => useStore.getState().setNewTaskOpen(false);
   const projects = useStore((s) => s.projects);
   const projectFilter = useStore((s) => s.projectFilter);
@@ -26,7 +27,9 @@ export function NewTask() {
   const projectList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
 
   const [title, setTitle] = useState('');
-  const [agent, setAgent] = useState(() => usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '');
+  // 只记人选过的，显示的值每次现算：agent 列表后到时也能选上
+  const [picked, setAgent] = useState(() => remember.get('agent'));
+  const agent = usable.find((a) => a.id === picked)?.id ?? usable[0]?.id ?? '';
   // 看板正在看某个项目时，就预先选它；不然沿用上次选的项目
   const [projectId, setProjectId] = useState(() => (projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (projectList[0]?.id ?? '')));
   const [mode, setMode] = useState<WorkspaceMode | ''>('');
@@ -110,7 +113,7 @@ export function NewTask() {
     project && mode === 'worktree' ? (
       <><Icon name="branch" size={13} />{tr('newTask.willBranch', { base: <Mono>{base || gitInfo?.current || 'HEAD'}</Mono> })}</>
     ) : project && mode === 'in_place' ? (
-      <><Icon name="folder" size={13} /><span className="min-w-0 truncate">{tr('newTask.willEdit', { path: <Mono>{project.path}</Mono> })}</span></>
+      <><Icon name="folder" size={13} /><span className="min-w-0 truncate">{tr('newTask.willEdit', { path: <Mono>{tilde(project.path)}</Mono> })}</span></>
     ) : null;
 
   return (

@@ -1,8 +1,5 @@
 import { z } from 'zod';
-import {
-  AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema,
-  TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema,
-} from './entities';
+import { AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -58,7 +55,8 @@ export const commandDefs = {
   },
   'workspace.prepare': {
     // 给任务准备工作区。按 mode 来，不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交）就失败
-    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional() }),
+    // number：任务编号，分支名和 worktree 目录用它（task/12-login-retry）；不给就用任务 id 的前几位
+    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional(), number: z.number().int().positive().optional() }),
     result: z.object({ path: z.string() }),
   },
   'workspace.finish': {
@@ -88,8 +86,9 @@ export const commandDefs = {
     // 界面发这一条来收尾。它按顺序做：任务进「收尾中」→ 处理改动的去向 → 结束 agent 进程 → 清理工作区 → 任务完成。
     // 第二步失败（比如合并冲突）时任务回到待审阅，agent 还在，可以接着让它解决。
     // keepBranch：合并之后任务分支留着不删（只对合并有用；只保留分支本来就不删）
-    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional(), keepBranch: z.boolean().optional() }),
-    result: z.object({ leftover: z.string().nullable() }),
+    // deleteRemote：合并之后连远端 origin 上的同名分支一起删（只对合并有用）。删不掉不算收尾失败，原因放在 remoteError 里
+    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional(), keepBranch: z.boolean().optional(), deleteRemote: z.boolean().optional() }),
+    result: z.object({ leftover: z.string().nullable(), remoteError: z.string().nullable().optional() }),
   },
   'workspace.open': {
     // 在这台设备上打开任务干活的目录：用文件管理器，或者开一个终端窗口停在那里
@@ -99,8 +98,9 @@ export const commandDefs = {
   'workspace.cleanup': {
     // 收尾的第二步：删掉 worktree，合并或丢弃时连任务分支一起删。可以重复执行。
     // leftover 是没删掉的目录（比如文件被别的程序占着），没有就是 null。keepBranch：不删任务分支。
-    payload: z.object({ taskId: z.string(), keepBranch: z.boolean().optional() }),
-    result: z.object({ leftover: z.string().nullable() }),
+    // deleteRemote：连远端 origin 上的同名分支一起删（只在合并之后有用）；删不掉时原因放在 remoteError 里，不算失败
+    payload: z.object({ taskId: z.string(), keepBranch: z.boolean().optional(), deleteRemote: z.boolean().optional() }),
+    result: z.object({ leftover: z.string().nullable(), remoteError: z.string().nullable().optional() }),
   },
   'session.close': {
     // 结束任务的 agent 进程。清理工作区之前要做：进程还开着的话，工作区的目录删不掉
@@ -191,6 +191,10 @@ export const queryDefs = {
   'terminal.runs': { params: z.object({ taskId: z.string() }), result: z.array(TerminalRunSchema) },
   'attachment.get': { params: z.object({ id: z.string() }), result: z.object({ mediaType: z.string(), data: z.string() }).nullable() },
   // 最近用各个 agent 打开过的仓库，首次启动时列出来让人选
+  // 在会话内容里找字：人和 agent 说的话。一个任务只给一条，带上找到的那句话
+  'session.search': { params: z.object({ text: z.string().min(1).max(200) }), result: z.array(z.object({ taskId: z.string(), text: z.string() })) },
+  // agent 现在能选哪些模型：向 agent 本身要（Claude Code 按账号和设置给），Host 记住一段时间。要不到时给 agent 自带的备用列表
+  'agent.models': { params: z.object({ agent: z.string() }), result: z.array(ModelOptionSchema) },
   'agent.recentProjects': { params: z.object({}), result: z.array(z.object({ path: z.string(), name: z.string(), agent: z.string() })) },
   'project.git': { params: z.object({ projectId: z.string() }), result: ProjectGitSchema },
   'device.info': { params: z.object({}), result: DeviceInfoSchema },
@@ -208,6 +212,7 @@ export const queryDefs = {
       repoClean: z.boolean().nullable(), // 项目目录（主工作区）里有没有没提交的改动；不适用时是 null
       onBase: z.boolean().nullable(), // 项目目录现在是不是在基线分支上；不适用时是 null
       remote: z.string().nullable(), // 远端 origin 的地址，推送和开 PR 要用；没有是 null
+      remoteBranch: z.boolean(), // 远端 origin 上有没有这个任务分支（看本地记下的远端引用，不联网）
     }),
   },
   'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },

@@ -190,6 +190,8 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
   const [method, setMethod] = useState<'squash' | 'merge'>('squash');
   const [message, setMessage] = useState(task.title);
   const [deleteBranch, setDeleteBranch] = useState(true);
+  const [deleteRemote, setDeleteRemote] = useState(false);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -217,11 +219,14 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
     if (a === 'discard' && !confirming) return setConfirming(true);
     setBusy(true);
     setError(null);
-    const r = await (await host()).command('run.finish', { taskId: task.id, action: a, method, message, ...(a === 'merge' && !deleteBranch ? { keepBranch: true } : {}) });
+    const r = await (await host()).command('run.finish', { taskId: task.id, action: a, method, message, ...(a === 'merge' && !deleteBranch ? { keepBranch: true } : {}), ...(a === 'merge' && deleteRemote && changes?.remoteBranch ? { deleteRemote: true } : {}) });
     setBusy(false);
     setConfirming(false);
     if (!r.ok) setError(r.message);
-    else setLeftover(r.data.leftover);
+    else {
+      setLeftover(r.data.leftover);
+      setRemoteError(r.data.remoteError ?? null);
+    }
     onDone();
   };
 
@@ -331,6 +336,14 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
                 <input type="checkbox" checked={deleteBranch} onChange={(e) => setDeleteBranch(e.target.checked)} className="m-0 accent-accent" />
                 <span className="min-w-0">{tr('finish.deleteBranch', { branch: <Mono>{workspace.branch}</Mono> })}</span>
               </label>
+              {/* 有远端才显示；远端上没有这个分支（没推过）时不能勾。默认不勾：远端是大家共用的 */}
+              {changes?.remote && (
+                <label className={`flex min-h-6 items-center gap-2 ${changes.remoteBranch ? 'cursor-pointer' : 'text-fg3'}`}>
+                  <input type="checkbox" checked={deleteRemote && changes.remoteBranch} disabled={!changes.remoteBranch} onChange={(e) => setDeleteRemote(e.target.checked)} className="m-0 accent-accent" />
+                  <span>{t('finish.deleteRemote')}</span>
+                  {!changes.remoteBranch && <span className="text-[length:var(--fs2)]">{t('finish.noRemoteBranch')}</span>}
+                </label>
+              )}
             </div>
           )}
           {action === 'merge' && changes && !changes.files.length && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('finish.nothing')}</p>}
@@ -349,6 +362,7 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
         </>
       )}
       {leftover && <p className="m-0 break-all text-[length:var(--fs2)] text-fg3">{tr('finish.leftover', { path: <Mono>{leftover}</Mono> })}</p>}
+      {remoteError && <p className="m-0 break-words text-[length:var(--fs2)] text-amber">{t('finish.remoteFailed', { reason: remoteError })}</p>}
       {error && <p role="alert" className="m-0 text-[length:var(--fs2)] text-red">{error}</p>}
     </aside>
   );

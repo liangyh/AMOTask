@@ -55,7 +55,7 @@ test('处理函数拒绝时，code 和 message 原样返回，并且同样记入
 });
 
 test('事件按序号追加，可以从任意序号之后补齐；不合 schema 的事件发不出去', () => {
-  const task = { id: 't', title: 't', need: 'n', status: 'backlog' as const, agent: 'fake', projectId: null, workspaceMode: null, baseBranch: null, archived: false, createdAt: 1, updatedAt: 1 };
+  const task = { id: 't', title: 't', need: 'n', status: 'backlog' as const, agent: 'fake', projectId: null, workspaceMode: null, baseBranch: null, archived: false, number: 1, createdAt: 1, updatedAt: 1 };
   const a = k.events.append('task.created', { task, autoStart: false });
   const b = k.events.append('task.statusChanged', { taskId: 't', from: 'backlog', to: 'queued' });
   expect([a.seq, b.seq]).toEqual([1, 2]);

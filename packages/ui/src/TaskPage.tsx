@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Answer, Item, ItemOf, Session, Task, Workspace } from '@amotask/protocol';
+import type { Answer, Item, ItemOf, ModelOption, Session, Task, Workspace } from '@amotask/protocol';
 import { ChangesTab, useChanges } from './Changes';
 import { host, isMac, keyHint } from './host';
 import { formatDate, t, tr } from './i18n';
 import { Markdown } from './Markdown';
 import { TerminalTab } from './Terminal';
 import { Header } from './Shell';
-import { sortItems, useStore, useTask, type TaskTab } from './store';
+import { prettyModel, sortItems, useStore, useTask, useTilde, type TaskTab } from './store';
 import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
@@ -15,6 +15,7 @@ const TOOL_ICON: Record<string, IconName> = { 搜索: 'search', 查找文件: 's
 
 // ---------- 审批 ----------
 function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; agentLabel: string; workspace: Workspace | null }) {
+  const tilde = useTilde();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [denying, setDenying] = useState(false);
@@ -39,7 +40,7 @@ function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; a
       <div className="flex flex-col gap-2.5 p-3">
         <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-3 py-[9px] font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
         {item.detail && item.detail !== item.command && <span className="text-[length:var(--fs2)] text-fg3">{item.detail}</span>}
-        {pending && where && workspace && <span className="break-all text-[length:var(--fs2)] text-fg3">{tr(where, { path: <Mono className="text-fg2">{workspace.path}</Mono> })}</span>}
+        {pending && where && workspace && <span className="break-all text-[length:var(--fs2)] text-fg3">{tr(where, { path: <Mono className="text-fg2">{tilde(workspace.path)}</Mono> })}</span>}
         {item.state === 'denied' && item.note && <span className="text-[length:var(--fs2)] text-fg2">{t('approval.yourNote', { note: item.note })}</span>}
         {pending && !denying && (
           <div className="flex flex-wrap items-center gap-2">
@@ -253,11 +254,16 @@ const readImage = (file: File): Promise<Picked> =>
 type Result = { ok: true } | { ok: false; message: string };
 
 // 模型和权限模式的名字。认不得的就直接显示 id
-const modelLabel = (id: string, agent: string) => (id === 'default' ? t('model.default', { agent }) : ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' } as Record<string, string>)[id] ?? id);
+// 模型的名字：在 agent 给的列表里就用列表上的（默认那一项写明指向哪个模型）；不在列表里的（以前选的别名）首字母大写
+const modelLabel = (id: string, list: ModelOption[] | undefined) => {
+  const m = list?.find((x) => x.id === id);
+  if (m?.isDefault || (!m && id === 'default')) return m?.label ? t('model.defaultIs', { model: m.label }) : t('model.default');
+  return m?.label ?? id[0]!.toUpperCase() + id.slice(1);
+};
 const modeLabel = (id: string) => ({ default: t('mode.default'), acceptEdits: t('mode.acceptEdits'), plan: t('mode.plan') } as Record<string, string>)[id] ?? id;
 
-// 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示
-export interface Tuning { models: string[]; modes: string[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
+// 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示；模型列表还没取到时也先不显示
+export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: string[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false }: {
@@ -375,7 +381,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
             </>
           )}
           {tuning && tuning.models.length > 1 && !closed && (
-            <Popup small icon="spark" label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models.map((m) => ({ value: m, label: modelLabel(m, agentLabel) }))} />
+            <Popup small icon="spark" label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
           )}
           {tuning && tuning.modes.length > 1 && !closed && (
             <Popup small icon="shield" label={t('composer.mode')} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m, label: modeLabel(m) }))} />
@@ -400,6 +406,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
 // ---------- 信息 ----------
 function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Workspace | null; agentLabel: string }) {
   const project = useStore((s) => (task.projectId ? s.projects[task.projectId] : undefined));
+  const tilde = useTilde();
   const row = (k: string, v: React.ReactNode) => (
     <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-t border-line px-3.5 py-2.5 first:border-t-0">
       <span className="w-[120px] shrink-0 text-fg3">{k}</span>
@@ -411,12 +418,13 @@ function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Works
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 py-4">
         <div className="overflow-hidden rounded-card border border-line bg-surface">
+          {task.number > 0 && row(t('info.number'), <Mono>#{task.number}</Mono>)}
           {row(t('info.status'), t(STATUS[task.status].label))}
           {row(t('info.agent'), agentLabel)}
-          {row(t('info.project'), project ? <>{project.name}　<Mono className="text-fg3">{project.path}</Mono></> : '—')}
+          {row(t('info.project'), project ? <>{project.name}　<Mono className="text-fg3">{tilde(project.path)}</Mono></> : '—')}
           {row(t('info.mode'), mode)}
           {workspace?.branch && row(t('info.branch'), <><Mono>{workspace.branch}</Mono>{workspace.baseBranch && <span className="text-fg3">　{t('info.from', { base: workspace.baseBranch })}</span>}</>)}
-          {workspace && row(t('info.dir'), <Mono className="break-all">{workspace.path}</Mono>)}
+          {workspace && row(t('info.dir'), <Mono className="break-all">{tilde(workspace.path)}</Mono>)}
           {row(t('info.created'), formatDate(task.createdAt))}
         </div>
         <div className="flex flex-col gap-1.5">
@@ -510,19 +518,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const device = useStore((s) => s.device);
   const pendingKind = useStore((s) => s.pending.find((p) => p.taskId === taskId)?.item.kind);
   const session = sessions?.at(-1);
+  // 对话里 agent 名字后面显示的模型：agent 报上来的实际模型优先，没报过就用人选的
   // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容。
   // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次。sessions 还没加载完时不下结论。
   const notStarted = sessions !== undefined && (task?.status === 'backlog' || task?.status === 'failed') && !session;
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
   const agentInfo = agents.find((a) => a.id === task?.agent);
-  const models = agentInfo?.models ?? [];
+  // 模型列表向 agent 实时要（Claude Code 按账号给）；agent 声明了能选模型才去要
+  const canPickModel = (agentInfo?.models.length ?? 0) > 1;
+  const modelList = useStore((s) => (task ? s.models[task.agent] : undefined));
+  useEffect(() => {
+    if (task?.agent && canPickModel) void useStore.getState().loadModels(task.agent);
+  }, [task?.agent, canPickModel]);
+  const defaultModel = modelList?.find((m) => m.isDefault)?.id ?? 'default';
   const modes = agentInfo?.permissionModes ?? [];
+  // 对话里 agent 名字后面显示的模型：agent 报上来的实际模型优先，没报过就用人选的
+  const usingModel = session?.activeModel ? prettyModel(session.activeModel) : session?.model ? modelLabel(session.model, modelList) : null;
   const [startModel, setStartModel] = useState('');
   const [startMode, setStartMode] = useState('');
   const start = async (text: string, attachments?: string[]) =>
-    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== models[0] ? { model: startModel } : {}), ...(startMode && startMode !== modes[0] ? { permissionMode: startMode } : {}) });
+    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0] ? { permissionMode: startMode } : {}) });
   const [tuneError, setTuneError] = useState<string | null>(null);
+  // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
+  const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
+  const modelOptions = !canPickModel || !modelList ? [] : [
+    ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.main ? {} : { group: t('model.older') }) })),
+    ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
+  ];
   const configure = async (change: { model?: string; permissionMode?: string }) => {
     if (!session) return;
     const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
@@ -659,7 +682,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
             <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
               {blocks(items).map((b) => {
-                if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}</span>;
+                if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}{usingModel && ` · ${usingModel}`}</span>;
                 if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
                 const item = b.item;
                 if (item.kind === 'user')
@@ -699,9 +722,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 canSteer={agents.find((a) => a.id === session?.agent)?.steer}
                 canAttach={agentInfo?.images}
                 tuning={{
-                  models,
+                  models: modelOptions,
                   modes,
-                  model: notStarted ? startModel || models[0] || '' : session?.model ?? models[0] ?? '',
+                  model: currentModel,
                   mode: notStarted ? startMode || modes[0] || '' : session?.permissionMode ?? modes[0] ?? '',
                   onModel: (v) => (notStarted ? setStartModel(v) : void configure({ model: v })),
                   onMode: (v) => (notStarted ? setStartMode(v) : void configure({ permissionMode: v })),

@@ -2,16 +2,16 @@ import type { AgentAdapter, AgentEvent, AgentSession } from '@amotask/agent-adap
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
-import { newId, type AgentInfo, type Item, type Session, type SessionStatus } from '@amotask/protocol';
+import { newId, type AgentInfo, type Item, type ModelOption, type Session, type SessionStatus } from '@amotask/protocol';
 
 // session 模块：agent 会话、会话内容、审批、提问。
 // 它不知道任务的状态机，也不知道 git；也不知道背后是哪家的 agent，只认适配器吐出来的归一化事件。
 
-interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; model: string | null; permission_mode: string | null; created_at: number }
+interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; model: string | null; permission_mode: string | null; active_model: string | null; created_at: number }
 interface ItemRow { id: string; session_id: string; seq: number; at: number; data: string }
 
 const toSession = (r: SessionRow): Session => ({
-  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, model: r.model, permissionMode: r.permission_mode, createdAt: r.created_at,
+  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, model: r.model, permissionMode: r.permission_mode, activeModel: r.active_model ?? null, createdAt: r.created_at,
 });
 
 // 分配式的 Omit：对联合类型的每个成员分别去掉键，保住各自的字段
@@ -53,6 +53,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         `ALTER TABLE sessions ADD COLUMN agent_ref TEXT`,
         `ALTER TABLE sessions ADD COLUMN model TEXT`,
         `ALTER TABLE sessions ADD COLUMN permission_mode TEXT`,
+        `ALTER TABLE sessions ADD COLUMN active_model TEXT`,
       ]);
 
       const getSession = (id: string) => k.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
@@ -95,8 +96,11 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
       // 把 agent 吐出来的归一化事件落成 item 和事件
       const onAgentEvent = (s: SessionRow, l: Live, e: AgentEvent) => {
         if (e.type === 'session') {
+          // 每一轮开头 agent 都会报一次；模型可能中途换过，跟着更新
+          if (s.agent_ref === e.sessionRef && (!e.model || s.active_model === e.model)) return;
           s.agent_ref = e.sessionRef;
-          k.db.prepare('UPDATE sessions SET agent_ref = ? WHERE id = ?').run(e.sessionRef, s.id);
+          if (e.model) s.active_model = e.model;
+          k.db.prepare('UPDATE sessions SET agent_ref = ?, active_model = ? WHERE id = ?').run(s.agent_ref, s.active_model ?? null, s.id);
           k.events.append('session.updated', { session: toSession(s) });
           return;
         }
@@ -190,6 +194,29 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         return { images, meta: ids.map((id, i) => ({ id, mediaType: images[i]!.mediaType })) };
       };
 
+      // 模型列表：向 agent 要，记住 6 小时。要不到（没装、没登录、超时）就用 agent 自带的备用列表，下次再要
+      const modelCache = new Map<string, { at: number; list: Promise<ModelOption[]> }>();
+      const fallbackModels = (a: AgentAdapter): ModelOption[] =>
+        (a.capabilities.models ?? []).map((id, i) => ({ id, label: i === 0 ? '' : id[0]!.toUpperCase() + id.slice(1), description: '', isDefault: i === 0, main: true }));
+      const modelsOf = (a: AgentAdapter): Promise<ModelOption[]> => {
+        if (!a.listModels) return Promise.resolve(fallbackModels(a));
+        const hit = modelCache.get(a.id);
+        if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.list;
+        const list = a.listModels().then(
+          (l) => (l.length ? l.map((m) => ({ id: m.id, label: m.label, description: m.description ?? '', isDefault: !!m.isDefault, main: m.main ?? true })) : fallbackModels(a)),
+          () => {
+            modelCache.delete(a.id);
+            return fallbackModels(a);
+          },
+        );
+        modelCache.set(a.id, { at: Date.now(), list });
+        return list;
+      };
+      k.queries.register('agent.models', async (p) => {
+        const a = adapters.get(p.agent);
+        return a && (a.capabilities.models?.length || a.listModels) ? modelsOf(a) : [];
+      });
+
       k.commands.register('attachment.add', 'session', async (p) => {
         const id = newId('att');
         saveImage(id, { mediaType: p.mediaType, data: p.data });
@@ -201,10 +228,11 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         const adapter = adapters.get(p.agent);
         if (!adapter) throw new CommandError('unknown_agent', `没有名为 ${p.agent} 的 agent`);
         if (adapter.capabilities.needsProject && !p.cwd) throw new CommandError('needs_project', `${adapter.label} 需要在一个项目目录里干活，先给任务选一个项目`);
-        // 只记 agent 认得的模型和权限模式
-        const model = p.model && adapter.capabilities.models?.includes(p.model) && p.model !== adapter.capabilities.models[0] ? p.model : null;
+        // 只记 agent 认得的模型和权限模式；选的是「默认」就不记
+        const picked = p.model ? (await modelsOf(adapter)).find((m) => m.id === p.model) : undefined;
+        const model = picked && !picked.isDefault ? picked.id : null;
         const mode = p.permissionMode && adapter.capabilities.permissionModes?.includes(p.permissionMode) && p.permissionMode !== adapter.capabilities.permissionModes[0] ? p.permissionMode : null;
-        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, created_at: Date.now() };
+        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, active_model: null, created_at: Date.now() };
         k.db
           .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, model, permission_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
           .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.model, row.permission_mode, row.created_at);
@@ -285,7 +313,14 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           if (!list?.includes(v)) throw new CommandError('unsupported', `这个 agent 不支持${what}「${v}」`);
           return v;
         };
-        const model = pick(p.model, caps?.models, '模型');
+        const adapter = adapters.get(s.agent);
+        let model: string | null | undefined;
+        if (p.model === null) model = null;
+        else if (p.model !== undefined) {
+          const picked = adapter ? (await modelsOf(adapter)).find((m) => m.id === p.model) : undefined;
+          if (!picked) throw new CommandError('unsupported', `这个 agent 不支持模型「${p.model}」`);
+          model = picked.isDefault ? null : picked.id;
+        }
         const mode = pick(p.permissionMode, caps?.permissionModes, '权限模式');
         const l = live.get(s.id);
         if (model !== undefined) {
@@ -373,6 +408,19 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
             .all() as { task_id: string; session_id: string; data: string }[]
         ).map((r) => ({ taskId: r.task_id, sessionId: r.session_id, item: JSON.parse(r.data) as Item })),
       );
+      // 在会话内容里找字：只找人和 agent 说的话，一个任务只取最早找到的一句
+      k.queries.register('session.search', (p) => {
+        const rows = k.db
+          .prepare(
+            `SELECT s.task_id AS task_id, json_extract(i.data, '$.text') AS text FROM items i JOIN sessions s ON s.id = i.session_id
+             WHERE json_extract(i.data, '$.kind') IN ('user', 'agent') AND instr(lower(json_extract(i.data, '$.text')), lower(?)) > 0
+             ORDER BY i.at LIMIT 500`,
+          )
+          .all(p.text) as { task_id: string; text: string }[];
+        const seen = new Map<string, string>();
+        for (const r of rows) if (!seen.has(r.task_id)) seen.set(r.task_id, r.text);
+        return [...seen].map(([taskId, text]) => ({ taskId, text }));
+      });
       k.queries.register('session.items', (p) =>
         (k.db.prepare('SELECT * FROM items WHERE session_id = ? ORDER BY seq').all(p.sessionId) as unknown as ItemRow[]).map(
           (r) => JSON.parse(r.data) as Item,

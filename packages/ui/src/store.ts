@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, Project, QueryResult, Session, Task, Workspace } from '@amotask/protocol';
+import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, ModelOption, Project, QueryResult, Session, Task, Workspace } from '@amotask/protocol';
 import { host } from './host';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
@@ -23,6 +23,7 @@ interface State {
   archived: Record<string, Task>; // 归档了的任务：打开「已归档」时才去取
   projects: Record<string, Project>;
   agents: AgentInfo[];
+  models: Record<string, ModelOption[]>; // 每个 agent 现在能选的模型，第一次要用时向 Host 取
   device: DeviceInfo | null;
   workspaces: Record<string, Workspace>; // 按任务
   drafts: Record<string, string>; // agent 起草的提交信息，按任务
@@ -38,11 +39,27 @@ interface State {
   setProjectFilter(id: string): void;
   loadTask(taskId: string): Promise<void>;
   loadArchived(): Promise<void>;
+  loadModels(agent: string): Promise<void>;
 }
 
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
 
+// 模型列表正在取的 agent：同一个 agent 只取一次（Host 那边第一次要启动 agent 去问，要一两秒）
+const loadingModels = new Set<string>();
+
 export const useStore = create<State>((set, get) => ({
+  loadModels: async (agent) => {
+    if (get().models[agent] || loadingModels.has(agent)) return;
+    loadingModels.add(agent);
+    try {
+      const r = await (await host()).query('agent.models', { agent });
+      set((s) => ({ models: { ...s.models, [agent]: r.data } }));
+    } catch {
+      // 取不到（Host 是旧版本）就不显示模型下拉
+    } finally {
+      loadingModels.delete(agent);
+    }
+  },
   connected: false,
   loaded: false,
   error: null,
@@ -52,6 +69,7 @@ export const useStore = create<State>((set, get) => ({
   archived: {},
   projects: {},
   agents: [],
+  models: {},
   device: null,
   workspaces: {},
   drafts: {},
@@ -205,3 +223,24 @@ export const sortItems = (map: Record<string, Versioned<Item>> | undefined): Ite
 
 // 一个任务，不管它在看板上还是已经归档
 export const useTask = (taskId: string): Task | undefined => useStore((s) => s.tasks[taskId] ?? s.archived[taskId]);
+
+// 显示路径时把家目录缩成 ~。只用在显示上：打开目录、跑命令还是用完整路径
+export function tilde(p: string, home?: string | null): string {
+  const h = home?.replace(/[\\/]+$/, '');
+  if (!h) return p;
+  const win = h.includes('\\');
+  // Windows 的路径不分大小写
+  if (!(win ? p.toLowerCase().startsWith(h.toLowerCase()) : p.startsWith(h))) return p;
+  const rest = p.slice(h.length);
+  return rest === '' ? '~' : rest[0] === '/' || rest[0] === '\\' ? `~${rest}` : p;
+}
+export function useTilde(): (p: string) => string {
+  const home = useStore((s) => s.device?.home);
+  return (p) => tilde(p, home);
+}
+
+// agent 报上来的模型 id 换成好读的名字：claude-opus-5-5 → Opus 5.5；认不出来的原样显示
+export function prettyModel(id: string): string {
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[.*\])?$/.exec(id);
+  return m ? `${m[1]![0]!.toUpperCase()}${m[1]!.slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ''}` : id;
+}

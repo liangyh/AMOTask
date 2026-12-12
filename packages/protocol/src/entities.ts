@@ -37,6 +37,7 @@ export const TaskSchema = z.object({
   workspaceMode: WorkspaceModeSchema.nullable().default(null), // 选了项目的任务一定有；没选项目的是 null
   baseBranch: z.string().nullable().default(null), // 用 worktree 时从哪个分支开始；null 表示用项目目录当前所在的分支
   archived: z.boolean().default(false), // 归档了的任务不在看板上显示
+  number: z.number().int().default(0), // 任务编号：这台设备上从 1 往上数，分支名和 worktree 目录用它；0 是还没编号的老数据
   createdAt: z.number(),
   updatedAt: z.number(),
 });
@@ -79,6 +80,16 @@ export const FinishActionSchema = z.enum(['merge', 'pr', 'keep', 'discard']);
 export type FinishAction = z.infer<typeof FinishActionSchema>;
 
 // 这台设备上能用的 agent
+// agent 能用的一个模型。id 是交给 agent 的写法；label 是好读的名字（Opus 5.5）
+export const ModelOptionSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string().default(''),
+  isDefault: z.boolean().default(false), // 「默认」：跟随 agent 自己的设置；label 是它现在指向的模型，看不出来时是空的
+  main: z.boolean().default(true), // false 的是老版本，界面收在后面
+});
+export type ModelOption = z.infer<typeof ModelOptionSchema>;
+
 export const AgentInfoSchema = z.object({
   id: z.string(),
   label: z.string(),
@@ -87,7 +98,7 @@ export const AgentInfoSchema = z.object({
   detail: z.string().optional(),
   needsProject: z.boolean(), // 要在一个项目目录里才能干活
   steer: z.boolean().default(false), // 干活途中能插话
-  models: z.array(z.string()).default([]), // 能选的模型（id）；空的就不显示这个选项
+  models: z.array(z.string()).default([]), // 能选模型时不是空的（具体列表用 agent.models 查，这里只是 agent 自带的备用列表）
   login: z.enum(['subscription', 'apiKey', 'none']).nullable().default(null), // 登录了没有；看不出来是 null
   permissionModes: z.array(z.string()).default([]), // 能选的权限模式（id）；空的就不显示
   images: z.boolean().default(false), // 能不能附上图片
@@ -129,6 +140,7 @@ export const DeviceInfoSchema = z.object({
   version: z.string(), // AMOTask 的版本
   git: z.object({ installed: z.boolean(), version: z.string().optional() }),
   gh: z.object({ installed: z.boolean(), version: z.string().optional() }).default({ installed: false }), // GitHub 的命令行，开 PR 用
+  home: z.string().default(''), // 家目录：界面显示路径时把它缩成 ~
 });
 export type DeviceInfo = z.infer<typeof DeviceInfoSchema>;
 
@@ -144,6 +156,7 @@ export const SessionSchema = z.object({
   agentRef: z.string().nullable(), // agent 自己的会话 id，恢复会话时用
   model: z.string().nullable().default(null), // 用哪个模型；null 是跟随 agent 自己的设置
   permissionMode: z.string().nullable().default(null), // 权限模式；null 是 agent 的默认（每次询问）
+  activeModel: z.string().nullable().default(null), // agent 报上来的、实际在用的模型（比如 claude-opus-5-5）；没报过是 null
   createdAt: z.number(),
 });
 export type Session = z.infer<typeof SessionSchema>;

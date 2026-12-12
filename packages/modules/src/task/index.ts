@@ -5,11 +5,11 @@ import { TASK_TRANSITIONS, newId, type Task, type TaskStatus, type WorkspaceMode
 
 interface Row {
   id: string; title: string; need: string; status: string; agent: string; project_id: string | null; workspace_mode: string | null; base_branch: string | null; archived: number;
-  created_at: number; updated_at: number;
+  number: number; created_at: number; updated_at: number;
 }
 const toTask = (r: Row): Task => ({
   id: r.id, title: r.title, need: r.need, status: r.status as TaskStatus, agent: r.agent, projectId: r.project_id,
-  workspaceMode: r.workspace_mode as WorkspaceMode | null, baseBranch: r.base_branch, archived: !!r.archived, createdAt: r.created_at, updatedAt: r.updated_at,
+  workspaceMode: r.workspace_mode as WorkspaceMode | null, baseBranch: r.base_branch, archived: !!r.archived, number: r.number, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
 // 没给标题时，取需求的第一句
@@ -36,6 +36,9 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         `ALTER TABLE tasks ADD COLUMN workspace_mode TEXT`,
         `ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`,
         `ALTER TABLE tasks ADD COLUMN base_branch TEXT`,
+        `ALTER TABLE tasks ADD COLUMN number INTEGER NOT NULL DEFAULT 0`,
+        // 已有的任务按创建的先后补上编号
+        `UPDATE tasks SET number = (SELECT COUNT(*) FROM tasks t2 WHERE t2.created_at < tasks.created_at OR (t2.created_at = tasks.created_at AND t2.id <= tasks.id))`,
       ]);
       const get = (id: string) => k.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Row | undefined;
 
@@ -47,15 +50,17 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         const now = Date.now();
         // 只给了标题的任务没有需求：等发起人在任务里写
         const need = p.need?.trim() ?? '';
+        // 编号接着最大的往下数，归档的也算，不会重复
+        const number = (k.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks').get() as { n: number }).n;
         const task: Task = {
           id: newId('task'), title: p.title?.trim() || titleOf(need), need, status: 'backlog',
           agent: p.agent ?? opts.defaultAgent, projectId: p.projectId ?? null,
           workspaceMode: p.projectId ? p.workspaceMode! : null,
-          baseBranch: p.projectId && p.workspaceMode === 'worktree' ? (p.baseBranch ?? null) : null, archived: false, createdAt: now, updatedAt: now,
+          baseBranch: p.projectId && p.workspaceMode === 'worktree' ? (p.baseBranch ?? null) : null, archived: false, number, createdAt: now, updatedAt: now,
         };
         k.db
-          .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, workspace_mode, base_branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, task.workspaceMode, task.baseBranch, now, now);
+          .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, workspace_mode, base_branch, number, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, task.workspaceMode, task.baseBranch, number, now, now);
         // 给了需求的默认立刻开始；只有标题的不开始，也不会发给 agent
         ctx.emit('task.created', { task, autoStart: (p.autoStart ?? true) && !!need });
         return { taskId: task.id };

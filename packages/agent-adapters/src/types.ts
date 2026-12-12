@@ -23,6 +23,9 @@ export interface AgentCapabilities {
   images?: boolean; // 消息里能不能带图片
 }
 
+// listModels 给的一项：id 是交给 agent 的写法，label 是好读的名字；isDefault 是「跟随 agent 自己的设置」；main 为 false 的是老版本
+export interface ModelChoice { id: string; label: string; description?: string; isDefault?: boolean; main?: boolean }
+
 export interface ImageInput { mediaType: string; data: string } // data 是 base64
 
 export interface StartOptions {
@@ -36,7 +39,7 @@ export interface StartOptions {
 
 // ref 是 agent 这一侧给消息、工具调用、审批、提问起的编号，同一个 ref 的后续事件是对它的更新
 export type AgentEvent =
-  | { type: 'session'; sessionRef: string } // agent 报出自己的会话 id
+  | { type: 'session'; sessionRef: string; model?: string } // agent 报出自己的会话 id，以及实际在用的模型
   | { type: 'message'; ref: string; text: string; done: boolean }
   | { type: 'tool'; ref: string; verb: string; target: string; meta?: string; state: 'running' | 'ok' | 'error' }
   // always：这个 agent 支持「本次会话内总是允许」时给，说明会放行什么
@@ -65,6 +68,8 @@ export interface AgentAdapter {
   probe(): Promise<AgentAvailability>;
   // 最近用这个 agent 打开过的仓库（绝对路径，最近的在前）。首次启动时列出来让人选
   recentProjects?(): Promise<string[]>;
+  // 现在能选哪些模型：问 agent 本身（按账号、设置）。没有这个方法的 agent 用 capabilities.models
+  listModels?(): Promise<ModelChoice[]>;
   start(opts: StartOptions): Promise<AgentSession>;
 }
 

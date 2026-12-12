@@ -20,7 +20,7 @@ export const zh = {
 
   // ---------- 搜索 ----------
   'search.label': '搜索任务',
-  'search.placeholder': '搜索任务',
+  'search.placeholder': '搜索任务或会话',
 
   // ---------- 侧栏 ----------
   'nav.label': '主导航',
@@ -90,6 +90,7 @@ export const zh = {
   'board.filterProject': '只看哪个项目',
   'board.waiting': '{n} 个任务在等你',
   'board.searchResult': '「{query}」找到 {n} 个任务',
+  'board.hitInSession': '会话里：{text}',
   'board.clearSearch': '清除',
   'board.addTodo': '新建任务',
   'board.archiveAll': '全部归档',
@@ -190,6 +191,8 @@ export const zh = {
   'composer.imageTooBig': '图片太大了，一张最多 5MB',
   'composer.mode': '权限怎么给',
   'model.default': '默认模型',
+  'model.defaultIs': '默认（{model}）',
+  'model.older': '更早的版本',
   'mode.default': '每次询问',
   'mode.acceptEdits': '自动允许改文件',
   'mode.plan': '只做计划，不改文件',
@@ -233,6 +236,7 @@ export const zh = {
   // ---------- 信息 ----------
   'info.status': '状态',
   'info.agent': 'Agent',
+  'info.number': '编号',
   'info.project': '项目',
   'info.mode': '在哪里干活',
   'info.worktree': '独立的 worktree',
@@ -310,6 +314,9 @@ export const zh = {
   'finish.cleanup': '合并后清理',
   'finish.deleteWorktree': '删除 worktree',
   'finish.deleteBranch': '删除分支 {branch}',
+  'finish.deleteRemote': '删除远端分支',
+  'finish.noRemoteBranch': '远端上没有这个分支',
+  'finish.remoteFailed': '合并好了，但远端分支没删掉：{reason}。可以之后在网页上或用 git push origin --delete 删',
   'finish.nothing': '任务没有改动任何文件，没有东西可以合并。',
   'finish.mergeButton': '合并并清理',
   'finish.keepButton': '保留分支并清理',
@@ -376,7 +383,9 @@ export const zh = {
   'settings.revealWin': '打开',
   'settings.defaultAgent': '新任务默认用的 agent',
   'settings.defaultAgentHint': '新建任务时预先选好，建的时候还可以改',
-  'settings.detected': '这台电脑上有',
+  'settings.detectedAgents': '这台电脑上的 agent',
+  'settings.tools': '这台电脑上的工具',
+  'settings.ghMissing': '没找到。开 PR 时会给一个去网页上开的链接',
   'settings.gitMissing': '没找到。任务只能直接在项目目录里干活',
   'settings.agentMissing': '没找到',
   'settings.about': 'AMOTask {version} · {device}',

@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
-import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type StartOptions } from './types';
+import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModelChoice, type StartOptions } from './types';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -121,11 +121,41 @@ const isRepo = (p: string) => {
   }
 };
 
+// Claude Code 给的模型列表整理成界面用的：
+// 「默认」那一项写明它现在指向哪个模型；和默认指向同一个模型的其他项（比如 opus 这个别名）不重复列；
+// 每个系列（Opus、Fable、Sonnet、Haiku）第一次出现的算主要的，其余的是老版本，按系列排在后面
+export function normalizeModels(rows: { value: string; resolvedModel?: string; displayName: string; description: string }[]): ModelChoice[] {
+  const family = (r: { value: string; resolvedModel?: string }) => /claude-([a-z]+)/.exec(r.resolvedModel ?? r.value)?.[1] ?? r.value;
+  const def = rows.find((r) => r.value === 'default');
+  const same = def?.resolvedModel ? rows.find((r) => r !== def && r.resolvedModel === def.resolvedModel) : undefined;
+  // 默认指向的模型叫什么：有同一个模型的那一项就用它的名字，没有就取说明里「 · 」前面的部分（Opus 5.5 · Best for…）
+  const [head, ...tail] = def?.description.split(' · ') ?? [];
+  const main: ModelChoice[] = [];
+  const older: (ModelChoice & { family: string })[] = [];
+  const seen: string[] = [];
+  if (def) {
+    main.push({ id: 'default', label: same?.displayName ?? (tail.length ? head! : ''), description: same?.description ?? tail.join(' · '), isDefault: true, main: true });
+    seen.push(family(def));
+  }
+  for (const r of rows) {
+    if (r === def || (def?.resolvedModel && r.resolvedModel === def.resolvedModel)) continue;
+    const f = family(r);
+    if (seen.includes(f)) older.push({ id: r.value, label: r.displayName, description: r.description, main: false, family: f });
+    else {
+      seen.push(f);
+      main.push({ id: r.value, label: r.displayName, description: r.description, main: true });
+    }
+  }
+  older.sort((a, b) => seen.indexOf(a.family) - seen.indexOf(b.family));
+  return [...main, ...older.map(({ family: _, ...o }) => o)];
+}
+
 export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAdapter {
   return {
     id: 'claude',
     label: 'Claude Code',
-    // 模型用 Claude Code 认得的别名；权限模式不提供「跳过所有审批」，审批是这个应用的核心
+    // models 是备用的：平时模型列表向 Claude Code 实时要（listModels），要不到时才用这几个别名。
+    // 权限模式不提供「跳过所有审批」，审批是这个应用的核心
     capabilities: { needsProject: true, questions: true, resume: true, steer: true, models: ['default', 'fable', 'opus', 'sonnet', 'haiku'], permissionModes: ['default', 'acceptEdits', 'plan'], images: true },
 
     async probe(): Promise<AgentAvailability> {
@@ -136,6 +166,29 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       const config = claudeConfig();
       const login = config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined;
       return { installed: true, version, ...(login ? { login } : {}), detail: `用本机的 Claude Code（${exe}）和你现有的登录` };
+    },
+
+    // 向 Claude Code 要它现在能选的模型（按账号、订阅和设置）。只启动它问一句，不发消息、不调用模型，问完就关
+    async listModels() {
+      const exe = findClaude(opts.executable);
+      if (!exe) throw new Error('没有找到 Claude Code');
+      let release = () => {};
+      const idle = (async function* (): AsyncGenerator<SDKUserMessage> {
+        await new Promise<void>((r) => (release = r));
+      })();
+      const q = query({ prompt: idle, options: { cwd: homedir(), pathToClaudeCodeExecutable: exe, settingSources: ['user', 'project', 'local'] } });
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        const rows = await Promise.race([
+          q.supportedModels(),
+          new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Claude Code 没有及时给出模型列表')), 30_000))),
+        ]);
+        return normalizeModels(rows);
+      } finally {
+        clearTimeout(timer);
+        release();
+        q.close();
+      }
     },
 
     async recentProjects() {
@@ -233,7 +286,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       const tools = new Map<string, { verb: string; target: string }>();
 
       const handle = (msg: SDKMessage) => {
-        if (msg.type === 'system' && msg.subtype === 'init') return void out.push({ type: 'session', sessionRef: msg.session_id });
+        if (msg.type === 'system' && msg.subtype === 'init') return void out.push({ type: 'session', sessionRef: msg.session_id, ...(msg.model ? { model: msg.model } : {}) });
         // 子 agent 内部的消息先不展示，只显示主对话
         if ('parent_tool_use_id' in msg && msg.parent_tool_use_id) return;
 

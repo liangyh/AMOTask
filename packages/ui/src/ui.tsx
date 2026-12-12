@@ -92,7 +92,7 @@ export function IconButton({ icon, label, filled, className = '', ...rest }: But
 // 下拉控件：样子照设计稿（mac 是上下双箭头的弹出按钮，Windows 是单个向下箭头的组合框），
 // 底下是系统原生的 select，弹出的菜单由系统画，键盘和读屏都不用另外处理。
 export function Popup<V extends string>({ value, options, onChange, label, icon, small, block, mono, disabled, className = '' }: {
-  value: V; options: { value: V; label: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; className?: string;
+  value: V; options: { value: V; label: string; group?: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; className?: string;
 }) {
   const current = options.find((o) => o.value === value)?.label ?? '';
   return (
@@ -103,7 +103,11 @@ export function Popup<V extends string>({ value, options, onChange, label, icon,
       </span>
       <span className="flex text-fg3"><Icon name={isMac ? 'updown' : 'down'} size={14} /></span>
       <select aria-label={label} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as V)} className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-default">
-        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        {/* 没分组的在前面，分了组的按组收在后面 */}
+        {options.filter((o) => !o.group).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+        {[...new Set(options.flatMap((o) => (o.group ? [o.group] : [])))].map((g) => (
+          <optgroup key={g} label={g}>{options.filter((o) => o.group === g).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</optgroup>
+        ))}
       </select>
     </span>
   );

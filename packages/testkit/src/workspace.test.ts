@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { EventQueue, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
 import { createTestHost, type TestHost } from './index';
@@ -63,8 +63,9 @@ test('任务在自己的分支和 worktree 里干活，主工作区不受影响'
     writeFileSync(join(cwd, 'new.txt'), 'hello\n');
   });
   expect(ws).toMatchObject({ mode: 'worktree', baseBranch: 'main', status: 'active' });
-  expect(ws.branch).toMatch(/^task\/[0-9a-f]{6}-add-retry-to-login$/);
-  expect(ws.path.startsWith(join(t.dataDir, 'worktrees'))).toBe(true);
+  // 分支和目录用任务编号起名
+  expect(ws.branch).toBe('task/1-add-retry-to-login');
+  expect(ws.path).toBe(join(t.dataDir, 'worktrees', basename(repo), '1'));
   expect(existsSync(join(ws.path, 'new.txt'))).toBe(true);
   // 主工作区还是原样，也还在 main 上
   expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('line 1\nline 2\n');
@@ -85,7 +86,7 @@ test('看改动：没提交、没跟踪的文件也算在里面，而且不碰�
       { path: 'new.txt', status: 'added', additions: 2, deletions: 0 },
     ],
     additions: 3, deletions: 0, uncommitted: true,
-    commits: 0, baseAhead: 0, repoClean: true, onBase: true, remote: null,
+    commits: 0, baseAhead: 0, repoClean: true, onBase: true, remote: null, remoteBranch: false,
   });
   const diff = (await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff;
   expect(diff).toContain('+line 3');
@@ -95,7 +96,7 @@ test('看改动：没提交、没跟踪的文件也算在里面，而且不碰�
 
 test('合并：改动进了 main，worktree 和任务分支都清掉，任务完成', async () => {
   const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
-  expect(await t.client.command('run.finish', { taskId, action: 'merge', message: '登录加重试' })).toEqual({ ok: true, data: { leftover: null } });
+  expect(await t.client.command('run.finish', { taskId, action: 'merge', message: '登录加重试' })).toEqual({ ok: true, data: { leftover: null, remoteError: null } });
 
   expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
   expect(git(repo, 'log', '-1', '--format=%s')).toBe('登录加重试');
@@ -419,3 +420,64 @@ test('终端：在任务目录里跑命令，拿得到输出和退出码；能�
   // 目录不在了就不跑
   expect(await t.client.command('terminal.run', { taskId, cwd: join(ws.path, 'nope'), command: 'ls' })).toMatchObject({ ok: false, code: 'not_a_directory' });
 }, 30000);
+
+test('任务编号：从 1 往下数；同名的分支已经有了（比如换过数据目录），后面加上任务 id 的前几位', async () => {
+  // 仓库里已经有一个 task/1-add-retry-to-login（上一份数据目录留下的）
+  git(repo, 'branch', 'task/1-add-retry-to-login');
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  expect((await t.client.query('task.get', { taskId })).data?.number).toBe(1);
+  const short = taskId.replace(/^task_/, '').slice(0, 6);
+  expect(ws.branch).toBe(`task/1-${short}-add-retry-to-login`);
+  expect(basename(ws.path)).toBe(`1-${short}`);
+  // 下一个任务是 2 号；中文标题转不成英文，分支只用编号
+  const p = (await t.client.query('project.list', {})).data[0]!;
+  const created = await t.client.command('task.create', { need: '登录加重试', projectId: p.id, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === created.data.taskId && e.payload.to === 'in_review');
+  expect((await t.client.query('task.get', { taskId: created.data.taskId })).data?.number).toBe(2);
+  expect((await t.client.query('workspace.get', { taskId: created.data.taskId })).data?.branch).toBe('task/2');
+  // 太长的标题在单词边界截断
+  const { slug } = await import('@amotask/modules');
+  expect(slug('Clean up deprecated feature flags')).toBe('clean-up-deprecated-feature');
+  expect(slug('Add retry to login')).toBe('add-retry-to-login');
+  expect(slug('averyveryveryverylongsingleword-and-more-words-here')).toBe('averyveryveryverylongsinglewor');
+});
+
+test('合并后删远端分支：远端有这个分支时能删；删不掉（远端连不上）不算收尾失败，原因交回来', async () => {
+  const origin = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-origin-')));
+  try {
+    git(origin, 'init', '-q', '--bare', '-b', 'main');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', '-u', 'origin', 'main');
+    const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+    expect((await t.client.query('workspace.changes', { taskId })).data.remoteBranch).toBe(false);
+    // agent（或人）把任务分支推到了远端
+    git(ws.path, 'add', '-A');
+    git(ws.path, 'commit', '-q', '-m', 'wip');
+    git(ws.path, 'push', '-q', 'origin', ws.branch!);
+    expect((await t.client.query('workspace.changes', { taskId })).data.remoteBranch).toBe(true);
+    const r = await t.client.command('run.finish', { taskId, action: 'merge', message: '加重试', deleteRemote: true });
+    expect(r).toMatchObject({ ok: true, data: { remoteError: null } });
+    expect(git(origin, 'branch', '--list', ws.branch!)).toBe('');
+    expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
+  } finally {
+    rmSync(origin, { recursive: true, force: true });
+  }
+});
+
+test('合并后删远端分支：远端连不上时合并照样完成，只报远端没删掉', async () => {
+  const origin = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-origin-')));
+  git(origin, 'init', '-q', '--bare', '-b', 'main');
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'push', '-q', '-u', 'origin', 'main');
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  git(ws.path, 'add', '-A');
+  git(ws.path, 'commit', '-q', '-m', 'wip');
+  git(ws.path, 'push', '-q', 'origin', ws.branch!);
+  // 远端没了
+  rmSync(origin, { recursive: true, force: true });
+  const r = await t.client.command('run.finish', { taskId, action: 'merge', message: '加重试', deleteRemote: true });
+  if (!r.ok) throw new Error(r.message);
+  expect(r.data.remoteError).toBeTruthy();
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+});

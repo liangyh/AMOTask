@@ -4,7 +4,7 @@ import { host, isMac, keyHint } from './host';
 import { t } from './i18n';
 import { remember } from './prefs';
 import { Bare, addProject, pickProjectFolder } from './Shell';
-import { useStore } from './store';
+import { useStore, useTilde } from './store';
 import { Button, Icon, Ring } from './ui';
 
 // 首次启动，照设计稿的 welcome：没有侧栏的窗口，列出这台电脑上检测到了什么，选一个项目，然后开始用。
@@ -15,6 +15,7 @@ export const isWelcomed = () => remember.get('welcomed') === '1';
 export function Welcome({ onDone }: { onDone(): void }) {
   const agents = useStore((s) => s.agents);
   const device = useStore((s) => s.device);
+  const tilde = useTilde();
   const projects = useStore((s) => s.projects);
   const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
   // 选的是已经添加的项目（id），或者最近用过的仓库（以 path: 开头）
@@ -114,7 +115,7 @@ export function Welcome({ onDone }: { onDone(): void }) {
                   <input type="radio" name="repo" checked={chosen === p.id} onChange={() => setChosen(p.id)} className="m-0 accent-accent" />
                   <span className="flex text-fg3"><Icon name="folder" /></span>
                   <span className={chosen === p.id ? 'font-semibold' : ''}>{p.name}</span>
-                  <span className={`min-w-0 flex-1 truncate font-mono text-xs ${chosen === p.id ? 'text-fg2' : 'text-fg3'}`}>{p.path}</span>
+                  <span className={`min-w-0 flex-1 truncate font-mono text-xs ${chosen === p.id ? 'text-fg2' : 'text-fg3'}`}>{tilde(p.path)}</span>
                   {branches[p.id] && <span className={`inline-flex items-center gap-1 text-[length:var(--fs2)] ${chosen === p.id ? 'text-fg2' : 'text-fg3'}`}><Icon name="branch" size={13} />{branches[p.id]}</span>}
                 </label>
               ))}
@@ -125,7 +126,7 @@ export function Welcome({ onDone }: { onDone(): void }) {
                     <input type="radio" name="repo" checked={chosen === v} onChange={() => setChosen(v)} className="m-0 accent-accent" />
                     <span className="flex text-fg3"><Icon name="folder" /></span>
                     <span className={chosen === v ? 'font-semibold' : ''}>{r.name}</span>
-                    <span className={`min-w-0 flex-1 truncate font-mono text-xs ${chosen === v ? 'text-fg2' : 'text-fg3'}`}>{r.path}</span>
+                    <span className={`min-w-0 flex-1 truncate font-mono text-xs ${chosen === v ? 'text-fg2' : 'text-fg3'}`}>{tilde(r.path)}</span>
                   </label>
                 );
               })}
