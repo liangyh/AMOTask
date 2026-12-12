@@ -202,7 +202,7 @@ test('git 仓库里选「直接在项目目录里」：不建分支和 worktree�
   expect(git(repo, 'log', '--oneline').split('\n')).toHaveLength(1);
 });
 
-test('不是 git 仓库却选了 worktree：任务失败并说明原因，不会悄悄改成直接在目录里干活', async () => {
+test('不是 git 仓库却选了 worktree：任务失败并说明原因，不会悄悄改成直接在目录里干活；修好之后可以再试', async () => {
   rmSync(join(repo, '.git'), { recursive: true, force: true });
   let ran = false;
   t = await createTestHost({ adapters: [editor(() => { ran = true; })] });
@@ -214,4 +214,16 @@ test('不是 git 仓库却选了 worktree：任务失败并说明原因，不会
   expect(ran).toBe(false);
   expect((await t.client.query('workspace.get', { taskId: created.data.taskId })).data).toBeNull();
   expect((await t.client.query('workspace.problem', { taskId: created.data.taskId })).data.reason).toContain('不是 git 仓库');
+  // 把项目变成 git 仓库之后再试一次：这回建得出 worktree，任务正常开始，上次的失败原因清掉
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'init');
+  const mark = t.events.at(-1)!.seq;
+  expect((await t.client.command('run.start', { taskId: created.data.taskId, prompt: '再试一次' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  expect(ran).toBe(true);
+  expect((await t.client.query('workspace.get', { taskId: created.data.taskId })).data).toMatchObject({ mode: 'worktree', status: 'active' });
+  expect((await t.client.query('workspace.problem', { taskId: created.data.taskId })).data.reason).toBeNull();
 });

@@ -17,7 +17,7 @@ export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   in_review: ['running', 'finishing'],
   finishing: ['in_review', 'done', 'cancelled'], // cancelled：收尾时选了丢弃
   done: [],
-  failed: ['queued'],
+  failed: ['queued', 'running'], // running：断开的会话重新接上了
   cancelled: [],
 };
 
@@ -85,7 +85,8 @@ export const AgentInfoSchema = z.object({
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;
 
-export const SessionStatusSchema = z.enum(['running', 'waiting_approval', 'waiting_answer', 'idle', 'failed']);
+// failed：会话断开了（出错、Host 重启），发一条消息可以重新接上；closed：任务收尾时结束的，不能再聊
+export const SessionStatusSchema = z.enum(['running', 'waiting_approval', 'waiting_answer', 'idle', 'failed', 'closed']);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
 export const SessionSchema = z.object({
@@ -124,6 +125,8 @@ export const ItemSchema = z.discriminatedUnion('kind', [
   z.object({
     ...itemBase, kind: z.literal('approval'), title: z.string(), command: z.string(),
     tool: z.string().optional(), detail: z.string().optional(),
+    // always：选「本次会话内总是允许」会放行什么（给人看的说明）。agent 没给就不提供这个选项。
+    always: z.string().optional(), alwaysAllowed: z.boolean().optional(),
     state: z.enum(['pending', 'approved', 'denied', 'cancelled']), note: z.string().optional(),
   }),
   z.object({

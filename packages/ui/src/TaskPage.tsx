@@ -10,14 +10,14 @@ import { Button, Icon } from './ui';
 function Approval({ item }: { item: ItemOf<'approval'> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const answer = async (decision: 'approve' | 'deny') => {
+  const answer = async (decision: 'approve' | 'deny', always = false) => {
     setBusy(true);
-    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision });
+    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(always ? { always } : {}) });
     if (!r.ok) setError(r.message);
     setBusy(false);
   };
   const pending = item.state === 'pending';
-  const label = { pending: '等你批准', approved: '已批准', denied: '已拒绝', cancelled: '已取消' }[item.state];
+  const label = { pending: '等你批准', approved: item.alwaysAllowed ? '已批准，本次会话内不再问' : '已批准', denied: '已拒绝', cancelled: '已取消' }[item.state];
   return (
     <section aria-label="审批" className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
       <div className={`flex items-center gap-2 px-3 py-2 text-xs ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
@@ -33,10 +33,12 @@ function Approval({ item }: { item: ItemOf<'approval'> }) {
         {pending && (
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" disabled={busy} onClick={() => void answer('approve')}>批准</Button>
+            {item.always && <Button disabled={busy} onClick={() => void answer('approve', true)}>本次会话内总是允许</Button>}
             <Button disabled={busy} onClick={() => void answer('deny')}>拒绝</Button>
             {error && <span className="text-xs text-red">{error}</span>}
           </div>
         )}
+        {pending && item.always && <span className="break-all text-xs text-fg3">选「总是允许」后，这次会话里不再问：<span className="font-mono">{item.always}</span></span>}
       </div>
     </section>
   );
@@ -142,12 +144,13 @@ function ItemView({ item }: { item: Item }) {
 type Result = { ok: true } | { ok: false; message: string };
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string }) {
-  const [text, setText] = useState('');
+function Composer({ session, closed, onStart, agentLabel, initial = '' }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string }) {
+  const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 任务收尾之后 agent 进程已经结束，不能再接着聊
-  const idle = session?.status === 'idle' && !closed;
+  // 断开的会话（failed）也能发：发出去会重新接上 agent
+  const idle = (session?.status === 'idle' || session?.status === 'failed') && !closed;
   const canType = (!!onStart || idle) && !busy;
   const working = session?.status === 'running';
   const send = async () => {
@@ -168,7 +171,7 @@ function Composer({ session, closed, onStart, agentLabel }: { session: Session |
     ? `写下具体需求和验收标准。发送后 ${agentLabel} 才开始干活`
     : !session
     ? '会话还没开始'
-    : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '这个会话已经结束' }[session.status];
+    : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '会话断开了。发一条消息接着聊…', closed: '任务已经结束' }[session.status];
   return (
     <div className="flex flex-col gap-2">
       <div className={`flex flex-col gap-2 rounded-[12px] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
@@ -190,7 +193,7 @@ function Composer({ session, closed, onStart, agentLabel }: { session: Session |
           {working ? (
             <Button onClick={() => void stop()}>停下</Button>
           ) : onStart ? (
-            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>发送并开始</Button>
+            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? '再试一次' : '发送并开始'}</Button>
           ) : (
             <>
               <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
@@ -214,7 +217,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const projects = useStore((s) => s.projects);
   const session = sessions?.at(-1);
   // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容
-  const notStarted = task?.status === 'backlog' && !session;
+  // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次
+  // sessions 还是 undefined 说明会话列表还没加载完，这时不能下结论
+  const notStarted = sessions !== undefined && (task?.status === 'backlog' || task?.status === 'failed') && !session;
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   const project = task?.projectId ? projects[task.projectId] : undefined;
   const start = async (text: string) => (await host()).command('run.start', { taskId, prompt: text });
@@ -266,7 +271,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
           )}
           {items.map((item) => <ItemView key={item.id} item={item} />)}
           {!items.length && problem && <p role="alert" className="m-0 text-red">工作区没准备成，任务没有开始。{problem}</p>}
-          {!items.length && !problem && notStarted && (
+          {!items.length && !problem && notStarted && task?.status === 'failed' && <p role="alert" className="m-0 text-red">上次没开始成。可以在下面改一改需求再试一次。</p>}
+          {!items.length && !problem && notStarted && task?.status === 'backlog' && (
             <div className="flex flex-col gap-1.5 rounded-[8px] border border-line bg-surface px-3.5 py-3">
               <span className="font-semibold">任务还没开始</span>
               <span className="text-fg2">现在只有标题，{agentLabel} 还没收到任何内容。在下面写下具体需求，发送后它才开始干活。</span>
@@ -281,7 +287,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </div>
       </div>
       <div className="px-5 pb-4 pt-3">
-        <div className="mx-auto w-full max-w-[760px]"><Composer session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} /></div>
+        <div className="mx-auto w-full max-w-[760px]"><Composer key={notStarted ? 'start' : 'chat'} session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} initial={notStarted ? task?.need : ''} /></div>
       </div>
       </>
       )}

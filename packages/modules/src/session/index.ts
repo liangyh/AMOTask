@@ -24,6 +24,7 @@ interface Live {
 export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
   const adapters = new Map(opts.adapters.map((a) => [a.id, a]));
   const live = new Map<string, Live>();
+  const reconnecting = new Set<string>(); // 正在重新起 agent 的会话，防止连发两条消息起出两个进程
   let agents: AgentInfo[] = [];
 
   return {
@@ -118,7 +119,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
           if (old?.kind === 'tool') updateItem({ ...old, meta: e.meta ?? old.meta, state: e.state });
           else l.refs.set(key, appendItem(s.id, { kind: 'tool', verb: e.verb, target: e.target, meta: e.meta, state: e.state }).id);
         } else if (e.type === 'approval') {
-          const item = appendItem(s.id, { kind: 'approval', title: e.title, command: e.command, tool: e.tool, detail: e.detail, state: 'pending' });
+          const item = appendItem(s.id, { kind: 'approval', title: e.title, command: e.command, tool: e.tool, detail: e.detail, always: e.always, state: 'pending' });
           l.refs.set(key, item.id);
           setStatus(s, 'waiting_approval');
           k.events.append('approval.requested', { sessionId: s.id, taskId: s.task_id, itemId: item.id });
@@ -137,7 +138,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
           console.error(`[session] ${s.id} 的事件流出错`, err);
           onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: err instanceof Error ? err.message : String(err) });
         } finally {
-          live.delete(s.id);
+          // 只摘掉自己：会话重新接上之后，这个位置上可能已经是新的 agent 了
+          if (live.get(s.id) === l) live.delete(s.id);
         }
       };
 
@@ -181,11 +183,46 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
       });
 
       k.commands.register('session.send', 'session', async (p, ctx) => {
-        const { s, l } = liveOf(p.sessionId);
-        appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
-        setStatus(s, 'running', ctx.commandId);
-        void l.agent.send(p.text).catch((e) => onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: String(e) }));
-        return {};
+        const s = getSession(p.sessionId);
+        if (!s) throw new CommandError('not_found', `没有会话 ${p.sessionId}`);
+        if (s.status === 'closed') throw new CommandError('session_closed', '任务已经收尾，这个会话不能再接着聊');
+        const l = live.get(s.id);
+        if (l) {
+          appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
+          setStatus(s, 'running', ctx.commandId);
+          void l.agent.send(p.text).catch((e) => onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: String(e) }));
+          return {};
+        }
+
+        // 没有在跑的 agent 进程（Host 重启过、进程退出了、或者上次没启动成）：重新起一个。
+        // agent 支持的话接上原来的对话；不支持就重新开始，并明说它不记得前面的内容。
+        const adapter = adapters.get(s.agent);
+        if (!adapter) throw new CommandError('unknown_agent', `没有名为 ${s.agent} 的 agent`);
+        if (reconnecting.has(s.id)) throw new CommandError('busy', '正在重新连接 agent，稍等一下');
+        reconnecting.add(s.id);
+        try {
+          const resume = adapter.capabilities.resume && s.agent_ref ? s.agent_ref : undefined;
+          const talked = (k.db.prepare('SELECT data FROM items WHERE session_id = ?').all(s.id) as { data: string }[]).some((r) => (JSON.parse(r.data) as Item).kind === 'agent');
+          appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
+          if (!resume && talked) appendItem(s.id, { kind: 'notice', text: `${adapter.label} 不能接着之前的对话，已经重新开始。它不记得前面的内容。` });
+          setStatus(s, 'running', ctx.commandId);
+          let agent: AgentSession;
+          try {
+            agent = await adapter.start({ prompt: p.text, cwd: s.cwd ?? undefined, ...(resume ? { resume } : {}) });
+          } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            appendItem(s.id, { kind: 'notice', text: `${adapter.label} 没能启动：${message}` });
+            setStatus(s, 'failed');
+            k.events.append('session.turnCompleted', { sessionId: s.id, taskId: s.task_id, outcome: 'failed' });
+            throw new CommandError('agent_start_failed', message);
+          }
+          const fresh: Live = { agent, refs: new Map() };
+          live.set(s.id, fresh);
+          void pump(s, fresh);
+          return {};
+        } finally {
+          reconnecting.delete(s.id);
+        }
       });
 
       k.commands.register('session.interrupt', 'session', async (p) => {
@@ -194,14 +231,16 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         return {};
       });
 
-      // 结束一个任务的 agent 进程。会话内容都留着，只是不能再接着聊。
-      k.commands.register('session.close', 'session', async (p) => {
-        for (const [id, l] of [...live.entries()]) {
-          const s = getSession(id);
-          if (s?.task_id !== p.taskId) continue;
-          live.delete(id);
-          await l.agent.dispose();
-          if (s.status !== 'idle' && s.status !== 'failed') setStatus(s, 'idle');
+      // 结束一个任务的所有会话：停掉还在跑的 agent 进程，并标成已结束。会话内容都留着，只是不能再接着聊。
+      k.commands.register('session.close', 'session', async (p, ctx) => {
+        const rows = k.db.prepare('SELECT * FROM sessions WHERE task_id = ?').all(p.taskId) as unknown as SessionRow[];
+        for (const s of rows) {
+          const l = live.get(s.id);
+          if (l) {
+            live.delete(s.id);
+            await l.agent.dispose();
+          }
+          setStatus(s, 'closed', ctx.commandId);
         }
         return {};
       });
@@ -217,10 +256,12 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
           throw new CommandError('answer_conflict', item.state === 'cancelled' ? '这个审批已经取消了' : '这个审批已经有别的答复了');
         }
         const ref = refOf(l, 'approval', item.id);
-        updateItem({ ...item, state: p.decision === 'approve' ? 'approved' : 'denied', note: p.note }, ctx.commandId);
+        // 总是允许：只有 agent 说了会放行什么（item.always）时才算数
+        const always = p.decision === 'approve' && !!p.always && !!item.always;
+        updateItem({ ...item, state: p.decision === 'approve' ? 'approved' : 'denied', note: p.note, ...(always ? { alwaysAllowed: true } : {}) }, ctx.commandId);
         ctx.emit('approval.resolved', { sessionId: s.id, taskId: s.task_id, itemId: item.id, decision: p.decision });
         setStatus(s, stillWaiting(s.id) ?? 'running', ctx.commandId);
-        await l.agent.respond(ref, p.decision, p.note);
+        await l.agent.respond(ref, p.decision, { note: p.note, always });
         return {};
       });
 
@@ -258,7 +299,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
       );
 
       // Host 重启后，上次还在跑的会话已经没有 agent 进程了：标成中断，让任务状态跟着变。
-      // 接着原来的会话继续（resume）是 M2 的事。
+      // 之后人再发一条消息，session.send 会重新起 agent，能接上原来的对话就接上。
       const stale = k.db.prepare(`SELECT * FROM sessions WHERE status IN ('running', 'waiting_approval', 'waiting_answer')`).all() as unknown as SessionRow[];
       for (const s of stale) {
         const rows = k.db.prepare('SELECT data FROM items WHERE session_id = ?').all(s.id) as { data: string }[];
@@ -270,7 +311,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
           }
         }
         const next = (k.db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS n FROM items WHERE session_id = ?').get(s.id) as { n: number }).n;
-        const notice = { id: newId('item'), sessionId: s.id, seq: next, at: Date.now(), kind: 'notice', text: 'Host 重启了，这个会话在中途断开。' } as Item;
+        const notice = { id: newId('item'), sessionId: s.id, seq: next, at: Date.now(), kind: 'notice', text: 'Host 重启了，这个会话在中途断开。发一条消息可以接着聊。' } as Item;
         k.db.prepare('INSERT INTO items (id, session_id, seq, at, data) VALUES (?, ?, ?, ?, ?)').run(notice.id, s.id, notice.seq, notice.at, JSON.stringify(notice));
         k.events.append('session.itemAppended', { item: notice });
         k.db.prepare('UPDATE sessions SET status = ? WHERE id = ?').run('failed', s.id);

@@ -1,0 +1,155 @@
+import { afterEach, expect, test } from 'vitest';
+import { EventQueue, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
+import { createTestHost, type TestHost } from './index';
+
+// 会话断开之后接着聊，和审批里的「本次会话内总是允许」。
+
+let t: TestHost;
+afterEach(async () => {
+  await t.stop();
+});
+
+interface Start { prompt: string; cwd?: string; resume?: string }
+
+// 记下每次启动和每次审批答复的 agent。behave 决定第 n 次启动后吐什么事件。
+function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => void) => void) {
+  const starts: Start[] = [];
+  const responds: { decision: string; note?: string; always?: boolean }[] = [];
+  const adapter: AgentAdapter = {
+    id: 'rec',
+    label: '记录 agent',
+    capabilities: { needsProject: false, questions: false, resume, steer: false },
+    probe: async () => ({ installed: true }),
+    async start(o) {
+      starts.push({ prompt: o.prompt, cwd: o.cwd, resume: o.resume });
+      const q = new EventQueue<AgentEvent>();
+      q.push({ type: 'session', sessionRef: `ref-${starts.length}` });
+      behave(starts.length, (e) => q.push(e));
+      return {
+        events: q,
+        send: async () => {},
+        respond: async (_ref, decision, opts) => {
+          responds.push({ decision, ...opts });
+          q.push({ type: 'turn', outcome: 'done' });
+        },
+        answer: async () => {},
+        interrupt: async () => {},
+        dispose: async () => q.end(),
+      };
+    },
+  };
+  return Object.assign(adapter, { starts, responds });
+}
+
+const done = (push: (e: AgentEvent) => void) => {
+  push({ type: 'message', ref: 'm', text: '好了', done: true });
+  push({ type: 'turn', outcome: 'done' });
+};
+const lastSeq = () => t.events.at(-1)?.seq ?? 0;
+
+async function create(need: string) {
+  const r = await t.client.command('task.create', { need });
+  if (!r.ok) throw new Error(r.message);
+  return r.data.taskId;
+}
+const sessionOf = async (taskId: string) => (await t.client.query('session.byTask', { taskId })).data;
+
+test('Host 重启打断了正在跑的会话：再发一条消息就接上原来的对话，任务回到进行中', async () => {
+  // 第一次启动停在审批上；重新接上之后直接做完
+  const agent = recorder(true, (n, push) => (n === 1 ? push({ type: 'approval', ref: 'a', title: '想运行', command: 'npm test' }) : done(push)));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('重启前的任务');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'needs_input');
+
+  await t.restart();
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'failed');
+  const [before] = await sessionOf(taskId);
+  expect(before).toMatchObject({ status: 'failed', agentRef: 'ref-1' });
+
+  const mark = lastSeq();
+  expect((await t.client.command('session.send', { sessionId: before!.id, text: '接着干' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.taskId === taskId && e.payload.to === 'in_review');
+
+  // 用的是 agent 自己的会话编号来接上，还是同一个会话，没有另开一个
+  expect(agent.starts).toEqual([{ prompt: '重启前的任务', cwd: undefined, resume: undefined }, { prompt: '接着干', cwd: undefined, resume: 'ref-1' }]);
+  const sessions = await sessionOf(taskId);
+  expect(sessions).toHaveLength(1);
+  expect(sessions[0]).toMatchObject({ id: before!.id, status: 'idle' });
+  const kinds = (await t.client.query('session.items', { sessionId: before!.id })).data.map((i) => i.kind);
+  expect(kinds).toEqual(['user', 'approval', 'notice', 'user', 'agent']);
+  // 失败 → 进行中 → 待审阅
+  const moves = t.events.filter((e) => e.seq > mark && e.type === 'task.statusChanged').map((e) => (e.payload as { to: string }).to);
+  expect(moves).toEqual(['running', 'in_review']);
+});
+
+test('待审阅的任务在 Host 重启之后也能接着聊', async () => {
+  const agent = recorder(true, (_n, push) => done(push));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('先做完一轮');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+
+  await t.restart();
+  const [s] = await sessionOf(taskId);
+  expect(s).toMatchObject({ status: 'idle' });
+  const mark = lastSeq();
+  expect((await t.client.command('session.send', { sessionId: s!.id, text: '再改一下' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  expect(agent.starts.at(-1)).toEqual({ prompt: '再改一下', cwd: undefined, resume: 'ref-1' });
+});
+
+test('agent 不支持接着聊：重新开始，并明说它不记得前面的内容', async () => {
+  const agent = recorder(false, (_n, push) => done(push));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('先做完一轮');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  await t.restart();
+
+  const [s] = await sessionOf(taskId);
+  const mark = lastSeq();
+  expect((await t.client.command('session.send', { sessionId: s!.id, text: '再改一下' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  expect(agent.starts.at(-1)).toEqual({ prompt: '再改一下', cwd: undefined, resume: undefined });
+  const notices = (await t.client.query('session.items', { sessionId: s!.id })).data.filter((i) => i.kind === 'notice');
+  expect(notices.map((n) => n.kind === 'notice' && n.text).join()).toContain('不记得前面的内容');
+});
+
+test('任务收尾之后会话标为已结束，不能再发消息，重启之后也一样', async () => {
+  const agent = recorder(true, (_n, push) => done(push));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('做完就收尾');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  expect((await t.client.command('run.finish', { taskId, action: 'keep' })).ok).toBe(true);
+
+  const [s] = await sessionOf(taskId);
+  expect(s).toMatchObject({ status: 'closed' });
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: '还在吗' })).toMatchObject({ ok: false, code: 'session_closed' });
+  await t.restart();
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: '还在吗' })).toMatchObject({ ok: false, code: 'session_closed' });
+  expect(agent.starts).toHaveLength(1);
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+});
+
+test('审批选「本次会话内总是允许」：告诉 agent，并记在审批项上', async () => {
+  const agent = recorder(true, (_n, push) => push({ type: 'approval', ref: 'a', title: '想运行', command: 'npm test', always: 'Bash(npm test:*)' }));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('跑测试');
+  const asked = await t.waitFor('approval.requested', (e) => e.payload.taskId === taskId);
+  const { sessionId, itemId } = asked.payload;
+  expect((await t.client.query('session.items', { sessionId })).data.find((i) => i.id === itemId)).toMatchObject({ always: 'Bash(npm test:*)', state: 'pending' });
+
+  expect((await t.client.command('approval.respond', { sessionId, itemId, decision: 'approve', always: true })).ok).toBe(true);
+  expect(agent.responds).toEqual([{ decision: 'approve', note: undefined, always: true }]);
+  expect((await t.client.query('session.items', { sessionId })).data.find((i) => i.id === itemId)).toMatchObject({ state: 'approved', alwaysAllowed: true });
+});
+
+test('agent 没说会放行什么时，「总是允许」不生效，只当成普通的批准', async () => {
+  const agent = recorder(true, (_n, push) => push({ type: 'approval', ref: 'a', title: '想运行', command: 'rm -rf build' }));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('清理');
+  const { sessionId, itemId } = (await t.waitFor('approval.requested', (e) => e.payload.taskId === taskId)).payload;
+  expect((await t.client.command('approval.respond', { sessionId, itemId, decision: 'approve', always: true })).ok).toBe(true);
+  expect(agent.responds).toEqual([{ decision: 'approve', note: undefined, always: false }]);
+  const item = (await t.client.query('session.items', { sessionId })).data.find((i) => i.id === itemId);
+  expect(item).toMatchObject({ state: 'approved' });
+  expect(item && 'alwaysAllowed' in item).toBe(false);
+});

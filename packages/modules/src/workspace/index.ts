@@ -119,6 +119,8 @@ export function workspaceModule(opts: { worktreesDir: string }): Module {
           w = { ...w, mode: 'worktree', path, branch };
         }
         save(w);
+        // 这次准备成了，上次失败留下的原因作废
+        k.db.prepare('DELETE FROM workspace_problems WHERE task_id = ?').run(p.taskId);
         ctx.emit('workspace.ready', { workspace: w });
         return { path: w.path };
       });

@@ -50,7 +50,7 @@ export const commandDefs = {
     result: z.object({}),
   },
   'run.start': {
-    // 开始一个还在待办的任务：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
+    // 开始一个还在待办的任务（或者上次没开始成、还没有会话的失败任务）：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
     payload: z.object({ taskId: z.string(), prompt: z.string().min(1) }),
     result: z.object({}),
@@ -90,6 +90,8 @@ export const commandDefs = {
       itemId: z.string(),
       decision: z.enum(['approve', 'deny']),
       note: z.string().optional(),
+      // 批准，并且本次会话内同类操作不再问。只在审批项带了 always 说明时有效
+      always: z.boolean().optional(),
     }),
     result: z.object({}),
   },

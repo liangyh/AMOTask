@@ -1,5 +1,5 @@
 import { CommandError, type Kernel, type Module } from '@amotask/kernel';
-import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Project, Task, TaskStatus } from '@amotask/protocol';
+import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Project, Session, Task, TaskStatus } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
 // 它不直接调 task、project、workspace 和 session，只做三件事：听事件、查公开的查询、发命令。
@@ -62,7 +62,8 @@ export function runModule(): Module {
           const { taskId, status } = e.payload;
           const now = (await taskOf(taskId))?.status;
           if ((status === 'waiting_approval' || status === 'waiting_answer') && now === 'running') await move(taskId, 'needs_input');
-          else if (status === 'running' && (now === 'needs_input' || now === 'in_review')) await move(taskId, 'running');
+          // 断开的会话重新接上了（失败的任务里再发一条消息）→ 也回到进行中
+          else if (status === 'running' && (now === 'needs_input' || now === 'in_review' || now === 'failed')) await move(taskId, 'running');
         } else if (is(e, 'session.turnCompleted')) {
           const now = (await taskOf(e.payload.taskId))?.status;
           if (now !== 'running' && now !== 'needs_input') return;
@@ -87,7 +88,10 @@ export function runModule(): Module {
         serial(async () => {
           const task = await taskOf(p.taskId);
           if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
-          if (task.status !== 'backlog') throw new CommandError('already_started', '这个任务已经开始过了');
+          // 待办的任务可以开始；上次没开始成、连会话都没有的失败任务可以再试一次
+          const sessions = (await query<Session[]>('session.byTask', { taskId: task.id })) ?? [];
+          const retry = task.status === 'failed' && !sessions.length;
+          if (task.status !== 'backlog' && !retry) throw new CommandError('already_started', '这个任务已经开始过了');
           const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
           const prompt = p.prompt.trim();
           await step('need', 'task.update', { taskId: task.id, need: prompt });

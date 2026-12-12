@@ -29,7 +29,8 @@ export type AgentEvent =
   | { type: 'session'; sessionRef: string } // agent 报出自己的会话 id
   | { type: 'message'; ref: string; text: string; done: boolean }
   | { type: 'tool'; ref: string; verb: string; target: string; meta?: string; state: 'running' | 'ok' | 'error' }
-  | { type: 'approval'; ref: string; title: string; command: string; tool?: string; detail?: string }
+  // always：这个 agent 支持「本次会话内总是允许」时给，说明会放行什么
+  | { type: 'approval'; ref: string; title: string; command: string; tool?: string; detail?: string; always?: string }
   | { type: 'question'; ref: string; questions: Question[] }
   | { type: 'cancelled'; ref: string } // 一个审批或提问不再需要回答了（比如被中断）
   | { type: 'notice'; text: string }
@@ -38,7 +39,7 @@ export type AgentEvent =
 export interface AgentSession {
   readonly events: AsyncIterable<AgentEvent>;
   send(text: string): Promise<void>;
-  respond(ref: string, decision: 'approve' | 'deny', note?: string): Promise<void>;
+  respond(ref: string, decision: 'approve' | 'deny', opts?: { note?: string; always?: boolean }): Promise<void>;
   answer(ref: string, answers: Answer[] | null): Promise<void>; // null 表示不回答
   interrupt(): Promise<void>;
   dispose(): Promise<void>;

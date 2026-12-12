@@ -49,7 +49,7 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
         new Promise<'approve' | 'deny'>((resolve) => {
           const r = ref('a');
           pendingApproval = { ref: r, resolve };
-          q.push({ type: 'approval', ref: r, title, command, tool: 'Bash' });
+          q.push({ type: 'approval', ref: r, title, command, tool: 'Bash', always: 'npm test 开头的命令' });
         });
       const ask = () =>
         new Promise<Answer[] | null>((resolve) => {

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
-import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type StartOptions } from './types';
 
@@ -83,6 +83,18 @@ interface StreamEvent {
 }
 interface Block { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }
 
+// 把 Claude Code 给的「总是允许」建议说成人话。有看不懂的、或者会放开太多的建议，就整个不提供这个选项。
+function describeAlways(list: PermissionUpdate[] | undefined): string | undefined {
+  const parts: string[] = [];
+  for (const s of list ?? []) {
+    if (s.type === 'addRules' && s.behavior === 'allow') parts.push(...s.rules.map((r) => (r.ruleContent ? `${r.toolName}(${r.ruleContent})` : r.toolName)));
+    else if (s.type === 'setMode' && s.mode === 'acceptEdits') parts.push('编辑文件');
+    else if (s.type === 'addDirectories') parts.push(...s.directories.map((d) => `访问 ${d}`));
+    else return undefined;
+  }
+  return parts.length ? parts.join('、') : undefined;
+}
+
 export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAdapter {
   return {
     id: 'claude',
@@ -107,7 +119,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       const input = new EventQueue<SDKUserMessage>();
       const userMessage = (text: string): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
 
-      const approvals = new Map<string, { input: Record<string, unknown>; resolve: (r: PermissionResult) => void }>();
+      const approvals = new Map<string, { input: Record<string, unknown>; suggestions?: PermissionUpdate[]; resolve: (r: PermissionResult) => void }>();
       const questions = new Map<string, { input: Record<string, unknown>; questions: Question[]; resolve: (r: PermissionResult) => void }>();
       let interrupting = false;
       const stderr: string[] = [];
@@ -149,13 +161,15 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
               }
             }
             const d = describeTool(toolName, toolInput, cwd);
+            const always = describeAlways(ctx.suggestions);
             out.push({
               type: 'approval', ref, tool: toolName,
               title: ctx.title ?? `想${d.verb}`,
               command: d.target || toolName,
               ...(ctx.description ? { detail: ctx.description } : {}),
+              ...(always ? { always } : {}),
             });
-            return waitForPerson(approvals, ref, { input: toolInput }, ctx.signal);
+            return waitForPerson(approvals, ref, { input: toolInput, ...(always ? { suggestions: ctx.suggestions } : {}) }, ctx.signal);
           },
         },
       });
@@ -244,11 +258,14 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
         async send(text) {
           input.push(userMessage(text));
         },
-        async respond(ref, decision, note) {
+        async respond(ref, decision, opts) {
           const p = approvals.get(ref);
           if (!p) throw new Error(`没有等待中的审批 ${ref}`);
           approvals.delete(ref);
-          p.resolve(decision === 'approve' ? { behavior: 'allow', updatedInput: p.input } : { behavior: 'deny', message: note?.trim() || DENIED });
+          if (decision === 'deny') return p.resolve({ behavior: 'deny', message: opts?.note?.trim() || DENIED });
+          // 总是允许：把 Claude Code 自己给的放行规则交回去，但只在这次会话里生效，不写进用户或项目的设置文件
+          const rules = opts?.always && p.suggestions?.length ? p.suggestions.map((s) => ({ ...s, destination: 'session' as const })) : undefined;
+          p.resolve({ behavior: 'allow', updatedInput: p.input, ...(rules ? { updatedPermissions: rules } : {}) });
         },
         async answer(ref, answers: Answer[] | null) {
           const p = questions.get(ref);
