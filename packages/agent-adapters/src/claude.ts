@@ -1,0 +1,277 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, isAbsolute, join, relative } from 'node:path';
+import { query, type PermissionResult, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Answer, Question } from '@amotask/protocol';
+import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type StartOptions } from './types';
+
+// Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
+// Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
+
+const DENIED = '用户在 AMOTask 里拒绝了这次操作。';
+const NOT_ANSWERED = '用户没有回答这些问题。不要马上再问一遍：按你已知的信息继续，并说明你做的假设；确实做不下去就停下来说明需要什么。';
+
+// 找本机的 claude。Host 可能是从桌面应用拉起的，那时 PATH 很短，所以常见的安装位置也要看。
+export function findClaude(explicit?: string): string | null {
+  const win = process.platform === 'win32';
+  const names = win ? ['claude.exe'] : ['claude'];
+  const home = homedir();
+  const dirs = [
+    ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
+    join(home, '.local', 'bin'),
+    join(home, '.claude', 'local'),
+    ...(win ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
+  ];
+  const candidates = [explicit, process.env.CLAUDE_CODE_EXECUTABLE, ...dirs.flatMap((d) => names.map((n) => join(d, n)))];
+  return candidates.find((c): c is string => !!c && existsSync(c)) ?? null;
+}
+
+const versionOf = (exe: string) =>
+  new Promise<string | undefined>((resolve) => {
+    execFile(exe, ['--version'], { timeout: 8000 }, (err, stdout) => resolve(err ? undefined : stdout.trim().split(/\s+/)[0]));
+  });
+
+// 工具调用在对话里怎么显示：一个动词加一个对象
+function describeTool(name: string, input: Record<string, unknown>, cwd: string): { verb: string; target: string } {
+  const str = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
+  const file = (p: string) => (p && isAbsolute(p) && !relative(cwd, p).startsWith('..') ? relative(cwd, p) : p);
+  switch (name) {
+    case 'Read': return { verb: '读取', target: file(str('file_path')) };
+    case 'Write': return { verb: '写入', target: file(str('file_path')) };
+    case 'Edit':
+    case 'MultiEdit': return { verb: '编辑', target: file(str('file_path')) };
+    case 'NotebookEdit': return { verb: '编辑', target: file(str('notebook_path')) };
+    case 'Bash':
+    case 'PowerShell': return { verb: '运行', target: str('command') };
+    case 'Glob': return { verb: '查找文件', target: str('pattern') };
+    case 'Grep': return { verb: '搜索', target: str('pattern') };
+    case 'WebFetch': return { verb: '打开网页', target: str('url') };
+    case 'WebSearch': return { verb: '搜索网页', target: str('query') };
+    case 'Task':
+    case 'Agent': return { verb: '交给子 agent', target: str('description') };
+    case 'TodoWrite': return { verb: '更新待办', target: '' };
+    default: return { verb: name, target: str('description') || str('command') || str('file_path') || '' };
+  }
+}
+
+// AskUserQuestion 的输入 → 归一化的提问。问题原文当作 id，回答时要按它对回去。
+function parseQuestions(input: Record<string, unknown>): Question[] {
+  const list = Array.isArray(input.questions) ? (input.questions as Record<string, unknown>[]) : [];
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  return list
+    .filter((q) => q && typeof q === 'object' && str(q.question))
+    .map((q) => ({
+      id: str(q.question),
+      question: str(q.question),
+      ...(str(q.header) ? { header: str(q.header) } : {}),
+      options: (Array.isArray(q.options) ? (q.options as Record<string, unknown>[]) : [])
+        .filter((o) => o && typeof o === 'object' && str(o.label))
+        .map((o) => ({ label: str(o.label), ...(str(o.description) ? { description: str(o.description) } : {}) })),
+      multiSelect: q.multiSelect === true,
+    }));
+}
+
+// 流式事件里我们用到的那几个字段
+interface StreamEvent {
+  type: string;
+  index?: number;
+  message?: { id?: string };
+  content_block?: { type?: string };
+  delta?: { type?: string; text?: string };
+}
+interface Block { type: string; text?: string; id?: string; name?: string; input?: Record<string, unknown>; tool_use_id?: string; is_error?: boolean }
+
+export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAdapter {
+  return {
+    id: 'claude',
+    label: 'Claude Code',
+    capabilities: { needsProject: true, questions: true, resume: true, steer: true },
+
+    async probe(): Promise<AgentAvailability> {
+      const exe = findClaude(opts.executable);
+      if (!exe) return { installed: false, detail: '没有找到 Claude Code。装好并登录后重启 AMOTask。' };
+      const version = await versionOf(exe);
+      return { installed: true, version, detail: `用本机的 Claude Code（${exe}）和你现有的登录` };
+    },
+
+    async start(start: StartOptions): Promise<AgentSession> {
+      const exe = findClaude(opts.executable);
+      if (!exe) throw new Error('没有找到 Claude Code');
+      if (!start.cwd) throw new Error('Claude Code 需要在一个项目目录里干活，先给任务选一个项目');
+      // 用解析过符号链接的路径：工具调用里的文件路径是真实路径，这样才能显示成相对路径
+      const cwd = realpathSync(start.cwd);
+
+      const out = new EventQueue<AgentEvent>();
+      const input = new EventQueue<SDKUserMessage>();
+      const userMessage = (text: string): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+
+      const approvals = new Map<string, { input: Record<string, unknown>; resolve: (r: PermissionResult) => void }>();
+      const questions = new Map<string, { input: Record<string, unknown>; questions: Question[]; resolve: (r: PermissionResult) => void }>();
+      let interrupting = false;
+      const stderr: string[] = [];
+
+      // 等人：审批或提问。会话被中断时，SDK 会通过 signal 通知，这里把卡片标成已取消。
+      const waitForPerson = <T extends { resolve: (r: PermissionResult) => void }>(map: Map<string, T>, ref: string, entry: Omit<T, 'resolve'>, signal: AbortSignal) =>
+        new Promise<PermissionResult>((resolve) => {
+          map.set(ref, { ...entry, resolve } as T);
+          signal.addEventListener('abort', () => {
+            if (!map.delete(ref)) return;
+            out.push({ type: 'cancelled', ref });
+            resolve({ behavior: 'deny', message: 'aborted' });
+          });
+        });
+
+      const q = query({
+        prompt: input,
+        options: {
+          cwd,
+          pathToClaudeCodeExecutable: exe,
+          // 必须明确写 default：不写的话 CLI 可能用 auto，由分类器代人审批，审批卡片就不会出现
+          permissionMode: 'default',
+          // 和在终端里用 Claude Code 一样：读用户和项目的 CLAUDE.md、设置、已经允许过的命令
+          settingSources: ['user', 'project', 'local'],
+          systemPrompt: { type: 'preset', preset: 'claude_code' },
+          includePartialMessages: true,
+          ...(start.resume ? { resume: start.resume } : {}),
+          stderr: (data) => {
+            stderr.push(data);
+            if (stderr.length > 20) stderr.shift();
+          },
+          canUseTool: (toolName, toolInput, ctx) => {
+            const ref = ctx.toolUseID ?? randomUUID();
+            if (toolName === 'AskUserQuestion') {
+              const qs = parseQuestions(toolInput);
+              if (qs.length) {
+                out.push({ type: 'question', ref, questions: qs });
+                return waitForPerson(questions, ref, { input: toolInput, questions: qs }, ctx.signal);
+              }
+            }
+            const d = describeTool(toolName, toolInput, cwd);
+            out.push({
+              type: 'approval', ref, tool: toolName,
+              title: ctx.title ?? `想${d.verb}`,
+              command: d.target || toolName,
+              ...(ctx.description ? { detail: ctx.description } : {}),
+            });
+            return waitForPerson(approvals, ref, { input: toolInput }, ctx.signal);
+          },
+        },
+      });
+      input.push(userMessage(start.prompt));
+
+      // ---- 把 SDK 的消息翻译成归一化事件 ----
+      let streamId = '';
+      const blocks = new Map<string, { ref: string; text: string; sentAt: number }>();
+      const streamed = new Set<string>(); // 已经通过流式片段出过文字的消息
+      const tools = new Map<string, { verb: string; target: string }>();
+
+      const handle = (msg: SDKMessage) => {
+        if (msg.type === 'system' && msg.subtype === 'init') return void out.push({ type: 'session', sessionRef: msg.session_id });
+        // 子 agent 内部的消息先不展示，只显示主对话
+        if ('parent_tool_use_id' in msg && msg.parent_tool_use_id) return;
+
+        if (msg.type === 'stream_event') {
+          const e = msg.event as StreamEvent;
+          if (e.type === 'message_start') streamId = e.message?.id ?? '';
+          const key = `${streamId}:${e.index ?? 0}`;
+          if (e.type === 'content_block_start' && e.content_block?.type === 'text') {
+            blocks.set(key, { ref: `m:${key}`, text: '', sentAt: 0 });
+            streamed.add(streamId);
+          } else if (e.type === 'content_block_delta' && e.delta?.type === 'text_delta') {
+            const b = blocks.get(key);
+            if (!b) return;
+            b.text += e.delta.text ?? '';
+            // 每个片段都落库太频繁，隔一小段时间发一次；最后一次在 block 结束时补上
+            if (Date.now() - b.sentAt >= 80) {
+              b.sentAt = Date.now();
+              out.push({ type: 'message', ref: b.ref, text: b.text, done: false });
+            }
+          } else if (e.type === 'content_block_stop') {
+            const b = blocks.get(key);
+            if (b) out.push({ type: 'message', ref: b.ref, text: b.text, done: true });
+            blocks.delete(key);
+          }
+          return;
+        }
+
+        if (msg.type === 'assistant') {
+          const content = (msg.message.content ?? []) as Block[];
+          content.forEach((b, i) => {
+            if (b.type === 'text' && b.text && !streamed.has(msg.message.id)) out.push({ type: 'message', ref: `m:${msg.uuid}:${i}`, text: b.text, done: true });
+            if (b.type === 'tool_use' && b.id && b.name && b.name !== 'AskUserQuestion') {
+              const d = describeTool(b.name, b.input ?? {}, cwd);
+              tools.set(b.id, d);
+              out.push({ type: 'tool', ref: b.id, ...d, state: 'running' });
+            }
+          });
+          return;
+        }
+
+        if (msg.type === 'user' && Array.isArray(msg.message.content)) {
+          for (const b of msg.message.content as Block[]) {
+            const t = b.type === 'tool_result' && b.tool_use_id ? tools.get(b.tool_use_id) : undefined;
+            if (t) out.push({ type: 'tool', ref: b.tool_use_id!, ...t, state: b.is_error ? 'error' : 'ok' });
+          }
+          return;
+        }
+
+        if (msg.type === 'result') {
+          if (interrupting) {
+            interrupting = false;
+            return void out.push({ type: 'turn', outcome: 'interrupted' });
+          }
+          if (msg.subtype === 'success' && !msg.is_error) return void out.push({ type: 'turn', outcome: 'done' });
+          const error = msg.subtype === 'success' ? msg.result : msg.errors.join('；') || msg.subtype;
+          out.push({ type: 'turn', outcome: 'failed', error });
+        }
+      };
+
+      void (async () => {
+        try {
+          for await (const msg of q) handle(msg);
+        } catch (e) {
+          const tail = stderr.join('').trim().split('\n').slice(-3).join(' ');
+          out.push({ type: 'turn', outcome: 'failed', error: `${e instanceof Error ? e.message : String(e)}${tail ? `（${tail}）` : ''}` });
+        } finally {
+          out.end();
+        }
+      })();
+
+      return {
+        events: out,
+        async send(text) {
+          input.push(userMessage(text));
+        },
+        async respond(ref, decision, note) {
+          const p = approvals.get(ref);
+          if (!p) throw new Error(`没有等待中的审批 ${ref}`);
+          approvals.delete(ref);
+          p.resolve(decision === 'approve' ? { behavior: 'allow', updatedInput: p.input } : { behavior: 'deny', message: note?.trim() || DENIED });
+        },
+        async answer(ref, answers: Answer[] | null) {
+          const p = questions.get(ref);
+          if (!p) throw new Error(`没有等待中的提问 ${ref}`);
+          questions.delete(ref);
+          if (!answers) return p.resolve({ behavior: 'deny', message: NOT_ANSWERED });
+          // Claude Code 自己的对话框就是这样回填的：按问题原文做键，多选用逗号连起来
+          const filled: Record<string, string> = {};
+          for (const qu of p.questions) {
+            const values = answers.find((a) => a.id === qu.id)?.values.filter(Boolean) ?? [];
+            if (values.length) filled[qu.question] = qu.multiSelect ? values.join(', ') : values[0]!;
+          }
+          p.resolve({ behavior: 'allow', updatedInput: { ...p.input, answers: filled } });
+        },
+        async interrupt() {
+          interrupting = true;
+          await q.interrupt();
+        },
+        async dispose() {
+          input.end();
+          q.close();
+        },
+      };
+    },
+  };
+}

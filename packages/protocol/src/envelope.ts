@@ -42,7 +42,7 @@ export const ORIGIN_ALLOWED: Record<Origin, readonly CommandType[] | '*'> = {
   tray: '*',
   cli: '*',
   system: '*',
-  hub: ['task.create', 'session.send', 'session.interrupt', 'approval.respond'],
+  hub: ['task.create', 'session.send', 'session.interrupt', 'approval.respond', 'question.answer'],
   automation: ['task.create'],
   mcp: [],
 };

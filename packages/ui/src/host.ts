@@ -5,7 +5,7 @@ import { HostClient, type HostAddress } from '@amotask/protocol';
 
 declare global {
   interface Window {
-    amotask?: { platform: string; host(): Promise<HostAddress> };
+    amotask?: { platform: string; host(): Promise<HostAddress>; pickFolder?(): Promise<string | null> };
   }
 }
 

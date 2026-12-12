@@ -13,7 +13,7 @@ export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   queued: ['preparing', 'cancelled'],
   preparing: ['running', 'failed'],
   running: ['needs_input', 'in_review', 'failed'],
-  needs_input: ['running', 'failed'],
+  needs_input: ['running', 'in_review', 'failed'], // in_review：等人的时候被人叫停
   in_review: ['running', 'finishing'],
   finishing: ['in_review', 'done'],
   done: [],
@@ -27,12 +27,34 @@ export const TaskSchema = z.object({
   need: z.string(),
   status: TaskStatusSchema,
   agent: z.string(),
+  projectId: z.string().nullable(), // 在哪个项目里干活；演示用的假 agent 可以没有
   createdAt: z.number(),
   updatedAt: z.number(),
 });
 export type Task = z.infer<typeof TaskSchema>;
 
-export const SessionStatusSchema = z.enum(['running', 'waiting_approval', 'idle', 'failed']);
+// 一个项目就是本机上的一个目录，通常是一个 git 仓库
+export const ProjectSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  path: z.string(),
+  isGit: z.boolean(),
+  createdAt: z.number(),
+});
+export type Project = z.infer<typeof ProjectSchema>;
+
+// 这台设备上能用的 agent
+export const AgentInfoSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  installed: z.boolean(),
+  version: z.string().optional(),
+  detail: z.string().optional(),
+  needsProject: z.boolean(), // 要在一个项目目录里才能干活
+});
+export type AgentInfo = z.infer<typeof AgentInfoSchema>;
+
+export const SessionStatusSchema = z.enum(['running', 'waiting_approval', 'waiting_answer', 'idle', 'failed']);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 
 export const SessionSchema = z.object({
@@ -40,9 +62,23 @@ export const SessionSchema = z.object({
   taskId: z.string(),
   agent: z.string(),
   status: SessionStatusSchema,
+  cwd: z.string().nullable(),
+  agentRef: z.string().nullable(), // agent 自己的会话 id，恢复会话时用
   createdAt: z.number(),
 });
 export type Session = z.infer<typeof SessionSchema>;
+
+// agent 向人提的问题：每个问题有几个选项，也可以自己写答案
+export const QuestionSchema = z.object({
+  id: z.string(),
+  header: z.string().optional(),
+  question: z.string(),
+  options: z.array(z.object({ label: z.string(), description: z.string().optional() })),
+  multiSelect: z.boolean(),
+});
+export type Question = z.infer<typeof QuestionSchema>;
+export const AnswerSchema = z.object({ id: z.string(), values: z.array(z.string()) });
+export type Answer = z.infer<typeof AnswerSchema>;
 
 // 会话内容是一串 item。审批和提问也是 item，这样界面、重连补课、远程同步走同一条路。
 const itemBase = { id: z.string(), sessionId: z.string(), seq: z.number(), at: z.number() };
@@ -56,7 +92,12 @@ export const ItemSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     ...itemBase, kind: z.literal('approval'), title: z.string(), command: z.string(),
-    state: z.enum(['pending', 'approved', 'denied']), note: z.string().optional(),
+    tool: z.string().optional(), detail: z.string().optional(),
+    state: z.enum(['pending', 'approved', 'denied', 'cancelled']), note: z.string().optional(),
+  }),
+  z.object({
+    ...itemBase, kind: z.literal('question'), questions: z.array(QuestionSchema),
+    state: z.enum(['pending', 'answered', 'dismissed', 'cancelled']), answers: z.array(AnswerSchema).optional(),
   }),
   z.object({ ...itemBase, kind: z.literal('notice'), text: z.string() }),
 ]);

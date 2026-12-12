@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createFakeAdapter } from '@amotask/agent-adapters';
+import { createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
 import { startHost, type HostHandle } from '@amotask/host';
 import { HostClient, type EventEnvelope, type EventType } from '@amotask/protocol';
 
@@ -19,14 +19,14 @@ export interface TestHost {
   stop(): Promise<void>;
 }
 
-export async function createTestHost(opts: { dataDir?: string; keepData?: boolean } = {}): Promise<TestHost> {
+export async function createTestHost(opts: { dataDir?: string; keepData?: boolean; adapters?: AgentAdapter[] } = {}): Promise<TestHost> {
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'amotask-test-'));
   const events: EventEnvelope[] = [];
   const waiters = new Set<() => void>();
   let off: () => void = () => {};
 
   const boot = async () => {
-    const host = await startHost({ dataDir, port: 0, adapters: [createFakeAdapter({ delayMs: 0 })] });
+    const host = await startHost({ dataDir, port: 0, adapters: opts.adapters ?? [createFakeAdapter({ delayMs: 0 })] });
     const client = new HostClient({ url: host.url, token: host.token }, 'cli');
     off = client.subscribe(events.at(-1)?.seq ?? 0, (e) => {
       events.push(e);

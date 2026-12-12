@@ -12,6 +12,8 @@ const PATHS = {
   shield: <path d="M8 2 3 4v4c0 3 2.2 5 5 6 2.8-1 5-3 5-6V4L8 2Z" />,
   spark: <path d="M8 2.5 9.3 6.7 13.5 8l-4.2 1.3L8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z" />,
   up: <path d="M8 13V3M4 7l4-4 4 4" />,
+  folder: <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />,
+  question: <><circle cx="8" cy="8" r="5.75" /><path d="M6.2 6.4a1.9 1.9 0 0 1 3.7.5c0 1.3-1.9 1.6-1.9 2.8M8 11.7h.01" /></>,
 };
 
 export function Icon({ name, size = 16 }: { name: keyof typeof PATHS; size?: number }) {
@@ -51,7 +53,7 @@ export const STATUS: Record<TaskStatus, { label: string; dot: string; text: stri
   queued: { label: '排队中', dot: 'border border-fg3', text: 'text-fg3' },
   preparing: { label: '准备中', dot: 'bg-accent-fg', text: 'text-accent-fg' },
   running: { label: '进行中', dot: 'bg-accent-fg', text: 'text-accent-fg' },
-  needs_input: { label: '等你批准', dot: 'bg-amber', text: 'text-amber' },
+  needs_input: { label: '等你处理', dot: 'bg-amber', text: 'text-amber' },
   in_review: { label: '待审阅', dot: 'bg-fg2', text: 'text-fg2' },
   finishing: { label: '收尾中', dot: 'bg-fg2', text: 'text-fg2' },
   done: { label: '完成', dot: 'bg-green-dot', text: 'text-green' },

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import type { EventEnvelope, EventType, Item, Session, Task } from '@amotask/protocol';
+import type { AgentInfo, EventEnvelope, EventType, Item, Project, Session, Task } from '@amotask/protocol';
 import { host } from './host';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
@@ -17,6 +17,8 @@ interface State {
   view: View;
   newTaskOpen: boolean;
   tasks: Record<string, Task>;
+  projects: Record<string, Project>;
+  agents: AgentInfo[];
   sessions: Record<string, Session[]>; // 按任务
   items: Record<string, Record<string, Versioned<Item>>>; // 按会话
   open(view: View): void;
@@ -33,6 +35,8 @@ export const useStore = create<State>((set, get) => ({
   view: { name: 'board' },
   newTaskOpen: false,
   tasks: {},
+  projects: {},
+  agents: [],
   sessions: {},
   items: {},
 
@@ -58,6 +62,11 @@ export const useStore = create<State>((set, get) => ({
   },
 }));
 
+const withSession = (s: State, taskId: string, sessionId: string, change: (x: Session) => Session) => {
+  const list = s.sessions[taskId];
+  return list ? { sessions: { ...s.sessions, [taskId]: list.map((x) => (x.id === sessionId ? change(x) : x)) } } : {};
+};
+
 function apply(e: EventEnvelope) {
   useStore.setState((s) => {
     if (is(e, 'task.created')) return { tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };
@@ -65,16 +74,18 @@ function apply(e: EventEnvelope) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};
     }
+    if (is(e, 'project.added')) return { projects: { ...s.projects, [e.payload.project.id]: e.payload.project } };
+    if (is(e, 'project.removed')) {
+      const { [e.payload.projectId]: _gone, ...rest } = s.projects;
+      return { projects: rest };
+    }
     if (is(e, 'session.started')) {
       const { session } = e.payload;
       const list = s.sessions[session.taskId] ?? [];
       return list.some((x) => x.id === session.id) ? {} : { sessions: { ...s.sessions, [session.taskId]: [...list, session] } };
     }
-    if (is(e, 'session.statusChanged')) {
-      const list = s.sessions[e.payload.taskId];
-      if (!list) return {};
-      return { sessions: { ...s.sessions, [e.payload.taskId]: list.map((x) => (x.id === e.payload.sessionId ? { ...x, status: e.payload.status } : x)) } };
-    }
+    if (is(e, 'session.updated')) return withSession(s, e.payload.session.taskId, e.payload.session.id, () => e.payload.session);
+    if (is(e, 'session.statusChanged')) return withSession(s, e.payload.taskId, e.payload.sessionId, (x) => ({ ...x, status: e.payload.status }));
     if (is(e, 'session.itemAppended') || is(e, 'session.itemUpdated')) {
       const { item } = e.payload;
       return { items: { ...s.items, [item.sessionId]: { ...s.items[item.sessionId], [item.id]: { value: item, v: e.seq } } } };
@@ -83,13 +94,20 @@ function apply(e: EventEnvelope) {
   });
 }
 
-// 启动：先取任务列表，再从那个序号开始订阅，中间不会漏事件
+// 启动：先取快照，再从最早那次查询的序号开始订阅。事件的归并是幂等的，重复收到不会出错。
 export async function start(): Promise<void> {
   try {
     const h = await host();
-    const r = await h.query('task.list', {});
-    useStore.setState({ tasks: Object.fromEntries(r.data.map((t) => [t.id, t])), loaded: true, error: null });
-    h.subscribe(r.seq, apply, (connected) => useStore.setState({ connected }));
+    const tasks = await h.query('task.list', {});
+    const [projects, agents] = await Promise.all([h.query('project.list', {}), h.query('agent.list', {})]);
+    useStore.setState({
+      tasks: Object.fromEntries(tasks.data.map((t) => [t.id, t])),
+      projects: Object.fromEntries(projects.data.map((p) => [p.id, p])),
+      agents: agents.data,
+      loaded: true,
+      error: null,
+    });
+    h.subscribe(tasks.seq, apply, (connected) => useStore.setState({ connected }));
   } catch (e) {
     useStore.setState({ error: e instanceof Error ? e.message : String(e) });
   }

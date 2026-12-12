@@ -204,6 +204,7 @@ stateDiagram-v2
     preparing --> failed: 建工作区失败
     running --> needs_input: 审批或提问
     needs_input --> running: 已答复
+    needs_input --> in_review: 人让它停下
     running --> in_review: agent 完成
     running --> failed: 会话出错
     in_review --> running: 追加要求
@@ -331,6 +332,7 @@ type CommandResult =
 ```ts
 interface AgentAdapter {
   readonly id: string                               // 'claude' | 'codex' | 'acp:<名字>' | 'pty'
+  readonly capabilities: AgentCapabilities          // 这个 agent 支持什么：提问、恢复会话、中途插话、是否必须有项目目录
   probe(): Promise<AgentAvailability>               // 是否安装、版本、登录状态、可用模型
   start(opts: StartOptions): Promise<AgentSession>  // cwd 指向任务的工作区；可带 resume
 }
@@ -346,6 +348,8 @@ interface AgentSession {
 ```
 
 归一化事件的种类：消息增量和完成、思考、工具调用的开始、更新和结果、审批请求、提问、文件改动汇总、一轮结束（含用量）、错误。
+
+各家 agent 能做的事不一样，所以适配器要声明自己的能力，界面按声明显示功能，不假设都有。接一种新的 agent 只需要写一个适配器并在 Host 里登记，会话模块、命令、界面都不用动。实际的接口定义以 `packages/agent-adapters/src/types.ts` 为准。
 
 三种接入方式对应的原生机制：
 

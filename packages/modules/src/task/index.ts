@@ -4,10 +4,10 @@ import { TASK_TRANSITIONS, newId, type Task, type TaskStatus } from '@amotask/pr
 // task 模块：任务和看板的状态机。它不知道 agent，也不知道 git。
 
 interface Row {
-  id: string; title: string; need: string; status: string; agent: string; created_at: number; updated_at: number;
+  id: string; title: string; need: string; status: string; agent: string; project_id: string | null; created_at: number; updated_at: number;
 }
 const toTask = (r: Row): Task => ({
-  id: r.id, title: r.title, need: r.need, status: r.status as TaskStatus, agent: r.agent, createdAt: r.created_at, updatedAt: r.updated_at,
+  id: r.id, title: r.title, need: r.need, status: r.status as TaskStatus, agent: r.agent, projectId: r.project_id, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
 // 没给标题时，取需求的第一句
@@ -30,6 +30,7 @@ export function taskModule(opts: { defaultAgent: string }): Module {
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
         )`,
+        `ALTER TABLE tasks ADD COLUMN project_id TEXT`,
       ]);
       const get = (id: string) => k.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Row | undefined;
 
@@ -37,11 +38,11 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         const now = Date.now();
         const task: Task = {
           id: newId('task'), title: p.title?.trim() || titleOf(p.need), need: p.need, status: 'backlog',
-          agent: p.agent ?? opts.defaultAgent, createdAt: now, updatedAt: now,
+          agent: p.agent ?? opts.defaultAgent, projectId: p.projectId ?? null, createdAt: now, updatedAt: now,
         };
         k.db
-          .prepare('INSERT INTO tasks (id, title, need, status, agent, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-          .run(task.id, task.title, task.need, task.status, task.agent, now, now);
+          .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, now, now);
         ctx.emit('task.created', { task, autoStart: p.autoStart ?? true });
         return { taskId: task.id };
       });

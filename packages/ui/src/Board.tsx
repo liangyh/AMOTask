@@ -12,6 +12,8 @@ const COLUMNS: { name: string; statuses: TaskStatus[] }[] = [
 
 function Card({ task }: { task: Task }) {
   const open = useStore((s) => s.open);
+  const project = useStore((s) => (task.projectId ? s.projects[task.projectId]?.name : undefined));
+  const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const waiting = task.status === 'needs_input';
   return (
     <button
@@ -19,7 +21,10 @@ function Card({ task }: { task: Task }) {
       onClick={() => open({ name: 'task', taskId: task.id })}
       className={`flex flex-col gap-2 rounded-card border bg-surface p-3 text-left ${waiting ? 'border-amber-line' : 'border-line'}`}
     >
-      <span className="text-xs text-fg3">{task.agent}</span>
+      <span className="flex items-center justify-between gap-2 text-xs text-fg3">
+        <span className="min-w-0 truncate">{project ?? '没有项目'}</span>
+        <span className="whitespace-nowrap">{agent}</span>
+      </span>
       <span className="font-semibold leading-[19px]">{task.title}</span>
       <StatusLine status={task.status} />
     </button>

@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
+import { createClaudeAdapter, createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
 import { createKernel, type KernelHandle } from '@amotask/kernel';
-import { runModule, sessionModule, taskModule } from '@amotask/modules';
+import { projectModule, runModule, sessionModule, taskModule } from '@amotask/modules';
 import { defaultDataDir, hostFilePath, readHostFile, tokenFilePath, type HostFile } from '@amotask/protocol/node';
 import { startLocalServer } from '@amotask/transports';
 
@@ -62,17 +62,20 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
   }
   if (process.platform !== 'win32') chmodSync(tokenFile, 0o600);
 
-  // M0 只有假 agent。真的适配器（Claude、Codex）从 M1 开始加进来。
-  const adapters = opts.adapters ?? [createFakeAdapter()];
+  // 接一种新的 agent：在这里加一个适配器。演示 agent 一直留着，没装任何 agent 时也能把流程走一遍。
+  const adapters = opts.adapters ?? [createClaudeAdapter(), createFakeAdapter()];
+  // 新任务默认用第一个装好的 agent
+  const installed = await Promise.all(adapters.map((a) => a.probe().then((p) => p.installed, () => false)));
+  const defaultAgent = adapters.find((_, i) => installed[i])?.id ?? adapters.at(-1)!.id;
   const kernel = await createKernel({
     dataDir,
-    modules: [taskModule({ defaultAgent: adapters[0]!.id }), sessionModule({ adapters }), runModule()],
+    modules: [projectModule(), taskModule({ defaultAgent }), sessionModule({ adapters }), runModule()],
   });
 
   const listen = (port: number) =>
     startLocalServer({
       kernel, token, port, uiDir: opts.uiDir, corsOrigins: opts.corsOrigins, onShutdown: opts.onShutdownRequest,
-      info: { agents: adapters.map((a) => ({ id: a.id, label: a.label })) },
+      info: { defaultAgent },
     });
   let server;
   try {

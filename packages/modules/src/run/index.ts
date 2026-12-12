@@ -1,8 +1,8 @@
 import type { Kernel, Module } from '@amotask/kernel';
-import type { CommandPayload, CommandType, EventEnvelope, EventType, Task, TaskStatus } from '@amotask/protocol';
+import type { CommandPayload, CommandType, EventEnvelope, EventType, Project, Task, TaskStatus } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
-// 它不直接调 task 和 session，只做两件事：听事件，发命令。
+// 它不直接调 task、project 和 session，只做三件事：听事件、查公开的查询、发命令。
 // 所以 task 不知道 agent，session 不知道任务状态，跨模块的流程都在这一个文件里。
 
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
@@ -28,26 +28,32 @@ export function runModule(): Module {
         const r = k.queries.run('task.get', { taskId });
         return r.ok ? (r.data as Task | null) : null;
       };
+      const projectOf = (projectId: string | null): Project | null => {
+        if (!projectId) return null;
+        const r = k.queries.run('project.get', { projectId });
+        return r.ok ? (r.data as Project | null) : null;
+      };
 
       const handle = async (e: EventEnvelope) => {
         if (is(e, 'task.created') && e.payload.autoStart) {
           const t = e.payload.task;
           await move(e, t.id, 'queued');
-          // 准备工作区（建分支和 worktree）是 M1 的 workspace 模块的事，这里先直接通过
+          // 准备工作区：现在直接在项目目录里干活。建分支和 worktree 由后面的 workspace 模块接手。
           await move(e, t.id, 'preparing');
-          await move(e, t.id, 'running');
-          await send(e, 'start', 'session.start', { taskId: t.id, agent: t.agent, prompt: t.need });
-        } else if (is(e, 'approval.requested')) {
-          await move(e, e.payload.taskId, 'needs_input');
-        } else if (is(e, 'approval.resolved')) {
-          await move(e, e.payload.taskId, 'running');
-        } else if (is(e, 'session.statusChanged') && e.payload.status === 'running') {
-          // 审阅时追加了要求，任务回到进行中
-          if (taskOf(e.payload.taskId)?.status === 'in_review') await move(e, e.payload.taskId, 'running');
+          const cwd = projectOf(t.projectId)?.path;
+          const started = await send(e, 'start', 'session.start', { taskId: t.id, agent: t.agent, prompt: t.need, ...(cwd ? { cwd } : {}) });
+          await move(e, t.id, started.ok ? 'running' : 'failed');
+        } else if (is(e, 'session.statusChanged')) {
+          // 会话在等人（审批或提问）→ 任务「等你」；人答完了 → 回到进行中；审阅时追加要求 → 也回到进行中
+          const { taskId, status } = e.payload;
+          const now = taskOf(taskId)?.status;
+          if ((status === 'waiting_approval' || status === 'waiting_answer') && now === 'running') await move(e, taskId, 'needs_input');
+          else if (status === 'running' && (now === 'needs_input' || now === 'in_review')) await move(e, taskId, 'running');
         } else if (is(e, 'session.turnCompleted')) {
-          const status = taskOf(e.payload.taskId)?.status;
-          if (status !== 'running' && status !== 'needs_input') return;
-          await move(e, e.payload.taskId, e.payload.outcome === 'done' ? 'in_review' : 'failed');
+          const now = taskOf(e.payload.taskId)?.status;
+          if (now !== 'running' && now !== 'needs_input') return;
+          // 做完了，或者人让它停下了：都交给人来看。只有出错才算失败。
+          await move(e, e.payload.taskId, e.payload.outcome === 'failed' ? 'failed' : 'in_review');
         }
       };
 

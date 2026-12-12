@@ -1,7 +1,9 @@
+import type { Answer } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentEvent, type AgentSession, type StartOptions } from './types';
 
-// 假 agent：不调任何模型，按固定剧本走一遍「说话 → 用工具 → 请求批准 → 收尾」。
-// M0 用它把命令、事件、界面整条链路跑通；测试里把 delayMs 设成 0。
+// 假 agent：不调任何模型，按固定剧本走一遍「说话 → 用工具 → 提问 → 请求批准 → 收尾」。
+// 用它把命令、事件、界面整条链路跑通；测试里把 delayMs 设成 0。
+// 需求里带「提问」两个字时，剧本里会多一步向人提问。
 
 export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter {
   const delay = opts.delayMs ?? 350;
@@ -9,15 +11,17 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
 
   return {
     id: 'fake',
-    label: '假 agent（演示用）',
+    label: '演示 agent',
+    capabilities: { needsProject: false, questions: true, resume: false, steer: false },
     async probe() {
-      return { installed: true, version: '0', loggedIn: true, detail: '内置的演示 agent，不调用模型' };
+      return { installed: true, version: '0', detail: '内置的演示 agent，不调用模型，不会真的改代码' };
     },
     async start(start: StartOptions): Promise<AgentSession> {
       const q = new EventQueue<AgentEvent>();
       let n = 0;
       let stopped = false;
-      let pending: { ref: string; resolve: (d: 'approve' | 'deny') => void } | null = null;
+      let pendingApproval: { ref: string; resolve: (d: 'approve' | 'deny') => void } | null = null;
+      let pendingQuestion: { ref: string; resolve: (a: Answer[] | null) => void } | null = null;
       const ref = (p: string) => `${p}${++n}`;
 
       // 一段话分几次吐出来，模拟流式输出
@@ -39,19 +43,36 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
         await sleep(delay);
         q.push({ type: 'tool', ref: r, verb, target, meta, state: 'ok' });
       };
-      const ask = (title: string, command: string) =>
+      const approve = (title: string, command: string) =>
         new Promise<'approve' | 'deny'>((resolve) => {
           const r = ref('a');
-          pending = { ref: r, resolve };
-          q.push({ type: 'approval', ref: r, title, command });
+          pendingApproval = { ref: r, resolve };
+          q.push({ type: 'approval', ref: r, title, command, tool: 'Bash' });
+        });
+      const ask = () =>
+        new Promise<Answer[] | null>((resolve) => {
+          const r = ref('q');
+          pendingQuestion = { ref: r, resolve };
+          q.push({
+            type: 'question', ref: r,
+            questions: [{
+              id: 'retry429', header: '重试范围', question: '429（限流）要不要也重试？', multiSelect: false,
+              options: [{ label: '不重试', description: '只重试网络错误和 5xx' }, { label: '也重试', description: '按响应头里的等待时间退避' }],
+            }],
+          });
         });
 
       const firstTurn = async () => {
         await say('收到。我先看一下现在的实现。');
         await tool('读取', 'src/auth/login.ts');
+        if (start.prompt.includes('提问')) {
+          const answers = await ask();
+          if (stopped) return;
+          await say(answers ? `好的，按「${answers[0]?.values.join('、') ?? ''}」来做。` : '没有收到回答，我按只重试网络错误和 5xx 来做。');
+        }
         await tool('编辑', 'src/auth/login.ts', '+38 −6');
         await say('改好了。接下来跑一遍测试，确认没有破坏现有行为。');
-        const decision = await ask('想运行一条命令', 'npm test -- auth');
+        const decision = await approve('想运行一条命令', 'npm test -- auth');
         if (stopped) return;
         if (decision === 'approve') {
           await tool('运行', 'npm test -- auth', '12 个通过');
@@ -64,22 +85,29 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
       void firstTurn().catch((e) => q.push({ type: 'turn', outcome: 'failed', error: String(e) }));
 
       return {
-        sessionRef: `fake-${Date.now()}`,
         events: q,
         async send(text) {
           await say(`收到补充要求：${text}。这是演示 agent，不会真的改代码。`);
           q.push({ type: 'turn', outcome: 'done' });
         },
         async respond(r, decision) {
-          if (!pending || pending.ref !== r) throw new Error(`没有等待中的审批 ${r}`);
-          const p = pending;
-          pending = null;
+          if (!pendingApproval || pendingApproval.ref !== r) throw new Error(`没有等待中的审批 ${r}`);
+          const p = pendingApproval;
+          pendingApproval = null;
           p.resolve(decision);
+        },
+        async answer(r, answers) {
+          if (!pendingQuestion || pendingQuestion.ref !== r) throw new Error(`没有等待中的提问 ${r}`);
+          const p = pendingQuestion;
+          pendingQuestion = null;
+          p.resolve(answers);
         },
         async interrupt() {
           stopped = true;
-          pending?.resolve('deny');
-          pending = null;
+          for (const p of [pendingApproval, pendingQuestion]) if (p) q.push({ type: 'cancelled', ref: p.ref });
+          pendingApproval?.resolve('deny');
+          pendingQuestion?.resolve(null);
+          pendingApproval = pendingQuestion = null;
           q.push({ type: 'turn', outcome: 'interrupted' });
         },
         async dispose() {

@@ -6,9 +6,16 @@
 
 ## 现在到哪了
 
-M0（地基）：命令总线、事件日志、三个功能模块（task、session、run）、本机接口、界面和桌面壳已经连通。
-agent 目前是一个内置的假 agent，按固定剧本走一遍「说话 → 用工具 → 请求批准 → 收尾」，不调用任何模型。
-真的 Claude Code 接入、worktree、组织和组网分别在 M1 到 M3。
+M0（地基）做完了：命令总线、事件日志、功能模块、本机接口、界面和桌面壳已经连通。
+
+M1 进行中：
+
+- 已接入真的 Claude Code。用本机装好的 Claude Code 和你现有的登录，流式输出、审批、提问都在任务里完成。
+- 任务要选一个项目（本机的一个目录），Claude Code 直接在这个目录里干活，改文件、跑命令之前会先问你。
+- 还没做：每个任务独立的分支或 worktree、看改动、提交、合并、清理。
+
+另外内置了一个演示 agent，按固定剧本走一遍，不调用任何模型，没装 Claude Code 时也能把流程走通。
+组织和组网在 M3。
 
 ## 运行
 
@@ -24,7 +31,8 @@ npm run desktop        # 构建并打开桌面应用（首次运行会下载 Ele
 ```bash
 npm run host           # 启动 Host，数据放在 .data/
 npm run build:cli
-npm run cli -- demo --data .data     # 建任务、批准、等到待审阅
+npm run cli -- demo --data .data --agent fake                      # 用演示 agent 走一遍
+npm run cli -- demo --data .data --agent claude --project <目录>   # 用真的 Claude Code，会消耗你的额度
 npm run cli -- watch --data .data    # 持续看事件
 npm run cli -- stop --data .data
 ```
@@ -37,6 +45,29 @@ npm run cli -- stop --data .data
 | `npm test` | 只跑测试 |
 | `npm run check:deps` | 只查依赖规则 |
 | `npm run package` | 打安装包到 `release/`（目前不签名） |
+| `npm run release:version -- 0.1.0` | 改版本号（根目录、桌面应用、锁文件） |
+
+## 发布
+
+平时推送和 PR 只跑检查，不打包。只有推送版本号 tag 才会打包，并发布到 GitHub Releases。
+
+tag 必须是 `v<主>.<次>.<修订>`（预发布可加后缀，如 `v1.0.0-beta.1`），而且要和 `package.json` 里的版本号一致，否则不打包。
+
+```bash
+npm run release:version -- 0.1.0
+```
+
+```bash
+git commit -am "chore: 发布 v0.1.0"
+```
+
+```bash
+git tag v0.1.0
+```
+
+```bash
+git push origin main v0.1.0
+```
 
 ## 结构
 
@@ -44,8 +75,8 @@ npm run cli -- stop --data .data
 apps/desktop          桌面壳（Electron）：窗口，找到或拉起 Host
 packages/protocol     命令、事件、查询的定义，和入口用的最小客户端
 packages/kernel       命令总线、事件日志、数据库
-packages/modules      功能模块：task、session、run
-packages/agent-adapters  agent 的统一接口和假 agent
+packages/modules      功能模块：project、task、session、run
+packages/agent-adapters  agent 的统一接口；Claude Code 适配器和演示 agent
 packages/transports   本机接口：HTTP 加 WebSocket
 packages/host         把上面这些装配成 Host 进程
 packages/ui           界面（React），只依赖 protocol

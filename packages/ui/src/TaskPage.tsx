@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Item, ItemOf, Session } from '@amotask/protocol';
+import type { Answer, Item, ItemOf, Session } from '@amotask/protocol';
 import { host, keyHint } from './host';
 import { sortItems, useStore } from './store';
 import { Button, Icon } from './ui';
 
-// 任务页：对话占满。审批直接出现在对话里，点了就发一条 approval.respond 命令。
+// 任务页：对话占满。审批和提问直接出现在对话里，点了就发一条命令。
 
 function Approval({ item }: { item: ItemOf<'approval'> }) {
   const [busy, setBusy] = useState(false);
@@ -16,21 +16,103 @@ function Approval({ item }: { item: ItemOf<'approval'> }) {
     setBusy(false);
   };
   const pending = item.state === 'pending';
+  const label = { pending: '等你批准', approved: '已批准', denied: '已拒绝', cancelled: '已取消' }[item.state];
   return (
     <section aria-label="审批" className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
       <div className={`flex items-center gap-2 px-3 py-2 text-xs ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
         <span className="inline-flex items-center gap-1.5 font-semibold">
           <Icon name="shield" size={14} />
-          {pending ? '等你批准' : item.state === 'approved' ? '已批准' : '已拒绝'}
+          {label}
         </span>
-        <span>{item.title}</span>
+        <span className="min-w-0 truncate">{item.title}</span>
       </div>
       <div className="flex flex-col gap-2.5 p-3">
-        <pre className="m-0 whitespace-pre-wrap rounded-ctrl border border-line bg-field px-3 py-2 font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
+        <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-3 py-2 font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
+        {item.detail && item.detail !== item.command && <span className="text-xs text-fg3">{item.detail}</span>}
         {pending && (
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" disabled={busy} onClick={() => void answer('approve')}>批准</Button>
             <Button disabled={busy} onClick={() => void answer('deny')}>拒绝</Button>
+            {error && <span className="text-xs text-red">{error}</span>}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function QuestionCard({ item }: { item: ItemOf<'question'> }) {
+  // 每个问题选中的选项，和自己写的答案
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [other, setOther] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = item.state === 'pending';
+
+  const toggle = (qid: string, label: string, multi: boolean) =>
+    setPicked((p) => {
+      const now = p[qid] ?? [];
+      return { ...p, [qid]: multi ? (now.includes(label) ? now.filter((x) => x !== label) : [...now, label]) : [label] };
+    });
+  const answersOf = (): Answer[] =>
+    item.questions.map((q) => ({ id: q.id, values: [...(picked[q.id] ?? []), ...(other[q.id]?.trim() ? [other[q.id]!.trim()] : [])] }));
+  const complete = answersOf().every((a) => a.values.length > 0);
+  const submit = async (answers: Answer[] | null) => {
+    setBusy(true);
+    const r = await (await host()).command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers });
+    if (!r.ok) setError(r.message);
+    setBusy(false);
+  };
+  const label = { pending: '等你回答', answered: '已回答', dismissed: '没有回答', cancelled: '已取消' }[item.state];
+
+  return (
+    <section aria-label="提问" className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
+      <div className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
+        <Icon name="question" size={14} />
+        {label}
+      </div>
+      <div className="flex flex-col gap-4 p-3">
+        {item.questions.map((q) => {
+          const given = item.answers?.find((a) => a.id === q.id)?.values;
+          return (
+            <fieldset key={q.id} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+              <legend className="mb-1 p-0 font-semibold">{q.question}</legend>
+              {pending ? (
+                <>
+                  {q.options.map((o) => (
+                    <label key={o.label} className="flex cursor-pointer items-start gap-2">
+                      <input
+                        type={q.multiSelect ? 'checkbox' : 'radio'}
+                        name={`${item.id}:${q.id}`}
+                        checked={(picked[q.id] ?? []).includes(o.label)}
+                        onChange={() => toggle(q.id, o.label, q.multiSelect)}
+                        className="mt-1 accent-accent"
+                      />
+                      <span className="flex min-w-0 flex-col">
+                        <span>{o.label}</span>
+                        {o.description && <span className="text-xs text-fg3">{o.description}</span>}
+                      </span>
+                    </label>
+                  ))}
+                  <input
+                    type="text"
+                    aria-label={`${q.question} 的其他答案`}
+                    placeholder="或者写下你的答案"
+                    value={other[q.id] ?? ''}
+                    onChange={(e) => setOther((x) => ({ ...x, [q.id]: e.target.value }))}
+                    className="h-7 rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0 [[data-platform=win]_&]:h-8"
+                  />
+                </>
+              ) : (
+                <span className="text-fg2">{given?.length ? given.join('、') : '—'}</span>
+              )}
+            </fieldset>
+          );
+        })}
+        {pending && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button kind="primary" disabled={busy || !complete} onClick={() => void submit(answersOf())}>提交</Button>
+            <Button kind="ghost" disabled={busy} onClick={() => void submit(null)}>不回答</Button>
             {error && <span className="text-xs text-red">{error}</span>}
           </div>
         )}
@@ -44,13 +126,14 @@ function ItemView({ item }: { item: Item }) {
   if (item.kind === 'agent') return <p className="m-0 whitespace-pre-wrap text-pretty">{item.text}</p>;
   if (item.kind === 'notice') return <p className="m-0 text-xs text-fg3">{item.text}</p>;
   if (item.kind === 'approval') return <Approval item={item} />;
+  if (item.kind === 'question') return <QuestionCard item={item} />;
   return (
     <div className="flex min-h-[30px] items-center gap-2 rounded-card border border-line px-2.5 text-xs">
       <span className="flex text-fg3"><Icon name="file" size={14} /></span>
       <span className="whitespace-nowrap text-fg2">{item.verb}</span>
       <span className="min-w-0 flex-1 truncate font-mono">{item.target}</span>
       {item.meta && <span className="whitespace-nowrap text-fg3">{item.meta}</span>}
-      {item.state === 'ok' ? <span className="flex text-green"><Icon name="check" size={14} /></span> : <span className="text-fg3">{item.state === 'running' ? '进行中' : '出错'}</span>}
+      {item.state === 'ok' ? <span className="flex text-green"><Icon name="check" size={14} /></span> : <span className={item.state === 'error' ? 'text-red' : 'text-fg3'}>{item.state === 'running' ? '进行中' : '没成功'}</span>}
     </div>
   );
 }
@@ -58,12 +141,16 @@ function ItemView({ item }: { item: Item }) {
 function Composer({ session }: { session: Session | undefined }) {
   const [text, setText] = useState('');
   const idle = session?.status === 'idle';
+  const working = session?.status === 'running';
   const send = async () => {
     if (!session || !idle || !text.trim()) return;
     const r = await (await host()).command('session.send', { sessionId: session.id, text: text.trim() });
     if (r.ok) setText('');
   };
-  const placeholder = !session ? '会话还没开始' : session.status === 'waiting_approval' ? 'agent 在等你批准上面的命令' : idle ? '补充要求，或直接回复 agent…' : 'agent 正在干活…';
+  const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
+  const placeholder = !session
+    ? '会话还没开始'
+    : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '这个会话已经结束' }[session.status];
   return (
     <div className="flex flex-col gap-2 rounded-[12px] border border-line bg-field px-3 py-2.5">
       <textarea
@@ -80,10 +167,16 @@ function Composer({ session }: { session: Session | undefined }) {
       />
       <div className="flex items-center gap-2">
         <span className="flex-1" />
-        <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
-        <button type="button" aria-label="发送" disabled={!idle || !text.trim()} onClick={() => void send()} className="inline-flex size-7 items-center justify-center rounded-ctrl bg-bubble text-fg2 disabled:opacity-50">
-          <Icon name="up" />
-        </button>
+        {working ? (
+          <Button onClick={() => void stop()}>停下</Button>
+        ) : (
+          <>
+            <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
+            <button type="button" aria-label="发送" disabled={!idle || !text.trim()} onClick={() => void send()} className="inline-flex size-7 items-center justify-center rounded-ctrl bg-bubble text-fg2 disabled:opacity-50">
+              <Icon name="up" />
+            </button>
+          </>
+        )}
       </div>
     </div>
   );
@@ -91,6 +184,7 @@ function Composer({ session }: { session: Session | undefined }) {
 
 export function TaskPage({ taskId }: { taskId: string }) {
   const sessions = useStore((s) => s.sessions[taskId]);
+  const agents = useStore((s) => s.agents);
   const session = sessions?.at(-1);
   // 选择器要返回稳定的引用（仓库里的那份对象），排序放到 useMemo 里做
   const raw = useStore((s) => (session ? s.items[session.id] : undefined));
@@ -98,7 +192,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   // 有新内容时滚到底
-  const tail = last?.kind === 'agent' ? last.text.length : last?.kind === 'approval' ? last.state : '';
+  const tail = last?.kind === 'agent' ? last.text.length : last?.kind === 'approval' || last?.kind === 'question' || last?.kind === 'tool' ? last.state : '';
   useEffect(() => {
     end.current?.scrollIntoView({ block: 'end' });
   }, [items.length, tail]);
@@ -110,7 +204,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
           {session && (
             <span className="inline-flex items-center gap-1.5 text-xs text-fg3">
               <Icon name="spark" size={13} />
-              {session.agent}
+              {agents.find((a) => a.id === session.agent)?.label ?? session.agent}
+              {session.cwd && <span className="min-w-0 truncate font-mono">· {session.cwd}</span>}
             </span>
           )}
           {items.map((item) => <ItemView key={item.id} item={item} />)}

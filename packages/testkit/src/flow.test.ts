@@ -98,5 +98,5 @@ test('Host 重启：等批准的会话标成中断，任务变成失败，数据
   await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'failed');
   const task = (await t.client.query('task.get', { taskId })).data;
   expect(task).toMatchObject({ status: 'failed', need: '重启前的任务' });
-  expect((await t.client.query('session.byTask', { taskId })).data[0]).toMatchObject({ status: 'idle' });
+  expect((await t.client.query('session.byTask', { taskId })).data[0]).toMatchObject({ status: 'failed' });
 });

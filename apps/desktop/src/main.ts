@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import type { HostAddress } from '@amotask/protocol';
@@ -67,6 +67,11 @@ else {
     win?.focus();
   });
   ipcMain.handle('amotask:host', () => hostAddr);
+  ipcMain.handle('amotask:pickFolder', async () => {
+    if (!win) return null;
+    const r = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory'] });
+    return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
   // 系统切换深浅色时，Windows 上窗口按钮的颜色跟着换；界面本身靠 CSS 自动跟随
   nativeTheme.on('updated', () => {
     if (!mac) win?.setTitleBarOverlay(windowButtons());

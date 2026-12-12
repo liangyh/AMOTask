@@ -4,8 +4,30 @@
     {
       "name": "amotask-host",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["packages/host/dist/bin.mjs", "--data", ".data", "--ui", "packages/ui/dist", "--port", "47600"],
+      "runtimeArgs": [
+        "packages/host/dist/bin.mjs",
+        "--data",
+        ".data",
+        "--ui",
+        "packages/ui/dist",
+        "--port",
+        "47600"
+      ],
       "port": 47600
+    },
+    {
+      "name": "amotask-host-test",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "packages/host/dist/bin.mjs",
+        "--data",
+        ".data-test",
+        "--ui",
+        "packages/ui/dist",
+        "--port",
+        "47650"
+      ],
+      "port": 47650
     }
   ]
 }

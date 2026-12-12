@@ -10,7 +10,8 @@ const USAGE = `用法：amotask <命令> [--data 数据目录]
   cmd <类型> '<JSON>'        发一条命令，例如 amotask cmd task.create '{"need":"给登录加重试"}'
   query <类型> ['<JSON>']    查询，例如 amotask query task.list
   watch [--since 序号]       持续打印事件
-  demo                       建一个任务，等假 agent 请求批准，批准，等到待审阅
+  demo [--agent 名字] [--project 目录] [--need 需求]
+                             建一个任务，遇到审批就批准、遇到提问就选第一项，等到待审阅
   stop                       让 Host 停下来`;
 
 const argv = process.argv.slice(2);
@@ -18,10 +19,15 @@ const dataIdx = argv.indexOf('--data');
 const dataDir = dataIdx >= 0 ? argv.splice(dataIdx, 2)[1]! : defaultDataDir();
 const sinceIdx = argv.indexOf('--since');
 const since = sinceIdx >= 0 ? Number(argv.splice(sinceIdx, 2)[1]) : 0;
+const take = (name: string): string | undefined => {
+  const i = argv.indexOf(`--${name}`);
+  return i >= 0 ? argv.splice(i, 2)[1] : undefined;
+};
+const demoOpts = { agent: take('agent'), project: take('project'), need: take('need') };
 const [verb, a, b] = argv;
 
 const print = (x: unknown) => console.log(JSON.stringify(x, null, 2));
-const line = (e: EventEnvelope) => `#${e.seq} ${e.type} ${JSON.stringify(e.payload)}`;
+const line = (e: EventEnvelope) => `#${e.seq} ${e.type} ${JSON.stringify(e.payload)}`.slice(0, 400);
 
 async function main(): Promise<number> {
   if (!verb || verb === 'help' || verb === '--help') {
@@ -76,9 +82,9 @@ async function demo(host: HostClient): Promise<number> {
   let done: (code: number) => void;
   const finished = new Promise<number>((r) => (done = r));
   const timer = setTimeout(() => {
-    console.error('等了 30 秒还没走完');
+    console.error('等了 3 分钟还没走完');
     done(1);
-  }, 30_000);
+  }, 180_000);
 
   const off = host.subscribe(seq, (e) => {
     console.log(line(e));
@@ -87,13 +93,36 @@ async function demo(host: HostClient): Promise<number> {
       console.log('→ 批准');
       void host.command('approval.respond', { sessionId: p.sessionId, itemId: p.itemId, decision: 'approve' });
     }
+    if (e.type === 'question.asked' && (e.payload as { taskId: string }).taskId === taskId) {
+      const p = e.payload as { sessionId: string; itemId: string };
+      void (async () => {
+        const item = (await host.query('session.items', { sessionId: p.sessionId })).data.find((i) => i.id === p.itemId);
+        if (item?.kind !== 'question') return;
+        const answers = item.questions.map((q) => ({ id: q.id, values: [q.options[0]?.label ?? '按你的判断来'] }));
+        console.log(`→ 回答：${answers.map((x) => x.values[0]).join('、')}`);
+        await host.command('question.answer', { sessionId: p.sessionId, itemId: p.itemId, answers });
+      })();
+    }
     if (e.type === 'task.statusChanged') {
       const p = e.payload as { taskId: string; to: Task['status'] };
       if (p.taskId === taskId && (p.to === 'in_review' || p.to === 'failed')) done(p.to === 'in_review' ? 0 : 1);
     }
   });
 
-  const r = await host.command('task.create', { need: '登录接口偶发 502。给登录请求加重试，补上单元测试。' });
+  let projectId: string | undefined;
+  if (demoOpts.project) {
+    const added = await host.command('project.add', { path: demoOpts.project });
+    if (!added.ok) {
+      console.error(`添加项目失败：${added.code} ${added.message}`);
+      return 1;
+    }
+    projectId = added.data.projectId;
+  }
+  const r = await host.command('task.create', {
+    need: demoOpts.need ?? '登录接口偶发 502。给登录请求加重试，补上单元测试。',
+    ...(demoOpts.agent ? { agent: demoOpts.agent } : {}),
+    ...(projectId ? { projectId } : {}),
+  });
   if (!r.ok) {
     console.error(`建任务失败：${r.code} ${r.message}`);
     return 1;
