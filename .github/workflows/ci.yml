@@ -1,5 +1,6 @@
 name: CI
 
+# 平时的提交和 PR 只做检查，不打包。打包见 release.yml，只在推送版本号 tag 时运行
 on:
   push:
     branches: [main]
@@ -21,14 +22,3 @@ jobs:
       - run: npm ci
       # 类型检查、依赖规则、测试、构建
       - run: npm run verify
-      # 出安装包。还没有签名证书，先出不签名的
-      - run: npm run package
-        env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: amotask-${{ matrix.os }}
-          path: |
-            release/*.dmg
-            release/*.exe
-          if-no-files-found: error
