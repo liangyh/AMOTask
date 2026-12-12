@@ -436,7 +436,9 @@ else {
       if (keepInTray) {
         try {
           createTray();
-          console.log('[tray] 托盘已建好');
+          // 记下图标在屏幕上的位置：菜单栏图标太多时，mac 会把它挤到刘海后面看不见，位置能看出来。
+          // 刚建好时系统还没排好位置（读出来是 0），等一会儿再读
+          setTimeout(() => console.log('[tray] 托盘已建好，位置', JSON.stringify(tray?.getBounds()), '屏幕', JSON.stringify(screen.getPrimaryDisplay().bounds)), 3000);
         } catch (e) {
           console.error('[tray] 托盘没建起来', e);
         }
