@@ -1,0 +1,95 @@
+{
+  "brand": "Laynso",
+  "zh": "并轨",
+  "edition": "1.0",
+  "colors": {
+    "graphite": "#0B101C",
+    "silver": "#C8D5ED",
+    "pulse": "#48E9E3",
+    "teal": "#006B72",
+    "snow": "#F4F7FD",
+    "white": "#FFFFFF"
+  },
+  "ui": {
+    "mac": {
+      "dark": {
+        "window": "#1C1D20",
+        "text": "#ECEDEF"
+      },
+      "light": {
+        "window": "#FFFFFF",
+        "text": "#1B1D21"
+      },
+      "font": [
+        "-apple-system",
+        "PingFang SC",
+        "sans-serif"
+      ],
+      "bodyPx": 13
+    },
+    "win": {
+      "dark": {
+        "window": "#272727",
+        "text": "#F3F3F3"
+      },
+      "light": {
+        "window": "#F9F9F9",
+        "text": "#1A1A1A"
+      },
+      "font": [
+        "Segoe UI Variable Text",
+        "Segoe UI",
+        "Microsoft YaHei UI",
+        "sans-serif"
+      ],
+      "bodyPx": 14
+    },
+    "light": {
+      "accent": "#2F5BD0",
+      "accentFg": "#2F5BD0",
+      "needsInput": "#8A5200",
+      "needsInputBg": "#FFF3D6"
+    },
+    "dark": {
+      "accent": "#3A69D9",
+      "accentFg": "#8FB0FF",
+      "needsInput": "#F5B94A",
+      "needsInputBg": "#3A2E14"
+    }
+  },
+  "mark": {
+    "grid": 96,
+    "axisX": 48,
+    "upperRails": [
+      22,
+      32,
+      22
+    ],
+    "gap": 10,
+    "baseWidth": 56,
+    "clearSpaceRatio": 0.25,
+    "microFromPx": 16,
+    "standardFromPx": 24,
+    "lockupMinWidthPx": 120
+  },
+  "icon": {
+    "ground": [
+      "#222938",
+      "#101522",
+      "#0B101C"
+    ],
+    "core": [
+      "#BDFFFA",
+      "#48E9E3",
+      "#06B8D2"
+    ],
+    "rails": [
+      "#F4F7FD",
+      "#C8D5ED",
+      "#95A8D2",
+      "#C8D5ED"
+    ],
+    "glow": "#0D555E",
+    "appSmallThroughPx": 24
+  }
+}

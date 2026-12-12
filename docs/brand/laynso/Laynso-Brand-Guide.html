@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Laynso · 并轨 | 品牌识别手册 v1.0</title><style>
+@page{size:1200px 800px;margin:0}
+
+*{box-sizing:border-box;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+
+:root{--g:#0B101C;--s:#C8D5ED;--c:#48E9E3;--t:#006B72;--w:#F4F7FD;--line:#cdd6e4;--gray:#4c5e74;--mono:Menlo,Consolas,monospace;--font:"Helvetica Neue",Arial,"PingFang SC","Microsoft YaHei",sans-serif}
+
+body{margin:0;background:#dce2eb;font:400 20px/1.6 var(--font);color:var(--g);font-kerning:normal}
+main{margin:0 auto;width:1200px}
+section{height:800px;width:1200px;background:var(--w);padding:0 68px;position:relative;isolation:isolate;overflow:hidden;break-after:page}
+section:last-child{break-after:auto}
+section.ink,.ink{background:var(--g);color:var(--w);--line:#354153;--gray:#adbbd2;--t:#48E9E3}
+section.paper{background:#fff}
+header,footer{position:absolute;left:68px;right:68px;display:flex;align-items:center;justify-content:space-between;z-index:3}
+header{height:42px;top:30px}
+header>div{display:flex;align-items:center;gap:15px}
+header img{width:22px;height:22px}
+header strong{letter-spacing:.8px;font-weight:550;font-size:16px}
+header span,.mono,footer{font:400 13px/1.5 var(--mono);color:var(--gray);letter-spacing:1.2px}
+header .divide{height:14px;width:1px;background:var(--line)}
+footer{bottom:0;height:65px;font-size:12px;letter-spacing:.9px;border-top:1px solid var(--line)}
+footer b{color:var(--t);font-weight:500}
+.dot{color:var(--t)}
+h1,h2,h3,h4,p{margin:0}
+h1{font-size:47px;letter-spacing:-1.25px;line-height:1.25;font-weight:600;padding-top:111px}
+h2{font-size:30px;font-weight:600;line-height:1.42;letter-spacing:-.65px}
+h3{font-size:21px;font-weight:600;letter-spacing:-.35px}
+p{line-height:1.75}
+img{display:block}
+b,strong{font-weight:600}
+.muted,.sub{color:var(--gray)}
+.sub{font-size:18px;margin-top:13px}
+.meta{font:500 14px/1.35 var(--mono);letter-spacing:1.2px;color:var(--t);display:flex;align-items:center;gap:13px}
+.meta:before{content:"";display:inline-block;height:2px;width:26px;background:currentColor}
+.row{display:flex;align-items:center}
+.col{display:flex;flex-direction:column}
+.bt{border-top:1px solid var(--line)}
+.abs{position:absolute}
+.cap{font-size:16px;line-height:1.65;color:var(--gray)}
+code{font:400 .91em var(--mono)}
+.cent{display:flex;align-items:center;justify-content:center}
+.label{font-weight:500;font-size:15px;color:var(--t);letter-spacing:.7px}
+.story{font-size:20px;line-height:1.87;width:580px}
+.story p{margin-bottom:19px;line-height:inherit}
+.voice{display:grid;grid-template-columns:490px 480px;gap:94px;margin-top:35px}
+.voice article>div{padding:14px 0 17px;border-top:1px solid var(--line)}
+.voice p{font-size:18px;line-height:1.6;margin-top:7px}
+.voice h3{margin-top:6px;font-size:24px}
+.voice article:last-child p{font-size:18px}
+.voice article:last-child h3{font-size:20px}
+.voice .dont{margin-top:4px;color:var(--gray);font-size:16px!important}
+.spec{padding:17px 0 20px;border-top:1px solid var(--line)}
+.spec h3{display:flex;justify-content:space-between;align-items:center}
+.spec p{font-size:17px;line-height:1.7;margin-top:7px;color:var(--gray)}
+.spec code{font-size:14px;font-weight:400;color:var(--t)}
+.marks{display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:133px 133px;margin-top:30px}
+.marks>div{position:relative;background:#fff}
+.marks>div:nth-child(2),.marks>div:nth-child(5){background:#0B101C}
+.marks>div:nth-child(3){background:#E4EAF3}
+.marks>div:nth-child(6){background:#31445c}
+.marks img{width:218px}
+.use3{display:grid;grid-template-columns:repeat(3,1fr);gap:42px}
+.use3>div{padding-top:18px}
+.use3 h3{font-size:20px}
+.use3 p{font-size:16px;color:var(--gray);margin-top:7px;line-height:1.7}
+.swatches{display:flex;margin-top:31px;height:167px}
+.swatches>div{display:flex;flex-direction:column;justify-content:space-between;padding:23px 21px}
+.swatches h3{font-size:19px}
+.swatches span{font-size:14px;display:block;opacity:.86}
+.swatches code{font-size:17px;letter-spacing:.5px}
+.inks{display:grid;grid-template-columns:475px 504px;gap:85px;margin-top:34px}
+.inks h3{font-size:20px;margin-bottom:11px}
+.inks p{font-size:17px;color:var(--gray);line-height:1.7}
+.tone{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-top:1px solid var(--line);font-size:17px}
+.tone code{font-size:15px;letter-spacing:0}
+.scale{display:flex;align-items:center;justify-content:space-between}
+.scale span{width:64px;display:flex;justify-content:center;align-items:center}
+.appset{display:grid;grid-template-columns:480px 500px;gap:84px;margin-top:29px}
+.sizes{margin-top:34px}
+.sizeRow{display:grid;grid-template-columns:repeat(6,1fr);align-items:center;justify-items:center;padding:0 12px}
+.sizeRow em{font:13px var(--mono);color:var(--gray)}
+.win,.mac{position:absolute;overflow:hidden;box-shadow:0 12px 25px #0b132318,0 3px 5px #0b132315;text-align:left;line-height:1.4}
+.mac{left:0;top:0;width:442px;height:365px;background:#1c1d20;color:#ecedef;border-radius:14px;border:1px solid #42444b;font:400 13px/1.4 -apple-system,'PingFang SC',sans-serif}
+.traffic{display:flex;gap:7px;margin:15px 16px}
+.traffic i{width:11px;height:11px;border-radius:50%}
+.macbox{margin:19px 39px 0}
+.macbox p{line-height:1.4;font-size:13px;color:#b3b6bd;margin:9px 0 19px}
+.macbox h4{font-size:13px;font-weight:550;margin-bottom:7px}
+.mc{border-radius:8px;border:1px solid #414245;background:#28292c;margin-bottom:18px}
+.mc div{display:flex;align-items:center;gap:9px;height:34px;padding:0 12px}
+.mc i{font:600 14px -apple-system,sans-serif;color:#64ce96}
+.mc span{color:#b3b6bc;font-size:12px}
+.mc div+div{border-top:1px solid #414245}
+.mbtn{background:#3A69D9;text-align:center;border-radius:6px;width:88px;line-height:28px;float:right;font-size:13px;color:#fff}
+.win{right:0;top:0;width:592px;height:365px;background:#f9f9f9;border:1px solid #c6cad1;border-radius:8px;color:#1a1a1a;font:400 14px/1.4 'Segoe UI Variable Text','Segoe UI','Microsoft YaHei UI','PingFang SC',sans-serif}
+.wtop{background:#f0f0f0;display:flex;align-items:center;height:39px;padding:0 14px;gap:9px;font-size:13px}
+.wtop svg{margin-left:auto}
+.search{display:flex;justify-content:space-between;align-items:center;padding:0 9px;margin-left:42px;color:#686868;border:1px solid #dfdfdf;border-bottom-color:#aaa;background:#fff;border-radius:4px;width:206px;height:26px;font-size:12px}
+.wtitle{margin:19px 19px;display:flex;align-items:center;justify-content:space-between}
+.wtitle b{font-size:23px}
+.wtitle span{font-size:13px;border-radius:4px;padding:6px 13px;background:#2f5bd0;color:white}
+.cols{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:0 18px}
+.cols h4{font-size:14px;margin-bottom:11px}
+.cols h4 span{color:#777;font-weight:400;font-size:12px;margin-left:5px}
+.ticket{background:#fff;border:1px solid #dedfe2;border-radius:6px;box-shadow:0 1px 2px #10101008;overflow:hidden}
+.ticket>div{padding:10px}
+.ticket small{display:block;color:#686868;font:11px/1.4 var(--mono)}
+.ticket h4{font-size:14px;margin:9px 0 7px;font-weight:550}
+.ticket p{font-size:12px;margin:15px 0 0;line-height:1.55;color:#565656}
+.ticket aside{background:#fff3d6;color:#8a5200;padding:7px 9px;font-size:12px}
+.handoff{display:grid;grid-template-columns:510px 460px;gap:94px;margin-top:35px}
+.handoff .file{display:grid;grid-template-columns:183px auto;align-items:center;min-height:66px;border-top:1px solid var(--line);font-size:16px}
+.file code{color:var(--t);font-size:16px}
+.handoff h3{margin-bottom:19px}
+.check{display:grid;grid-template-columns:24px auto;gap:14px;margin-bottom:17px}
+.check i{display:block;width:15px;height:15px;border:1.5px solid var(--c);margin:6px 0 0 1px}
+.check p{font-size:16px;line-height:1.58;color:var(--gray);margin-top:3px}
+.check b{font-size:18px}
+
+@media screen{main{padding:22px 0}
+section{margin-bottom:22px;box-shadow:0 2px 18px #0b101c0f}
+}
+@media screen and (max-width:1200px){main{zoom:calc(100vw / 1200px);padding:0}
+}
+@media print{body{background:#fff}
+main{margin:0;padding:0}
+section{margin:0;box-shadow:none}
+}
+
+</style></head>
+<body><main>
+
+<section class="ink" aria-label="Laynso 品牌识别手册">
+<div class="abs" style="inset:0;background:radial-gradient(ellipse 43% 66% at 72% 46%,#163e47 0,#122132 47%,#0b101c 100%);z-index:-2"></div>
+<svg width="1200" height="800" viewBox="0 0 1200 800" class="abs" style="inset:0;z-index:-1" fill="none" stroke="#769BAA" stroke-width="1"><path d="M710 -12V103 C710 269 810 279 810 468 V820" opacity="0.290"/><path transform="translate(1732 0) scale(-1 1)" d="M710 -12V103 C710 269 810 279 810 468 V820" opacity="0.290"/><path d="M697 -12V113 C697 279 806 289 806 478 V820" opacity="0.282"/><path transform="translate(1732 0) scale(-1 1)" d="M697 -12V113 C697 279 806 289 806 478 V820" opacity="0.282"/><path d="M684 -12V123 C684 289 802 299 802 488 V820" opacity="0.274"/><path transform="translate(1732 0) scale(-1 1)" d="M684 -12V123 C684 289 802 299 802 488 V820" opacity="0.274"/><path d="M671 -12V133 C671 299 798 309 798 498 V820" opacity="0.266"/><path transform="translate(1732 0) scale(-1 1)" d="M671 -12V133 C671 299 798 309 798 498 V820" opacity="0.266"/><path d="M658 -12V143 C658 309 794 319 794 508 V820" opacity="0.258"/><path transform="translate(1732 0) scale(-1 1)" d="M658 -12V143 C658 309 794 319 794 508 V820" opacity="0.258"/><path d="M645 -12V153 C645 319 790 329 790 518 V820" opacity="0.250"/><path transform="translate(1732 0) scale(-1 1)" d="M645 -12V153 C645 319 790 329 790 518 V820" opacity="0.250"/><path d="M632 -12V163 C632 329 786 339 786 528 V820" opacity="0.242"/><path transform="translate(1732 0) scale(-1 1)" d="M632 -12V163 C632 329 786 339 786 528 V820" opacity="0.242"/><path d="M619 -12V173 C619 339 782 349 782 538 V820" opacity="0.234"/><path transform="translate(1732 0) scale(-1 1)" d="M619 -12V173 C619 339 782 349 782 538 V820" opacity="0.234"/><path d="M606 -12V183 C606 349 778 359 778 548 V820" opacity="0.226"/><path transform="translate(1732 0) scale(-1 1)" d="M606 -12V183 C606 349 778 359 778 548 V820" opacity="0.226"/><path d="M593 -12V193 C593 359 774 369 774 558 V820" opacity="0.218"/><path transform="translate(1732 0) scale(-1 1)" d="M593 -12V193 C593 359 774 369 774 558 V820" opacity="0.218"/><path d="M580 -12V203 C580 369 770 379 770 568 V820" opacity="0.210"/><path transform="translate(1732 0) scale(-1 1)" d="M580 -12V203 C580 369 770 379 770 568 V820" opacity="0.210"/><path d="M567 -12V213 C567 379 766 389 766 578 V820" opacity="0.202"/><path transform="translate(1732 0) scale(-1 1)" d="M567 -12V213 C567 379 766 389 766 578 V820" opacity="0.202"/><path d="M554 -12V223 C554 389 762 399 762 588 V820" opacity="0.194"/><path transform="translate(1732 0) scale(-1 1)" d="M554 -12V223 C554 389 762 399 762 588 V820" opacity="0.194"/><path d="M541 -12V233 C541 399 758 409 758 598 V820" opacity="0.186"/><path transform="translate(1732 0) scale(-1 1)" d="M541 -12V233 C541 399 758 409 758 598 V820" opacity="0.186"/><path d="M528 -12V243 C528 409 754 419 754 608 V820" opacity="0.178"/><path transform="translate(1732 0) scale(-1 1)" d="M528 -12V243 C528 409 754 419 754 608 V820" opacity="0.178"/><path d="M515 -12V253 C515 419 750 429 750 618 V820" opacity="0.170"/><path transform="translate(1732 0) scale(-1 1)" d="M515 -12V253 C515 419 750 429 750 618 V820" opacity="0.170"/><path d="M502 -12V263 C502 429 746 439 746 628 V820" opacity="0.162"/><path transform="translate(1732 0) scale(-1 1)" d="M502 -12V263 C502 429 746 439 746 628 V820" opacity="0.162"/><path d="M489 -12V273 C489 439 742 449 742 638 V820" opacity="0.154"/><path transform="translate(1732 0) scale(-1 1)" d="M489 -12V273 C489 439 742 449 742 638 V820" opacity="0.154"/><path d="M476 -12V283 C476 449 738 459 738 648 V820" opacity="0.146"/><path transform="translate(1732 0) scale(-1 1)" d="M476 -12V283 C476 449 738 459 738 648 V820" opacity="0.146"/><path d="M463 -12V293 C463 459 734 469 734 658 V820" opacity="0.138"/><path transform="translate(1732 0) scale(-1 1)" d="M463 -12V293 C463 459 734 469 734 658 V820" opacity="0.138"/><path d="M450 -12V303 C450 469 730 479 730 668 V820" opacity="0.130"/><path transform="translate(1732 0) scale(-1 1)" d="M450 -12V303 C450 469 730 479 730 668 V820" opacity="0.130"/><path d="M437 -12V313 C437 479 726 489 726 678 V820" opacity="0.122"/><path transform="translate(1732 0) scale(-1 1)" d="M437 -12V313 C437 479 726 489 726 678 V820" opacity="0.122"/><path d="M424 -12V323 C424 489 722 499 722 688 V820" opacity="0.114"/><path transform="translate(1732 0) scale(-1 1)" d="M424 -12V323 C424 489 722 499 722 688 V820" opacity="0.114"/><path d="M411 -12V333 C411 499 718 509 718 698 V820" opacity="0.106"/><path transform="translate(1732 0) scale(-1 1)" d="M411 -12V333 C411 499 718 509 718 698 V820" opacity="0.106"/><path d="M398 -12V343 C398 509 714 519 714 708 V820" opacity="0.098"/><path transform="translate(1732 0) scale(-1 1)" d="M398 -12V343 C398 509 714 519 714 708 V820" opacity="0.098"/><path d="M385 -12V353 C385 519 710 529 710 718 V820" opacity="0.090"/><path transform="translate(1732 0) scale(-1 1)" d="M385 -12V353 C385 519 710 529 710 718 V820" opacity="0.090"/><path d="M372 -12V363 C372 529 706 539 706 728 V820" opacity="0.082"/><path transform="translate(1732 0) scale(-1 1)" d="M372 -12V363 C372 529 706 539 706 728 V820" opacity="0.082"/></svg>
+
+<header><div><strong>品牌识别手册</strong>
+<div class="divide"></div><span>BRAND IDENTITY</span></div><span>提案 &nbsp; / &nbsp; V1.0</span></header>
+
+<div class="abs" style="top:235px;left:69px">
+<div class="meta" style="font:500 19px var(--font);letter-spacing:1px;margin-bottom:34px">并轨 &nbsp; / &nbsp; AI 编程任务工作台</div><img src="assets/svg/lockup-dark.svg" alt="Laynso" width="455" >
+<h1 style="padding-top:42px;font-size:39px;letter-spacing:.2px">多线并行，尽在掌控。</h1>
+<p style="font:400 21px var(--font);color:#b4c3db;margin-top:15px;letter-spacing:.1px">Work in parallel. Stay in control.</p></div>
+<img src="assets/svg/app-mac.svg" alt="石墨银青应用图标" width="496" class="abs" style="left:618px;top:150px;filter:drop-shadow(0 26px 32px #03081082)">
+
+<footer><span style="color:#c8d5ed">2026.12.12 &nbsp; / &nbsp; 品牌故事、视觉规范与应用</span><span style="color:#c8d5ed">macOS &nbsp; + &nbsp; Windows</span></footer>
+</section>
+
+
+<section class="paper" aria-label="品牌故事">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>品牌故事</strong>
+<div class="divide"></div><span>STORY</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>三件事，为什么要排队？</h1>
+<div class="story" style="margin-top:38px">
+<p>有人反馈登录失败，你想补几条测试用例，还想试试新的登录流程。三个任务都在同一个仓库里，哪一个该先做？</p>
+<p>在 Laynso 里，你可以为每个任务选一个独立的 Git 工作区，分别发出需求，让本机的 Claude Code 并行处理。它有问题时，你回到对应的任务里回答，讨论和改动都留在那里。</p>
+<p>修复通过了测试，你看完差异，决定把它合进主分支。新的登录流程还不够好，就先保留分支，明天再看。</p>
+<p style="font-weight:550;color:#006B72">这就是「并轨」的意思：任务可以分开跑，<br>哪些改动合回来，由你决定。</p></div>
+<div class="abs" style="top:112px;right:68px;width:403px;height:561px;background:#e8eff6;padding:29px 28px">
+<div class="mono" style="display:flex;justify-content:space-between;color:#38566b;font-size:12px"><span>项目 &nbsp;/&nbsp; ATLAS</span><span>GIT</span></div>
+
+<svg viewBox="0 0 345 363" class="abs" style="top:77px;left:29px;width:345px;height:363px" fill="none" aria-label="修复并入主线，测试等待审阅，重构保留分支">
+<g stroke-width="5" stroke-linecap="round"><path d="M29 13V338" stroke="#15223A"/><path d="M29 46C29 95 266 45 266 127V274" stroke="#91A6BE"/><path d="M29 84C29 131 184 83 184 165V240" stroke="#536A87"/><path d="M29 128C29 177 102 143 102 202V246C102 303 29 266 29 314" stroke="#006B72"/></g>
+<g stroke-width="4" fill="#e8eff6"><circle cx="29" cy="46" r="7" stroke="#15223A"/><circle cx="29" cy="84" r="7" stroke="#15223A"/><circle cx="29" cy="128" r="7" stroke="#15223A"/><circle cx="29" cy="314" r="7" stroke="#006B72" fill="#48E9E3"/><circle cx="102" cy="246" r="7" stroke="#006B72"/><circle cx="184" cy="240" r="7" stroke="#536A87"/><circle cx="266" cy="274" r="7" stroke="#91A6BE"/></g>
+<g font-size="15" font-weight="500" fill="#14233a"><text x="44" y="21" font-family="Menlo,monospace">main</text><text x="280" y="174">重构</text><text x="197" y="197">测试</text><text x="114" y="219">修复</text><text x="62" y="333" fill="#006B72">已合并</text><text x="160" y="269">待审阅</text><text x="235" y="305">保留分支</text></g></svg>
+
+<div class="abs" style="left:28px;bottom:27px;width:347px;border-top:1px solid #b7c6d7;padding-top:16px"><b style="font-size:18px">同一个仓库，三种进度。</b>
+<p class="cap" style="margin-top:4px;font-size:15px">决定合并之前，三条任务线各自独立。</p></div></div>
+<footer><span>品牌故事 &nbsp; / &nbsp; 官网与产品介绍</span><span><b>02</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="" aria-label="命名与文案">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>命名与文案</strong>
+<div class="divide"></div><span>VOICE</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>让 AI 并行工作，把决定留给开发者。</h1>
+<p class="sub">面向同时处理多项改动的开发者。说清任务在哪里运行、现在发生了什么、下一步由谁决定。</p>
+
+<div class="voice">
+<article><div><span class="label">名称与读音</span>
+<h3>Laynso · 并轨 <span class="muted" style="font-size:17px;font-weight:400;margin-left:18px">Lane-so，重音在前</span></h3>
+<p>名字取意于 <i>lane</i>，每条轨道承载一项任务。英文只大写首字母 L，中文名提议用「并轨」。</p></div>
+<div><span class="label">中文简介</span>
+<p>Laynso 是一款 AI 编程任务工作台。你可以在本机并行推进多个任务，逐项审阅，决定哪些改动要合并。</p></div><div><span class="label">英文简介</span>
+<p style="line-height:1.53">Run coding tasks in parallel with Claude Code on your machine. Review each change and decide what to merge.</p></div></article>
+
+<article><div><span class="label">创建任务</span>
+<h3>先起个标题。发出第一条需求后，AI 才会开始。</h3>
+<p class="dont">避免写「创建后立即执行」。</p></div><div><span class="label">选择工作区</span>
+<h3>这次在哪里改代码？</h3>
+<p>每次都由你选择：使用独立工作区，或直接修改项目目录里的文件。</p>
+<p class="dont">避免写「自动隔离所有任务」。</p></div><div><span class="label">确认丢弃</span>
+<h3>丢弃会删除这个任务的工作区和分支，改动无法恢复。</h3>
+<p class="dont">只用于独立工作区。按钮写「确认丢弃」，不要只写「确定」。</p></div></article></div>
+<footer><span>产品文案 &nbsp; / &nbsp; 示例可按场景选用</span><span><b>03</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="ink" aria-label="标志构造">
+<header><div><img src="assets/svg/mark-dark.svg" alt="" width="22" ><strong>标志构造</strong>
+<div class="divide"></div><span>SYMBOL</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>两条轨道，一个决定。</h1>
+<div class="abs" style="left:68px;top:213px;width:502px;height:476px;background:#111d2d">
+<svg viewBox="0 0 502 476" width="502" height="476" fill="none" aria-label="标准图形构造网格"><defs><pattern id="sq" width="28" height="28" x="83" y="70" patternUnits="userSpaceOnUse"><path d="M0 28V0H28" stroke="#3a4b62" stroke-width="1"/></pattern></defs><rect x="27" y="14" width="448" height="448" fill="url(#sq)"/><g stroke="#8094ac" stroke-width="1"><rect x="83" y="70" width="336" height="336"/><path d="M83 41H419M83 35V49M419 35V49M160 35V70M195 35V70M307 35V70M342 35V70M153 421V443M349 421V443M153 433H349"/></g><g fill="#bdcde2" font-family="Menlo,monospace" font-size="14" text-anchor="middle"><text x="121.5" y="31">22</text><text x="177.5" y="31">10</text><text x="251" y="31">32</text><text x="324.5" y="31">10</text><text x="381" y="31">22</text><text x="251" y="453">56</text></g></svg><img src="assets/svg/mark-dark.svg" alt="双轨与内核" width="336" class="abs" style="left:83px;top:70px">
+<svg class="abs" style="inset:0" width="502" height="476" fill="none"><path d="M251 48V426" stroke="#20828b" stroke-width="1.1" stroke-dasharray="4 5"/><circle cx="251" cy="224" r="4" fill="#0B101C" stroke="#48e9e3" stroke-width="2"/><circle cx="251" cy="322" r="4" fill="#0B101C" stroke="#48e9e3" stroke-width="2"/></svg></div>
+<div class="abs" style="top:216px;right:68px;width:490px">
+<div class="meta" style="margin-bottom:23px">96 × 96 &nbsp; / &nbsp; 中轴 x = 48</div>
+<div class="spec">
+<h3>冷银外轨<code>22 + 22</code></h3>
+<p>两侧沿垂直中轴镜像，代表彼此独立的任务。底座宽 56 个单位，承托整个图形，让重心落稳。</p></div>
+<div class="spec">
+<h3>脉冲青内核<code>32</code></h3>
+<p>中央的亮色代表 AI 执行任务。内核下端位于 (48, 44)，与两侧外轨始终留有空隙。</p></div>
+<div class="spec">
+<h3>Y 形留白<code>10 + 10</code></h3>
+<p>两道开口各宽 10 个单位，在 (48, 72) 汇成一个 Y，呼应 Laynso 中的 y。这里代表开发者选择是否合并的时刻。</p></div>
+<p class="cap" style="color:#48E9E3;margin-top:6px">品牌图形是固定的。内核不闪烁，也不表示任务状态。</p></div>
+<footer><span>标志母版 &nbsp; / &nbsp; assets/svg/mark-dark.svg</span><span><b>04</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="" aria-label="组合与留白">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>组合与留白</strong>
+<div class="divide"></div><span>LOGO SYSTEM</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>浅底用墨黑，深底用冷银。</h1>
+<p class="sub">正式露出优先用图形与英文字标的横向组合。只有空间不足，或名称已在附近出现时，才单独使用图形。</p>
+
+<div class="marks">
+<div class="cent"><img src="assets/svg/lockup.svg" alt="浅底组合" ></div>
+<div class="cent"><img src="assets/svg/lockup-dark.svg" alt="深底组合" ></div>
+<div class="cent"><img src="assets/svg/lockup-ink.svg" alt="单色墨黑组合" ></div>
+<div class="cent"><img style="width:61px" src="assets/svg/mark.svg" alt="浅底图形" ></div>
+<div class="cent"><img style="width:61px" src="assets/svg/mark-dark.svg" alt="深底图形" ></div>
+<div class="cent"><img src="assets/svg/lockup-white.svg" alt="白色反白组合" ></div></div>
+<div class="use3" style="margin-top:4px"><div>
+<h3>浅色背景</h3>
+<p>使用 <code>lockup.svg</code> 或 <code>mark.svg</code>。白底把内核换成深青，保留轮廓和层次。</p></div><div>
+<h3>深色背景</h3>
+<p>使用文件名带 <code>-dark</code> 的组合或图形。不要从应用图标里裁出带渐变的版本。</p></div><div>
+<h3>单色输出</h3>
+<p>选 <code>-ink</code> 墨黑版或 <code>-white</code> 反白版。遇到复杂背景，先铺纯色底。</p></div></div>
+
+<div class="abs bt row" style="bottom:83px;left:68px;right:68px;padding-top:17px;gap:28px"><div style="outline:1px dashed #95a5bd;padding:7px"><img src="assets/svg/lockup.svg" alt="组合留白示意" width="124" ></div>
+<p class="cap">组合宽度至少 <b>120 px</b>。以图形高度 H 为准，四周至少留 <b>H/4</b> 的空白。不要拉伸、旋转、描边或重排字标。</p></div>
+<footer><span>组合标志 &nbsp; / &nbsp; 字标已转为矢量路径，无需安装字体</span><span><b>05</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="paper" aria-label="色彩与字体">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>色彩与字体</strong>
+<div class="divide"></div><span>PALETTE & TYPE</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>用一点青色，标出 AI 内核。</h1>
+<p class="sub">石墨黑衬出轮廓，冷银让双轨保持中性。大面积背景用中性色，品牌青只作小面积强调。</p>
+
+<div class="swatches"><div style="width:256px;background:#0B101C;color:#F4F7FD"><div>
+<h3>石墨黑</h3><span>品牌深底</span></div><code>#0B101C</code></div><div style="width:210px;background:#C8D5ED;color:#0B101C"><div>
+<h3>冷银</h3><span>深底外轨</span></div><code>#C8D5ED</code></div><div style="width:204px;background:#48E9E3;color:#0B101C"><div>
+<h3>脉冲青</h3><span>深底内核</span></div><code>#48E9E3</code></div><div style="width:200px;background:#006B72;color:#FFFFFF"><div>
+<h3>深青</h3><span>浅底内核</span></div><code>#006B72</code></div><div style="width:194px;background:#F4F7FD;color:#0B101C"><div>
+<h3>雪白</h3><span>深底字标</span></div><code>#F4F7FD</code></div></div>
+<div class="inks"><div>
+<h3>对比度取决于背景</h3>
+
+<div class="tone"><span>脉冲青 / 石墨黑</span><code>12.70 : 1</code></div>
+<div class="tone"><span>深青 / 纯白</span><code>6.28 : 1</code></div>
+<div class="tone"><span>脉冲青 / 纯白</span><code>1.50 : 1</code></div>
+<p class="bt" style="padding-top:12px">按平面色的相对亮度计算。白底不用亮青色小字，也不要把它当作按钮色。</p></div>
+<div>
+<h3>品牌与产品界面分开用色</h3>
+<p>主按钮沿用蓝色，浅色模式用 <code>#2F5BD0</code>，深色模式用 <code>#3A69D9</code>。琥珀色只提示「等你处理」，旁边写清要批准或回答什么。</p>
+<h3 class="bt" style="margin:21px 0 10px;padding-top:17px">界面跟随系统字体</h3>
+<p>macOS 用系统字体与苹方，13 px。Windows 用 Segoe UI 与微软雅黑，14 px。分支名用等宽字体，字标用矢量图。</p></div></div>
+<footer><span>色值基准 &nbsp; / &nbsp; sRGB &nbsp; · &nbsp; 纯白 #FFFFFF &nbsp; · &nbsp; assets/brand-tokens.json</span><span><b>06</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="" aria-label="桌面图标">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>桌面图标</strong>
+<div class="divide"></div><span>APP ICONS</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>大图看材质，小图看轮廓。</h1>
+<p class="sub">应用图标保留石墨底和对称切面。平面标志与菜单栏图形不用这些效果。</p>
+
+<div class="appset"><div>
+<div class="row" style="height:262px;gap:28px;justify-content:center;background:#e3eaf4">
+<div class="col" style="align-items:center;gap:7px"><img src="assets/svg/app-mac.svg" alt="macOS 桌面图标" width="212" ><span class="mono" style="font-size:14px">macOS</span></div>
+<div class="col" style="align-items:center;gap:7px"><img src="assets/svg/app-win.svg" alt="Windows 桌面图标" width="195" style="margin:8.5px 0"><span class="mono" style="font-size:14px">Windows</span></div></div>
+<h3 style="margin-top:24px">带底应用图标</h3>
+<p class="cap" style="margin-top:7px">16、20、24 px 使用简化版，32 px 起使用标准版。两个平台的底板和边距不同，直接使用对应文件，不要二次裁切或再套圆角。</p>
+<div class="row" style="margin-top:20px;gap:12px"><code style="font-size:15px">Laynso.icns</code><span class="muted"> / </span><code style="font-size:15px">Laynso.ico</code></div></div>
+<div>
+<div class="sizeRow" style="height:91px;background:#0b101c"><img src="assets/ui/mark-dark-16.png" alt="16 像素图形" width="16" ><img src="assets/ui/mark-dark-20.png" alt="20 像素图形" width="20" ><img src="assets/ui/mark-dark-24.png" alt="24 像素图形" width="24" ><img src="assets/ui/mark-dark-32.png" alt="32 像素图形" width="32" ><img src="assets/ui/mark-dark-48.png" alt="48 像素图形" width="48" ><img src="assets/ui/mark-dark-64.png" alt="64 像素图形" width="64" ></div>
+<div class="sizeRow" style="height:91px;background:#fff"><img src="assets/ui/mark-16.png" alt="16 像素图形" width="16" ><img src="assets/ui/mark-20.png" alt="20 像素图形" width="20" ><img src="assets/ui/mark-24.png" alt="24 像素图形" width="24" ><img src="assets/ui/mark-32.png" alt="32 像素图形" width="32" ><img src="assets/ui/mark-48.png" alt="48 像素图形" width="48" ><img src="assets/ui/mark-64.png" alt="64 像素图形" width="64" ></div>
+<div class="sizeRow" style="height:47px"><em>16 px</em><em>20 px</em><em>24 px</em><em>32 px</em><em>48 px</em><em>64 px</em></div>
+<h3 style="margin-top:11px">不带底的界面图形</h3>
+<p class="cap" style="margin-top:7px">16–23 px 用 <code>mark-small</code>，24 px 起用 <code>mark</code>。简化版扩大了两侧开口，缩小时仍能辨认内核。</p>
+
+<div class="bt" style="margin-top:20px;padding-top:15px">
+<div class="row" style="gap:17px;margin-bottom:8px"><img src="assets/macos/trayTemplate.png" alt="macOS 菜单栏示例" width="18" ><span class="cap">macOS 菜单栏：单色模板，18 / 36 px。</span></div>
+<div class="row" style="gap:15px"><img src="assets/windows/tray-20.png" alt="Windows 托盘示例" width="20" ><span class="cap">Windows 托盘：带底，16 / 20 / 24 / 32 px。</span></div></div></div></div>
+<footer><span>尺寸为设计像素 &nbsp; / &nbsp; 预览时请留意阅读器缩放比例</span><span><b>07</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="" aria-label="产品应用">
+<header><div><img src="assets/svg/mark.svg" alt="" width="22" ><strong>产品应用</strong>
+<div class="divide"></div><span>IN CONTEXT</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>启动时认得出，工作时不抢眼。</h1>
+<p class="sub">首次启动用完整标志。进入看板后，让任务标题、状态和需要处理的问题成为视觉重点。</p>
+<div class="abs" style="top:253px;left:68px;width:1064px;height:365px">
+<div class="mac">
+<div class="traffic"><i style="background:#ff6059"></i><i style="background:#ffbd45"></i><i style="background:#28c840"></i></div>
+<div class="macbox"><img src="assets/svg/lockup-dark.svg" alt="深色欢迎页组合标志" width="122" >
+<p>可以开始了。选择一个本机代码仓库。</p><h4>这台电脑上有</h4>
+<div class="mc"><div><i>✓</i><b>Git</b><span>已安装</span></div><div><i>✓</i><b>Claude Code</b><span>已登录，用你现有的订阅</span></div></div><h4>先在哪个项目里干活</h4>
+<div class="mc"><div><b>atlas</b><span style="margin-left:auto;color:#8fb0ff">选择项目文件夹…</span></div></div>
+<div class="mbtn">开始使用</div></div></div>
+<div class="win">
+<div class="wtop"><img src="assets/windows/tray-16.png" alt="浅色标题栏应用图标" width="16" >Laynso
+<div class="search">搜索任务<span>Ctrl K</span></div>
+<svg width="108" height="17" viewBox="0 0 108 17"><path d="M2 8H13 M48 3H58V13H48Z M93 3L103 13 M103 3L93 13" stroke="#232323" fill="none" stroke-width="1"/></svg></div>
+<div class="wtitle"><b>看板</b><span>＋ 新任务</span></div>
+<div class="cols"><div><h4>待办 <span>1</span></h4>
+<div class="ticket"><div><small>atlas</small><h4>更新说明文档</h4><small>&nbsp;</small>
+<p>尚未开始</p></div></div></div><div><h4>进行中 <span>1</span></h4>
+<div class="ticket"><div><small>atlas</small><h4>补登录测试</h4><small>test/login</small>
+<p>等待回答</p></div><aside>覆盖过期会话吗？</aside></div></div><div><h4>待审阅 <span>1</span></h4>
+<div class="ticket"><div><small>atlas</small><h4>修复登录失效</h4><small>fix/login</small>
+<p>改动了 3 个文件</p></div></div></div><div><h4>完成 <span>1</span></h4>
+<div class="ticket"><div><small>atlas</small><h4>调整空状态</h4><small>ui/empty</small>
+<p>已合并</p></div></div></div></div></div></div>
+<div class="abs" style="left:68px;top:647px;width:442px">
+<h3 style="font-size:18px">macOS &nbsp; / &nbsp; 深色欢迎页</h3>
+<p class="cap" style="margin-top:4px">冷银组合标志靠左，主操作靠右，保留原生窗口控件。</p></div>
+<div class="abs" style="right:68px;top:647px;width:592px">
+<h3 style="font-size:18px">Windows &nbsp; / &nbsp; 浅色看板</h3>
+<p class="cap" style="margin-top:4px">标题栏用 16 px 带底图标。琥珀色只标出正在等你回答的问题。</p></div>
+<footer><span>静态应用示意 &nbsp; / &nbsp; 为展示品牌位置而简化，并非已上线界面或真机截图</span><span><b>08</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+
+
+<section class="ink" aria-label="交付与验收">
+<header><div><img src="assets/svg/mark-dark.svg" alt="" width="22" ><strong>交付与验收</strong>
+<div class="divide"></div><span>HANDOFF</span></div><span>Laynso &nbsp; / &nbsp; V1.0</span></header>
+<h1>发布前的四项检查</h1>
+<p class="sub">本版为品牌提案。图标与源文件已分平台整理，尚未替换应用资源，也未完成双平台真机验收。</p>
+<div class="handoff">
+<article>
+<h3>素材目录 <code style="font-size:16px;color:#adbbd2;margin-left:12px">assets/</code></h3>
+<div class="file"><code>svg/</code><span>矢量母版、双平台图标与小尺寸变体</span></div>
+<div class="file"><code>png/</code><span>透明底图形、英文标志与组合标志</span></div>
+<div class="file"><code>ui/</code><span>16–64 px 的深底、浅底和反白图形</span></div>
+<div class="file"><code>macos/</code><span>ICNS、1024 px 图标与菜单栏模板</span></div>
+<div class="file"><code>windows/</code><span>多尺寸 ICO、1024 px 图标与托盘图</span></div>
+<div class="file"><code>brand-tokens.json</code><span>品牌色、界面色、字体与尺寸基准</span></div></article>
+<article>
+<h3>正式发布前</h3>
+<div class="check"><i></i><div><b>产品：确认名称与适用范围</b>
+<p>确认 Laynso 与中文名「并轨」，完成商标、同名产品和域名核查，再安排对外发布。</p></div></div>
+<div class="check"><i></i><div><b>设计：核对深浅背景与小尺寸</b>
+<p>在浅色和深色下检查 16、20、24、32 px。内核与外轨之间应留有清晰的空隙。</p></div></div>
+<div class="check"><i></i><div><b>开发：把换标与数据迁移分开</b>
+<p>先接入图标与展示名。包标识、数据目录、CLI 名称和升级路径另行评审，不做全局替换。</p></div></div>
+<div class="check"><i></i><div><b>验收：在两台真机上安装</b>
+<p>检查 Dock、菜单栏、任务栏和托盘。在不同主题与显示缩放下，确认图标没有黑边或裁切。</p></div></div></article></div>
+<footer><span>Laynso &nbsp; / &nbsp; 并轨 &nbsp; &nbsp; · &nbsp; &nbsp; 品牌提案 V1.0 &nbsp; &nbsp; · &nbsp; &nbsp; 2026.12.12</span><span><b>09</b> &nbsp;/&nbsp; 09</span></footer>
+</section>
+</main></body></html>
