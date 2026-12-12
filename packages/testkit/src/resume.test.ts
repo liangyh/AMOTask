@@ -288,3 +288,13 @@ test('本机信息：数据目录、版本、有没有 git', async () => {
   expect(info.git.version).toMatch(/^\d+\.\d+/);
   expect(info.platform).toBe(process.platform);
 });
+
+test('session.pending 列出所有还在等人的审批和提问，处理掉之后就不在了', async () => {
+  const agent = recorder(true, (_n, push) => push({ type: 'approval', ref: 'a', title: '想运行', command: 'npm test' }));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('跑测试');
+  const { sessionId, itemId } = (await t.waitFor('approval.requested', (e) => e.payload.taskId === taskId)).payload;
+  expect((await t.client.query('session.pending', {})).data).toMatchObject([{ taskId, sessionId, item: { id: itemId, kind: 'approval', command: 'npm test' } }]);
+  await t.client.command('approval.respond', { sessionId, itemId, decision: 'approve' });
+  expect((await t.client.query('session.pending', {})).data).toEqual([]);
+});

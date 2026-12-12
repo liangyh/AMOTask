@@ -90,40 +90,32 @@ ${body}
 // 按钮顺序跟平台走：mac 主按钮在最右，Windows 主按钮在左、取消在右
 export const order = (K, primary, cancel) => (K.mac ? `${cancel}${primary}` : `${primary}${cancel}`);
 
-const NEED = '登录接口偶发 502。给登录请求加重试：最多 3 次，指数退避，只对网络错误和 5xx 重试。补上单元测试。';
-const label = (K, text, hint) => `<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px"><span style="font-size: ${K.T.fs2}px; font-weight: 600; color: ${K.T.text2}">${text}</span>${hint ? `<span style="font-size: ${K.T.fs2}px; color: ${K.T.text3}">${hint}</span>` : ''}</div>`;
-const need = (K, rows) => `<textarea aria-label="要做什么" rows="${rows}" placeholder="要做什么？写清楚目标和验收标准" style="display: block; width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: ${K.T.rCtrl}px; border: 1px solid ${K.T.accentText}; background: ${K.T.field}; color: ${K.T.text}; font-family: inherit; font-size: ${K.T.fs}px; line-height: 20px; resize: none; outline: 0">${NEED}</textarea>`;
-const taskFooter = (K) => `<span style="flex: 1 1 200px; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: ${K.T.text3}; font-size: ${K.T.fs2}px">${K.ic('branch', 13)}将创建分支 ${K.mono('task/143-login-retry')}</span>${order(K, K.btn('创建并开始', { kind: 'primary', key: 'enter', href: K.link('task') }), K.btn('取消', { key: 'esc', href: K.link('board') }))}`;
-
-// ---------- 新任务：只写一句需求，其余沿用上次的选择 ----------
-export function newTask(K) {
+// 新任务对话框按后来定的两条画（docs/decisions.md D9、D10）：只起标题，不发给 agent；在哪里干活必须由人明确选，没有默认值。
+const label = (K, text) => `<div style="margin-bottom: 6px; font-size: ${K.T.fs2}px; font-weight: 600; color: ${K.T.text2}">${text}</div>`;
+const titleBox = (K) => `<div style="display: flex; flex-direction: column; gap: 6px"><input type="text" aria-label="任务标题" value="登录失败时增加重试与退避" style="display: block; width: 100%; height: ${K.T.ctrlH + 8}px; box-sizing: border-box; padding: 0 10px; border-radius: ${K.T.rCtrl}px; border: 1px solid ${K.T.accentText}; background: ${K.T.field}; color: ${K.T.text}; font-family: inherit; font-size: ${K.T.fs}px; outline: 0"><span style="color: ${K.T.text3}; font-size: ${K.T.fs2}px">这里只起标题，不会发给 agent。建好后进任务页写下具体需求，再开始。</span></div>`;
+const pickers = (K) => `<div style="display: flex; flex-wrap: wrap; gap: 12px"><div style="flex: 1 1 200px; min-width: 0">${label(K, '项目')}<div style="display: flex; align-items: center; gap: 6px"><div style="flex: 1; min-width: 0">${K.popup('web-app', { block: true, icon: 'folder' })}</div>${K.btn('添加', { kind: 'ghost', icon: 'plus' })}</div></div><div style="flex: 1 1 200px; min-width: 0">${label(K, 'Agent')}${K.popup('Claude Code', { block: true, icon: 'spark' })}</div></div>`;
+// chosen：还没选时是 null，整块用琥珀色提醒
+const where = (K, chosen) => {
   const { T } = K;
-  const more = `<a href="${K.link('newtaskmore')}" style="display: inline-flex; align-items: center; gap: 4px; color: ${T.accentText}; font-size: ${T.fs2}px; text-decoration: none; white-space: nowrap">更多选项${K.ic('down', 13)}</a>`;
-  const body = `${need(K, 4)}
-<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">${K.popup('web-app', { icon: 'folder' })}<span style="flex: 1 1 220px; min-width: 0; color: ${T.text3}; font-size: ${T.fs2}px">和上次一样：本机 · Claude Code · Worktree · 每次询问</span>${more}</div>`;
-  return K.shell({ ...boardParts(K), overlay: dialog(K, { id: 'nt-title', title: '新任务', body, footer: taskFooter(K), width: 600 }) });
+  const mode = (id, name, desc) => `<label style="flex: 1 1 200px; min-width: 0; display: flex; gap: 8px; padding: 10px; border-radius: ${T.rCtrl + 2}px; border: 1px solid ${chosen === id ? T.accentText : T.line}; background: ${chosen === id ? T.accentSoft : T.surface}; cursor: pointer"><input type="radio" name="mode"${chosen === id ? ' checked' : ''} style="margin: 3px 0 0; accent-color: ${T.accent}"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">${name}</span><span style="font-size: ${T.fs2}px; color: ${T.text2}; line-height: 17px">${desc}</span></span></label>`;
+  const legendColor = chosen ? T.text2 : T.amber;
+  return `<fieldset style="margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 6px 12px 12px; border-radius: ${T.rCtrl + 2}px; border: 2px solid ${chosen ? T.line : T.amberLine}; background: ${chosen ? 'transparent' : T.amberSoft}">
+<legend style="padding: 0 4px; font-size: ${T.fs2}px; font-weight: 600; color: ${legendColor}">在哪里干活（必选）</legend>
+${chosen ? '' : `<p style="margin: 0; font-size: ${T.fs2}px; font-weight: 500; color: ${T.amber}">必须选一种，不选建不了任务。这决定 Claude Code 会不会直接改你项目目录里的文件。</p>`}
+<div style="display: flex; flex-wrap: wrap; gap: 8px">${mode('worktree', '独立的 worktree', '新建一个任务分支和一个独立的目录，agent 在那里面改，项目目录不受影响。做完再决定合并、只保留分支还是丢弃。')}${mode('inplace', '直接在项目目录里', '不建分支，直接改项目目录里的文件。改动立刻生效，不能一键丢弃；多个任务同时改这个目录会互相影响。')}</div>
+${chosen === 'worktree' ? `<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 4px"><span style="font-size: ${T.fs2}px; font-weight: 600; color: ${T.text2}">从哪个分支开始</span>${K.popup('main', { small: true, icon: 'branch' })}</div>` : ''}
+</fieldset>`;
+};
+const taskFooter = (K, chosen) => `<span style="flex: 1 1 200px; min-width: 0; display: inline-flex; align-items: center; gap: 6px; color: ${K.T.text3}; font-size: ${K.T.fs2}px">${chosen === 'worktree' ? `${K.ic('branch', 13)}将新建任务分支，从 ${K.mono('main')} 开始` : ''}</span>${order(K, K.btn('创建', { kind: 'primary', key: 'enter', href: K.link('task') }), K.btn('取消', { key: 'esc', href: K.link('board') }))}`;
+
+// ---------- 新任务：刚打开，还没选在哪里干活 ----------
+export function newTask(K) {
+  const body = `${titleBox(K)}\n${pickers(K)}\n${where(K, null)}`;
+  return K.shell({ ...boardParts(K), overlay: dialog(K, { id: 'nt-title', title: '新任务', body, footer: taskFooter(K, null), width: 600 }) });
 }
 
-// ---------- 新任务：展开更多选项 ----------
+// ---------- 新任务：选了独立的 worktree，再选从哪个分支开始 ----------
 export function newTaskMore(K) {
-  const { T, mac } = K;
-  const field = (text, control) => `<div style="flex: 1 1 200px; min-width: 0">${label(K, text)}${control}</div>`;
-  const mode = (name, desc, checked) => `<label style="flex: 1 1 150px; display: flex; gap: 8px; padding: 10px; border-radius: ${T.rCtrl + 2}px; border: 1px solid ${checked ? T.accentText : T.line}; background: ${checked ? T.accentSoft : 'transparent'}; cursor: pointer"><input type="radio" name="mode"${checked ? ' checked' : ''} style="margin: 3px 0 0; accent-color: ${T.accent}"><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">${name}</span><span style="font-size: ${T.fs2}px; color: ${T.text2}; line-height: 17px">${desc}</span></span></label>`;
-  const device = (icon, name, meta, state, o = {}) => `<label style="display: flex; align-items: center; gap: 10px; min-height: ${mac ? 36 : 40}px; padding: 0 10px; border-top: ${o.first ? '0' : `1px solid ${T.line}`}; cursor: ${o.disabled ? 'not-allowed' : 'pointer'}"><input type="radio" name="device"${o.checked ? ' checked' : ''}${o.disabled ? ' disabled' : ''} style="margin: 0; accent-color: ${T.accent}"><span style="display: flex; color: ${T.text3}">${K.ic(icon)}</span><span style="flex: 1; min-width: 0; color: ${o.disabled ? T.text3 : T.text}">${name}<span style="color: ${T.text3}; font-size: ${T.fs2}px">　${meta}</span></span>${state}</label>`;
-  const online = `<span style="display: inline-flex; align-items: center; gap: 6px; color: ${T.green}; font-size: ${T.fs2}px">${K.dot(T.greenDot)}在线</span>`;
-  const offline = `<span style="display: inline-flex; align-items: center; gap: 6px; color: ${T.text3}; font-size: ${T.fs2}px">${K.ring(T.text3)}离线，上线后开始</span>`;
-  const notReady = `<span style="color: ${T.text3}; font-size: ${T.fs2}px">没配置 web-app</span>`;
-  const fold = `<a href="${K.link('newtask')}" style="display: inline-flex; align-items: center; gap: 4px; color: ${T.accentText}; font-size: ${T.fs2}px; text-decoration: none; white-space: nowrap">收起选项</a>`;
-
-  const body = `${need(K, 3)}
-<div style="display: flex; flex-wrap: wrap; gap: 12px">${field('项目', K.popup('web-app', { block: true, icon: 'folder' }))}${field('从哪个分支开始', K.popup('main', { block: true, icon: 'branch' }))}</div>
-<div style="display: flex; flex-wrap: wrap; gap: 12px">${field('Agent', K.popup('Claude Code · Opus', { block: true, icon: 'spark' }))}${field('权限', K.popup('每次询问', { block: true, icon: 'shield' }))}</div>
-<div>${label(K, '工作区')}<div style="display: flex; flex-wrap: wrap; gap: 8px">${mode('Worktree', '独立目录，可以和别的任务并行', true)}${mode('分支', '在主工作区里切分支', false)}${mode('原地', '不隔离，直接改', false)}</div></div>
-<div>${label(K, '在哪台设备上执行', '这些选择会记住，下次直接沿用')}<div style="border: 1px solid ${T.line}; border-radius: ${T.rCtrl + 2}px; overflow: hidden">
-${device(K.local.icon, K.local.name, `本机 · ${K.local.os}`, online, { checked: true, first: true })}
-${device(K.other.icon, K.other.name, `${K.other.os} · 1 个任务在跑`, online)}
-${device('server', '构建服务器', 'Mac mini · 共享', offline)}
-${device('laptop', '林夏的 MacBook', 'macOS', notReady, { disabled: true })}
-</div></div>`;
-  return K.shell({ ...boardParts(K), overlay: dialog(K, { id: 'ntm-title', title: '新任务', body, footer: taskFooter(K), head: fold }) });
+  const body = `${titleBox(K)}\n${pickers(K)}\n${where(K, 'worktree')}`;
+  return K.shell({ ...boardParts(K), overlay: dialog(K, { id: 'ntm-title', title: '新任务', body, footer: taskFooter(K, 'worktree'), width: 600 }) });
 }

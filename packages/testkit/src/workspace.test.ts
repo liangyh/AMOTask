@@ -85,6 +85,7 @@ test('看改动：没提交、没跟踪的文件也算在里面，而且不碰�
       { path: 'new.txt', status: 'added', additions: 2, deletions: 0 },
     ],
     additions: 3, deletions: 0, uncommitted: true,
+    commits: 0, baseAhead: 0, repoClean: true, onBase: true,
   });
   const diff = (await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff;
   expect(diff).toContain('+line 3');
@@ -324,4 +325,24 @@ test('打开任务的目录和终端：工作区还在时开 worktree，收尾�
   await t.client.command('run.finish', { taskId, action: 'keep' });
   expect((await t.client.command('workspace.open', { taskId, in: 'folder' })).ok).toBe(true);
   expect(opened.at(-1)).toEqual(['folder', repo]);
+});
+
+test('合并后可以留着任务分支；看改动时带上提交数、项目目录状态', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  // 任务分支上先提交一次
+  git(ws.path, 'add', '-A');
+  git(ws.path, 'commit', '-q', '-m', 'wip');
+  // 基线上又多了一个提交，项目目录里还有没提交的文件
+  writeFileSync(join(repo, 'other.txt'), 'x\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'main moved');
+  writeFileSync(join(repo, 'dirty.txt'), 'x\n');
+  expect((await t.client.query('workspace.changes', { taskId })).data).toMatchObject({ commits: 1, baseAhead: 1, repoClean: false, onBase: true, uncommitted: false });
+  rmSync(join(repo, 'dirty.txt'));
+  expect((await t.client.query('workspace.changes', { taskId })).data).toMatchObject({ repoClean: true });
+
+  expect((await t.client.command('run.finish', { taskId, action: 'merge', keepBranch: true })).ok).toBe(true);
+  expect(existsSync(ws.path)).toBe(false);
+  expect(git(repo, 'branch', '--list', ws.branch!)).toContain(ws.branch!);
+  expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
 });

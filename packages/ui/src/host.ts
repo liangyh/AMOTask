@@ -3,6 +3,9 @@ import { HostClient, type HostAddress } from '@amotask/protocol';
 // 界面怎么找到 Host：在桌面壳里问 preload；在浏览器里（开发、预览）从地址的 # 后面取令牌。
 // 界面只通过这个客户端和 Host 打交道：发命令、查询、订阅事件。
 
+// 只有桌面壳才有的设置：开机启动、关掉窗口后留在托盘
+export interface ShellPrefs { openAtLogin: boolean; canOpenAtLogin: boolean; keepInTray: boolean }
+
 declare global {
   interface Window {
     amotask?: {
@@ -11,14 +14,23 @@ declare global {
       pickFolder?(): Promise<string | null>;
       setTheme?(source: 'system' | 'light' | 'dark'): Promise<void>;
       onNewTask?(cb: () => void): void;
+      openSettings?(): Promise<void>; // mac：设置是单独的窗口
+      revealDataDir?(): Promise<void>; // 在访达或资源管理器里打开数据目录
+      getShellPrefs?(): Promise<ShellPrefs>;
+      setShellPref?<K extends keyof ShellPrefs>(key: K, value: ShellPrefs[K]): Promise<void>;
     };
   }
 }
 
-export const isMac = window.amotask ? window.amotask.platform === 'darwin' : /Mac/i.test(navigator.userAgent);
+// 在浏览器里（开发、预览）可以用 ?platform=win 或 ?platform=mac 看另一个平台的样子
+const forced = new URLSearchParams(location.search).get('platform');
+export const isMac = window.amotask ? window.amotask.platform === 'darwin' : forced ? forced === 'mac' : /Mac/i.test(navigator.userAgent);
 export const inShell = !!window.amotask;
 // 快捷键提示按平台写
-export const keyHint = (k: 'enter' | 'N') => (isMac ? { enter: '⌘↩', N: '⌘N' }[k] : { enter: 'Ctrl+Enter', N: 'Ctrl+N' }[k]);
+const KEYS = isMac
+  ? { enter: '⌘↩', N: '⌘N', K: '⌘K', comma: '⌘,', esc: 'esc' }
+  : { enter: 'Ctrl+Enter', N: 'Ctrl+N', K: 'Ctrl+K', comma: 'Ctrl+,', esc: 'Esc' };
+export const keyHint = (k: keyof typeof KEYS) => KEYS[k];
 
 let client: Promise<HostClient> | null = null;
 

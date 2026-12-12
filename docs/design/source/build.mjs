@@ -23,7 +23,7 @@ const screens = [
   { key: 'welcome', name: '首次启动', render: welcome },
   { key: 'board', name: '看板', render: board },
   { key: 'newtask', name: '新任务', render: newTask },
-  { key: 'newtaskmore', name: '新任务 · 更多选项', render: newTaskMore },
+  { key: 'newtaskmore', name: '新任务 · 选了 worktree', render: newTaskMore },
   { key: 'task', name: '任务 · 对话', render: task },
   { key: 'review', name: '任务 · 改动与收尾', render: review },
   { key: 'inbox', name: '需要你', render: inbox },

@@ -45,7 +45,7 @@
    "y": 0,
    "w": 1280,
    "h": 832,
-   "title": "新任务 · 更多选项 · macOS 深色",
+   "title": "新任务 · 选了 worktree · macOS 深色",
    "expand": "fill",
    "is_interactive": true,
    "radius": 10
@@ -153,7 +153,7 @@
    "y": 1252,
    "w": 1280,
    "h": 832,
-   "title": "新任务 · 更多选项 · macOS 浅色",
+   "title": "新任务 · 选了 worktree · macOS 浅色",
    "expand": "fill",
    "is_interactive": true,
    "radius": 10
@@ -261,7 +261,7 @@
    "y": 2504,
    "w": 1280,
    "h": 880,
-   "title": "新任务 · 更多选项 · Windows 深色",
+   "title": "新任务 · 选了 worktree · Windows 深色",
    "expand": "fill",
    "is_interactive": true,
    "radius": 8
@@ -371,7 +371,7 @@
    "y": 3804,
    "w": 1280,
    "h": 880,
-   "title": "新任务 · 更多选项 · Windows 浅色",
+   "title": "新任务 · 选了 worktree · Windows 浅色",
    "expand": "fill",
    "is_interactive": true,
    "radius": 8

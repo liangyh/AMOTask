@@ -1,65 +1,93 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Answer, Item, ItemOf, Session } from '@amotask/protocol';
+import type { Answer, Item, ItemOf, Session, Task, Workspace } from '@amotask/protocol';
 import { ChangesTab, useChanges } from './Changes';
-import { host, keyHint } from './host';
+import { host, isMac, keyHint } from './host';
+import { formatDate, t, tr } from './i18n';
 import { Markdown } from './Markdown';
-import { sortItems, useStore, useTask } from './store';
-import { Button, Icon } from './ui';
+import { Header } from './Shell';
+import { sortItems, useStore, useTask, type TaskTab } from './store';
+import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, STATUS, deviceIcon, order, type IconName } from './ui';
 
-// 任务页：对话占满。审批和提问直接出现在对话里，点了就发一条命令。
+// 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
 
-function Approval({ item }: { item: ItemOf<'approval'> }) {
+const TOOL_ICON: Record<string, IconName> = { 搜索: 'search', 查找文件: 'search', 搜索网页: 'search', 运行: 'terminal', 打开网页: 'comment', 交给子代理: 'spark', '交给子 agent': 'spark', 更新待办: 'check' };
+
+// ---------- 审批 ----------
+function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; agentLabel: string; workspace: Workspace | null }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const answer = async (decision: 'approve' | 'deny', always = false) => {
+  const [denying, setDenying] = useState(false);
+  const [note, setNote] = useState('');
+  const answer = async (decision: 'approve' | 'deny', o: { always?: boolean; note?: string } = {}) => {
     setBusy(true);
-    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(always ? { always } : {}) });
+    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(o.always ? { always: true } : {}), ...(o.note?.trim() ? { note: o.note.trim() } : {}) });
     if (!r.ok) setError(r.message);
     setBusy(false);
   };
   const pending = item.state === 'pending';
-  const label = { pending: '等你批准', approved: item.alwaysAllowed ? '已批准，本次会话内不再问' : '已批准', denied: '已拒绝', cancelled: '已取消' }[item.state];
+  const label = { pending: t('approval.pending'), approved: item.alwaysAllowed ? t('approval.approvedAlways') : t('approval.approved'), denied: t('approval.denied'), cancelled: t('approval.cancelled') }[item.state];
+  // 在哪里执行：用 worktree 的任务在它自己的目录里，直接在项目目录里干活的就在项目目录里
+  const where = workspace?.status === 'active' ? (workspace.mode === 'worktree' ? 'approval.inWorktree' : 'approval.inProject') : null;
+
   return (
-    <section aria-label="审批" className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
-      <div className={`flex items-center gap-2 px-3 py-2 text-xs ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
-        <span className="inline-flex items-center gap-1.5 font-semibold">
-          <Icon name="shield" size={14} />
-          {label}
-        </span>
-        <span className="min-w-0 truncate">{item.title}</span>
+    <section aria-label={label} className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
+      <div className={`flex items-center gap-2 px-3 py-2 text-[length:var(--fs2)] ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
+        <span className="inline-flex items-center gap-1.5 font-semibold"><Icon name="shield" size={14} />{label}</span>
+        <span className="min-w-0 truncate">{t('approval.wants', { agent: agentLabel, what: item.title })}</span>
       </div>
       <div className="flex flex-col gap-2.5 p-3">
-        <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-3 py-2 font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
-        {item.detail && item.detail !== item.command && <span className="text-xs text-fg3">{item.detail}</span>}
-        {pending && (
+        <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-3 py-[9px] font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
+        {item.detail && item.detail !== item.command && <span className="text-[length:var(--fs2)] text-fg3">{item.detail}</span>}
+        {pending && where && workspace && <span className="break-all text-[length:var(--fs2)] text-fg3">{tr(where, { path: <Mono className="text-fg2">{workspace.path}</Mono> })}</span>}
+        {item.state === 'denied' && item.note && <span className="text-[length:var(--fs2)] text-fg2">{t('approval.yourNote', { note: item.note })}</span>}
+        {pending && !denying && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button kind="primary" disabled={busy} onClick={() => void answer('approve')}>批准</Button>
-            {item.always && <Button disabled={busy} onClick={() => void answer('approve', true)}>本次会话内总是允许</Button>}
-            <Button disabled={busy} onClick={() => void answer('deny')}>拒绝</Button>
-            {error && <span className="text-xs text-red">{error}</span>}
+            <Button kind="primary" hint={keyHint('enter')} disabled={busy} onClick={() => void answer('approve')}>{t('approval.approve')}</Button>
+            {item.always && (
+              <Button disabled={busy} title={t('approval.alwaysHint', { what: item.always })} onClick={() => void answer('approve', { always: true })}>
+                {t('approval.always', { what: item.always })}
+              </Button>
+            )}
+            <Button kind="ghost" disabled={busy} onClick={() => setDenying(true)}>{t('approval.denyWithNote')}</Button>
           </div>
         )}
-        {pending && item.always && <span className="break-all text-xs text-fg3">选「总是允许」后，这次会话里不再问：<span className="font-mono">{item.always}</span></span>}
+        {pending && denying && (
+          <div className="flex flex-col gap-2">
+            <textarea
+              rows={2}
+              autoFocus
+              aria-label={t('approval.noteLabel')}
+              placeholder={t('approval.notePlaceholder', { agent: agentLabel })}
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              className="block w-full resize-none rounded-ctrl border border-line bg-field px-2.5 py-1.5 text-fg outline-0"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Button kind="danger" disabled={busy} onClick={() => void answer('deny', { note })}>{t('approval.deny')}</Button>
+              <Button kind="ghost" disabled={busy} onClick={() => setDenying(false)}>{t('common.cancel')}</Button>
+            </div>
+          </div>
+        )}
+        {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
       </div>
     </section>
   );
 }
 
+// ---------- 提问 ----------
 function QuestionCard({ item }: { item: ItemOf<'question'> }) {
   // 每个问题选中的选项，和自己写的答案
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const pending = item.state === 'pending';
 
   const toggle = (qid: string, label: string, multi: boolean) =>
     setPicked((p) => {
       const now = p[qid] ?? [];
       return { ...p, [qid]: multi ? (now.includes(label) ? now.filter((x) => x !== label) : [...now, label]) : [label] };
     });
-  const answersOf = (): Answer[] =>
-    item.questions.map((q) => ({ id: q.id, values: [...(picked[q.id] ?? []), ...(other[q.id]?.trim() ? [other[q.id]!.trim()] : [])] }));
+  const answersOf = (): Answer[] => item.questions.map((q) => ({ id: q.id, values: [...(picked[q.id] ?? []), ...(other[q.id]?.trim() ? [other[q.id]!.trim()] : [])] }));
   const complete = answersOf().every((a) => a.values.length > 0);
   const submit = async (answers: Answer[] | null) => {
     setBusy(true);
@@ -67,86 +95,117 @@ function QuestionCard({ item }: { item: ItemOf<'question'> }) {
     if (!r.ok) setError(r.message);
     setBusy(false);
   };
-  const label = { pending: '等你回答', answered: '已回答', dismissed: '没有回答', cancelled: '已取消' }[item.state];
 
-  return (
-    <section aria-label="提问" className={`overflow-hidden rounded-card border bg-surface ${pending ? 'border-amber-line' : 'border-line'}`}>
-      <div className={`flex items-center gap-1.5 px-3 py-2 text-xs font-semibold ${pending ? 'bg-amber-soft text-amber' : 'text-fg3'}`}>
-        <Icon name="question" size={14} />
-        {label}
-      </div>
-      <div className="flex flex-col gap-4 p-3">
+  // 已经答过的：照设计稿收成一张小卡片，问题和你的回答各一行
+  if (item.state !== 'pending') {
+    return (
+      <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-3 py-2.5">
         {item.questions.map((q) => {
           const given = item.answers?.find((a) => a.id === q.id)?.values;
           return (
-            <fieldset key={q.id} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
-              <legend className="mb-1 p-0 font-semibold">{q.question}</legend>
-              {pending ? (
-                <>
-                  {q.options.map((o) => (
-                    <label key={o.label} className="flex cursor-pointer items-start gap-2">
-                      <input
-                        type={q.multiSelect ? 'checkbox' : 'radio'}
-                        name={`${item.id}:${q.id}`}
-                        checked={(picked[q.id] ?? []).includes(o.label)}
-                        onChange={() => toggle(q.id, o.label, q.multiSelect)}
-                        className="mt-1 accent-accent"
-                      />
-                      <span className="flex min-w-0 flex-col">
-                        <span>{o.label}</span>
-                        {o.description && <span className="text-xs text-fg3">{o.description}</span>}
-                      </span>
-                    </label>
-                  ))}
-                  <input
-                    type="text"
-                    aria-label={`${q.question} 的其他答案`}
-                    placeholder="或者写下你的答案"
-                    value={other[q.id] ?? ''}
-                    onChange={(e) => setOther((x) => ({ ...x, [q.id]: e.target.value }))}
-                    className="h-7 rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0 [[data-platform=win]_&]:h-8"
-                  />
-                </>
-              ) : (
-                <span className="text-fg2">{given?.length ? given.join('、') : '—'}</span>
-              )}
-            </fieldset>
+            <div key={q.id} className="flex gap-2.5">
+              <span className="mt-0.5 flex text-fg3"><Icon name="question" size={15} /></span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-fg2">{q.question}</span>
+                <span>
+                  <span className="text-[length:var(--fs2)] text-fg3">{t('question.yourAnswer')}　</span>
+                  {item.state === 'answered' && given?.length ? given.join('、') : <span className="text-fg3">{item.state === 'cancelled' ? t('question.cancelled') : t('question.dismissed')}</span>}
+                </span>
+              </div>
+            </div>
           );
         })}
-        {pending && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button kind="primary" disabled={busy || !complete} onClick={() => void submit(answersOf())}>提交</Button>
-            <Button kind="ghost" disabled={busy} onClick={() => void submit(null)}>不回答</Button>
-            {error && <span className="text-xs text-red">{error}</span>}
-          </div>
-        )}
+      </div>
+    );
+  }
+
+  return (
+    <section aria-label={t('question.pending')} className="overflow-hidden rounded-card border border-amber-line bg-surface">
+      <div className="flex items-center gap-1.5 bg-amber-soft px-3 py-2 text-[length:var(--fs2)] font-semibold text-amber">
+        <Icon name="question" size={14} />
+        {t('question.pending')}
+      </div>
+      <div className="flex flex-col gap-4 p-3">
+        {item.questions.map((q) => (
+          <fieldset key={q.id} className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
+            <legend className="mb-1 p-0 font-semibold">{q.question}</legend>
+            {q.options.map((o) => (
+              <label key={o.label} className="flex cursor-pointer items-start gap-2">
+                <input type={q.multiSelect ? 'checkbox' : 'radio'} name={`${item.id}:${q.id}`} checked={(picked[q.id] ?? []).includes(o.label)} onChange={() => toggle(q.id, o.label, q.multiSelect)} className="mt-1 accent-accent" />
+                <span className="flex min-w-0 flex-col">
+                  <span>{o.label}</span>
+                  {o.description && <span className="text-[length:var(--fs2)] text-fg3">{o.description}</span>}
+                </span>
+              </label>
+            ))}
+            <input
+              type="text"
+              aria-label={t('question.otherLabel', { q: q.question })}
+              placeholder={t('question.otherPlaceholder')}
+              value={other[q.id] ?? ''}
+              onChange={(e) => setOther((x) => ({ ...x, [q.id]: e.target.value }))}
+              className="h-[var(--ctrl-h)] rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0"
+            />
+          </fieldset>
+        ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button kind="primary" disabled={busy || !complete} onClick={() => void submit(answersOf())}>{t('question.submit')}</Button>
+          <Button kind="ghost" disabled={busy} onClick={() => void submit(null)}>{t('question.skip')}</Button>
+          {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+        </div>
       </div>
     </section>
   );
 }
 
-function ItemView({ item }: { item: Item }) {
-  if (item.kind === 'user') return <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>;
-  if (item.kind === 'agent') return <Markdown text={item.text} />;
-  if (item.kind === 'notice') return <p className="m-0 text-xs text-fg3">{item.text}</p>;
-  if (item.kind === 'approval') return <Approval item={item} />;
-  if (item.kind === 'question') return <QuestionCard item={item} />;
+// ---------- 工具调用：连着的几步合在一个框里，一步一行 ----------
+function ToolRow({ item, first }: { item: ItemOf<'tool'>; first: boolean }) {
   return (
-    <div className="flex min-h-[30px] items-center gap-2 rounded-card border border-line px-2.5 text-xs">
-      <span className="flex text-fg3"><Icon name="file" size={14} /></span>
+    <div className={`flex min-h-[30px] items-center gap-2 px-2.5 text-[length:var(--fs2)] ${first ? '' : 'border-t border-line'}`}>
+      <span className="flex text-fg3"><Icon name={TOOL_ICON[item.verb] ?? 'file'} size={14} /></span>
       <span className="whitespace-nowrap text-fg2">{item.verb}</span>
-      <span className="min-w-0 flex-1 truncate font-mono">{item.target}</span>
+      <span className="min-w-0 flex-1 truncate font-mono text-fg">{item.target}</span>
       {item.meta && <span className="whitespace-nowrap text-fg3">{item.meta}</span>}
-      {item.state === 'ok' ? <span className="flex text-green"><Icon name="check" size={14} /></span> : <span className={item.state === 'error' ? 'text-red' : 'text-fg3'}>{item.state === 'running' ? '进行中' : '没成功'}</span>}
+      {item.state === 'ok' && <span className="flex text-green" title={t('tool.ok')}><Icon name="check" size={14} /></span>}
+      {item.state === 'error' && <span className="flex text-red" title={t('tool.error')}><Icon name="x" size={14} /></span>}
+      {item.state === 'running' && <span className="whitespace-nowrap text-fg3">{t('tool.running')}</span>}
     </div>
   );
 }
 
-// 连着的工具调用算一段。一段太长时只留最后几步，前面的折起来，免得把对话冲走。
-type Block = { kind: 'item'; item: Item } | { kind: 'tools'; id: string; items: ItemOf<'tool'>[] };
-function group(items: Item[]): Block[] {
+// 一段太长时只留最后几步，前面的折起来，免得把对话冲走
+const KEEP = 2;
+function ToolRun({ items }: { items: ItemOf<'tool'>[] }) {
+  const [open, setOpen] = useState(false);
+  const fold = items.length > KEEP + 1;
+  const hidden = fold ? items.slice(0, -KEEP) : [];
+  const errors = hidden.filter((i) => i.state === 'error').length;
+  const shown = fold && !open ? items.slice(-KEEP) : items;
+  return (
+    <div className="overflow-hidden rounded-card border border-line">
+      {fold && (
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex min-h-[30px] w-full items-center gap-1.5 px-2.5 text-left text-[length:var(--fs2)] text-fg3 hover:text-fg2">
+          <Icon name={open ? 'down' : 'right'} size={12} />
+          {open ? t('tool.collapse', { n: hidden.length }) : t('tool.more', { n: hidden.length })}
+          {!open && errors > 0 && <span className="text-red">{t('tool.moreErrors', { n: errors })}</span>}
+        </button>
+      )}
+      {shown.map((i, n) => <ToolRow key={i.id} item={i} first={!fold && n === 0} />)}
+    </div>
+  );
+}
+
+// 把会话内容排成一块块：工具调用合并，agent 每一轮开头标上是谁在说话
+type Block = { kind: 'item'; item: Item } | { kind: 'tools'; id: string; items: ItemOf<'tool'>[] } | { kind: 'who'; id: string };
+function blocks(items: Item[]): Block[] {
   const out: Block[] = [];
+  let needWho = true;
   for (const item of items) {
+    if (item.kind === 'user') needWho = true;
+    else if (item.kind !== 'notice' && needWho) {
+      out.push({ kind: 'who', id: `who:${item.id}` });
+      needWho = false;
+    }
     const last = out.at(-1);
     if (item.kind !== 'tool') out.push({ kind: 'item', item });
     else if (last?.kind === 'tools') last.items.push(item);
@@ -155,34 +214,17 @@ function group(items: Item[]): Block[] {
   return out;
 }
 
-const KEEP = 2; // 折叠时留在外面的步数
-function ToolRun({ items }: { items: ItemOf<'tool'>[] }) {
-  const [open, setOpen] = useState(false);
-  // 只多出一步就不折了，折起来反而多一行
-  if (items.length <= KEEP + 1) return <>{items.map((i) => <ItemView key={i.id} item={i} />)}</>;
-  const hidden = items.slice(0, -KEEP);
-  const errors = hidden.filter((i) => i.state === 'error').length;
-  return (
-    <>
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex min-h-6 items-center gap-1 self-start rounded-ctrl text-xs text-fg3 hover:text-fg2">
-        <Icon name={open ? 'down' : 'right'} size={12} />
-        {open ? `收起前面的 ${hidden.length} 步` : `前面还有 ${hidden.length} 步操作`}
-        {!open && errors > 0 && <span className="text-red">，其中 {errors} 步没成功</span>}
-      </button>
-      {(open ? items : items.slice(-KEEP)).map((i) => <ItemView key={i.id} item={i} />)}
-    </>
-  );
-}
-
+// ---------- 输入框 ----------
 type Result = { ok: true } | { ok: false; message: string };
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false }: { session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean }) {
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false }: {
+  session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean;
+}) {
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // 任务收尾之后 agent 进程已经结束，不能再接着聊
-  // 断开的会话（failed）也能发：发出去会重新接上 agent
+  // 断开的会话（failed）也能发：发出去会重新接上 agent。任务收尾之后不能再聊。
   const idle = (session?.status === 'idle' || session?.status === 'failed') && !closed;
   const working = session?.status === 'running';
   // agent 支持的话，它干活途中也能发：消息会并进它正在做的这一轮
@@ -199,21 +241,29 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
   };
   const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
-    ? '任务已经结束'
+    ? t('composer.closed')
     : busy
-    ? '正在开始…'
-    : onStart
-    ? `写下具体需求和验收标准。发送后 ${agentLabel} 才开始干活`
-    : !session
-    ? '会话还没开始'
-    : steering
-    ? `${agentLabel} 正在干活。可以直接补充要求，它会在下一步看到…`
-    : { running: 'agent 正在干活…', waiting_approval: 'agent 在等你批准上面的操作', waiting_answer: 'agent 在等你回答上面的问题', idle: '补充要求，或直接回复 agent…', failed: '会话断开了。发一条消息接着聊…', closed: '任务已经结束' }[session.status];
+      ? t('composer.starting')
+      : onStart
+        ? t('composer.firstNeed', { agent: agentLabel })
+        : !session
+          ? t('composer.noSession')
+          : steering
+            ? t('composer.steer', { agent: agentLabel })
+            : {
+                running: t('composer.running', { agent: agentLabel }),
+                waiting_approval: t('composer.waitingApproval', { agent: agentLabel }),
+                waiting_answer: t('composer.waitingAnswer', { agent: agentLabel }),
+                idle: t('composer.idle'),
+                failed: t('composer.failed'),
+                closed: t('composer.closed'),
+              }[session.status];
+
   return (
     <div className="flex flex-col gap-2">
-      <div className={`flex flex-col gap-2 rounded-[12px] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
+      <div className={`flex flex-col gap-2 rounded-[calc(var(--radius-card)+2px)] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
         <textarea
-          aria-label={onStart ? '具体需求' : '给 agent 的消息'}
+          aria-label={onStart ? t('composer.needLabel') : t('composer.label', { agent: agentLabel })}
           rows={onStart ? 4 : 2}
           autoFocus={!!onStart}
           value={text}
@@ -221,43 +271,147 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           disabled={!canType}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              void send();
+            }
           }}
           className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
         />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <span className="flex-1" />
-          {working && <Button onClick={() => void stop()}>停下</Button>}
+          {working && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
           {working && !steering ? null : onStart ? (
-            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? '再试一次' : '发送并开始'}</Button>
+            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
           ) : (
             <>
-              <span className="text-[11px] text-fg3">{keyHint('enter')} 发送</span>
-              <button type="button" aria-label="发送" disabled={!canType || !text.trim()} onClick={() => void send()} className="inline-flex size-7 items-center justify-center rounded-ctrl bg-bubble text-fg2 disabled:opacity-50">
-                <Icon name="up" />
-              </button>
+              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('enter') })}</span>
+              <IconButton icon="up" label={t('composer.send')} filled disabled={!canType || !text.trim()} onClick={() => void send()} className={text.trim() && canType ? '!bg-accent !text-on-accent' : ''} />
             </>
           )}
         </div>
       </div>
-      {error && <span role="alert" className="text-xs text-red">{error}</span>}
+      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
     </div>
+  );
+}
+
+// ---------- 信息 ----------
+function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Workspace | null; agentLabel: string }) {
+  const project = useStore((s) => (task.projectId ? s.projects[task.projectId] : undefined));
+  const row = (k: string, v: React.ReactNode) => (
+    <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-t border-line px-3.5 py-2.5 first:border-t-0">
+      <span className="w-[120px] shrink-0 text-fg3">{k}</span>
+      <span className="min-w-0 flex-1 break-words">{v}</span>
+    </div>
+  );
+  const mode = task.workspaceMode === 'worktree' ? t('info.worktree') : task.workspaceMode === 'in_place' ? t('info.inPlace') : '—';
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 py-4">
+        <div className="overflow-hidden rounded-card border border-line bg-surface">
+          {row(t('info.status'), t(STATUS[task.status].label))}
+          {row(t('info.agent'), agentLabel)}
+          {row(t('info.project'), project ? <>{project.name}　<Mono className="text-fg3">{project.path}</Mono></> : '—')}
+          {row(t('info.mode'), mode)}
+          {workspace?.branch && row(t('info.branch'), <><Mono>{workspace.branch}</Mono>{workspace.baseBranch && <span className="text-fg3">　{t('info.from', { base: workspace.baseBranch })}</span>}</>)}
+          {workspace && row(t('info.dir'), <Mono className="break-all">{workspace.path}</Mono>)}
+          {row(t('info.created'), formatDate(task.createdAt))}
+        </div>
+        <div className="flex flex-col gap-1.5">
+          <h2 className="m-0 text-[length:var(--fs)] font-semibold">{t('info.need')}</h2>
+          {task.need ? <div className="whitespace-pre-wrap rounded-card border border-line bg-surface px-3.5 py-2.5">{task.need}</div> : <p className="m-0 text-fg3">{t('info.noNeed')}</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- 放弃任务的确认 ----------
+// 说清楚会丢掉什么：用 worktree 的任务会连改动一起删，直接在项目目录里干活的不会撤销已经改的文件。
+function CancelTask({ task, onClose }: { task: Task; onClose(): void }) {
+  const [workspace, setWorkspace] = useState<Workspace | null | undefined>(undefined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    void (async () => setWorkspace((await (await host()).query('workspace.get', { taskId: task.id })).data))();
+  }, [task.id]);
+
+  const active = workspace?.status === 'active' ? workspace : null;
+  const working = task.status === 'running' || task.status === 'needs_input';
+  const confirm = async () => {
+    setBusy(true);
+    const r = await (await host()).command('run.cancel', { taskId: task.id });
+    setBusy(false);
+    if (!r.ok) return setError(r.message);
+    if (r.data.leftover) return setError(t('cancel.leftover', { path: r.data.leftover }));
+    onClose();
+  };
+  return (
+    <Dialog
+      id="ct-title"
+      role="alertdialog"
+      width={480}
+      title={t('cancel.title', { title: task.title })}
+      onClose={onClose}
+      footer={<><span className="flex-1" />{order(<Button kind="danger" disabled={busy || workspace === undefined} onClick={() => void confirm()}>{busy ? t('common.working') : t('cancel.confirm')}</Button>, <Button hint={keyHint('esc')} onClick={onClose}>{t('cancel.keep')}</Button>)}</>}
+    >
+      <ul className="m-0 flex list-disc flex-col gap-1.5 pl-5 text-fg2">
+        {working && <li>{t('cancel.stopAgent')}</li>}
+        {active?.mode === 'worktree' && <li>{tr('cancel.dropWorktree', { branch: <Mono className="text-fg">{active.branch}</Mono>, warn: <span className="font-semibold text-red">{t('cancel.dropWarn')}</span> })}</li>}
+        {active?.mode === 'in_place' && <li>{t('cancel.inPlace')}</li>}
+        <li>{t('cancel.after')}</li>
+      </ul>
+      {error && <span role="alert" className="break-all text-[length:var(--fs2)] text-red">{error}</span>}
+    </Dialog>
+  );
+}
+
+// ---------- 标题：可以在「更多操作」里改 ----------
+function Title({ task, editing, onDone }: { task: Task; editing: boolean; onDone(): void }) {
+  const [text, setText] = useState(task.title);
+  useEffect(() => setText(task.title), [task.title, editing]);
+  const save = async () => {
+    const title = text.trim();
+    onDone();
+    if (title && title !== task.title) await (await host()).command('task.update', { taskId: task.id, title });
+  };
+  if (!editing) return <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold" onDoubleClick={() => undefined}>{task.title}</h1>;
+  return (
+    <input
+      type="text"
+      aria-label={t('task.titleLabel')}
+      autoFocus
+      value={text}
+      maxLength={80}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => void save()}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save();
+        if (e.key === 'Escape') onDone();
+      }}
+      className="no-drag h-[var(--ctrl-h)] min-w-0 flex-1 rounded-ctrl border border-accent-fg bg-field px-2 text-[15px] font-semibold text-fg outline-0"
+    />
   );
 }
 
 export function TaskPage({ taskId }: { taskId: string }) {
   const task = useTask(taskId);
-  const [tab, setTab] = useState<'chat' | 'changes'>('chat');
+  const view = useStore((s) => s.view);
+  const open = useStore((s) => s.open);
+  const [tab, setTab] = useState<TaskTab>(view.name === 'task' && view.tab ? view.tab : 'chat');
+  const [editing, setEditing] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const sessions = useStore((s) => s.sessions[taskId]);
   const agents = useStore((s) => s.agents);
-  const projects = useStore((s) => s.projects);
+  const device = useStore((s) => s.device);
+  const pendingKind = useStore((s) => s.pending.find((p) => p.taskId === taskId)?.item.kind);
   const session = sessions?.at(-1);
-  // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容
-  // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次
-  // sessions 还是 undefined 说明会话列表还没加载完，这时不能下结论
+  // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容。
+  // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次。sessions 还没加载完时不下结论。
   const notStarted = sessions !== undefined && (task?.status === 'backlog' || task?.status === 'failed') && !session;
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
-  const project = task?.projectId ? projects[task.projectId] : undefined;
   const start = async (text: string) => (await host()).command('run.start', { taskId, prompt: text });
   // 选择器要返回稳定的引用（仓库里的那份对象），排序放到 useMemo 里做
   const raw = useStore((s) => (session ? s.items[session.id] : undefined));
@@ -267,8 +421,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 有新内容时滚到底
   const tail = last?.kind === 'agent' ? last.text.length : last?.kind === 'approval' || last?.kind === 'question' || last?.kind === 'tool' ? last.state : '';
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
-  }, [items.length, tail]);
+    if (tab === 'chat') end.current?.scrollIntoView({ block: 'end' });
+  }, [items.length, tail, tab]);
 
   // 工具调用每结束一个、任务状态每变一次，就重新算一遍改动
   const toolsDone = items.filter((i) => i.kind === 'tool' && i.state !== 'running').length;
@@ -279,70 +433,140 @@ export function TaskPage({ taskId }: { taskId: string }) {
     const r = await (await host()).command('workspace.open', { taskId, in: where });
     setOpenError(r.ok ? null : r.message);
   };
-  const tabClass = (on: boolean) => `inline-flex h-9 items-center gap-1.5 border-b-2 [[data-platform=win]_&]:h-10 ${on ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2'}`;
+
+  // ⌘↩ / Ctrl+Enter：有在等你批准的操作时，直接批准它（输入框里在打字时除外）
+  const pendingApproval = items.find((i): i is ItemOf<'approval'> => i.kind === 'approval' && i.state === 'pending');
+  useEffect(() => {
+    if (!pendingApproval) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey)) return;
+      const el = document.activeElement;
+      if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return;
+      e.preventDefault();
+      void (async () => (await host()).command('approval.respond', { sessionId: pendingApproval.sessionId, itemId: pendingApproval.id, decision: 'approve' }))();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pendingApproval]);
+
+  if (!task) return null;
+  const closed = task.status === 'done' || task.status === 'cancelled';
+  const canCancel = ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  const canArchive = !task.archived && closed;
+  const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
+  const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
+  const pad = isMac ? 'px-4' : 'px-5';
+
+  const tabButton = (key: TaskTab, label: string, count?: number) => (
+    <button
+      type="button"
+      aria-current={tab === key ? 'page' : undefined}
+      onClick={() => setTab(key)}
+      className={`box-border inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 ${isMac ? 'h-9' : 'h-10'} ${tab === key ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2 hover:text-fg'}`}
+    >
+      {label}
+      {!!count && <span className="inline-flex h-4 items-center rounded-full bg-bubble px-[5px] text-[11px] font-medium leading-none text-fg2">{count}</span>}
+    </button>
+  );
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line px-4">
-        <button type="button" aria-current={tab === 'chat' ? 'page' : undefined} onClick={() => setTab('chat')} className={tabClass(tab === 'chat')}>对话</button>
-        <button type="button" aria-current={tab === 'changes' ? 'page' : undefined} onClick={() => setTab('changes')} className={tabClass(tab === 'changes')}>
-          改动
-          {!!changes?.files.length && <span className="inline-flex h-4 items-center rounded-full bg-bubble px-1.5 text-[11px] font-medium leading-none text-fg2">{changes.files.length}</span>}
-        </button>
+    <>
+      <Header
+        left={
+          <>
+            {isMac && (
+              <button type="button" aria-label={task.archived ? t('task.backArchived') : t('task.backBoard')} onClick={() => open({ name: task.archived ? 'archived' : 'board' })} className="no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-ctrl text-fg2 hover:text-fg">
+                <Icon name="left" />
+              </button>
+            )}
+            <Title task={task} editing={editing} onDone={() => setEditing(false)} />
+            {!editing && <Chip tone={STATUS[task.status].tone}>{chipText}</Chip>}
+            {!editing && task.archived && <Chip>{t('task.archived')}</Chip>}
+          </>
+        }
+        right={
+          <Menu
+            label={t('task.more')}
+            items={[
+              { label: t('task.rename'), icon: 'pencil', onSelect: () => setEditing(true) },
+              { label: t('task.openFolder'), icon: 'folder', disabled: !workspace, onSelect: () => void openIn('folder') },
+              { label: t('task.openTerminal'), icon: 'terminal', disabled: !workspace, onSelect: () => void openIn('terminal') },
+              'sep',
+              ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.archive', { taskId }))() }] : []),
+              ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
+              { label: t('task.cancel'), icon: 'trash', danger: true, disabled: !canCancel, onSelect: () => setCancelling(true) },
+            ]}
+          />
+        }
+      />
+      <div className={`flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line ${pad}`}>
+        {tabButton('chat', t('task.tabChat'))}
+        {tabButton('changes', t('task.tabChanges'), changes?.files.length)}
+        {tabButton('info', t('task.tabInfo'))}
         <span className="flex-1" />
-        {workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept') && (
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg3">
-            <span className="min-w-0 truncate font-mono text-fg2">{workspace.branch}</span>来自<span className="font-mono text-fg2">{workspace.baseBranch}</span>
+        {openError && <span role="alert" className="text-[length:var(--fs2)] text-red">{openError}</span>}
+        {showBranch && (
+          <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[length:var(--fs2)] text-fg3">
+            <Icon name="branch" size={13} />
+            <Mono className="text-fg2">{workspace!.branch}</Mono>
+            {workspace!.baseBranch && <>{t('task.from')}<Mono className="text-fg2">{workspace!.baseBranch}</Mono></>}
           </span>
         )}
-        {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="text-xs text-fg3">直接在项目目录里</span>}
-        {workspace && (
-          <span className="inline-flex items-center gap-0.5">
-            {openError && <span role="alert" className="mr-1 text-xs text-red">{openError}</span>}
-            <button type="button" aria-label="打开任务的目录" title={`打开目录 ${workspace.path}`} onClick={() => void openIn('folder')} className="inline-flex size-7 items-center justify-center rounded-ctrl text-fg3 hover:text-fg">
-              <Icon name="folder" size={15} />
-            </button>
-            <button type="button" aria-label="在终端打开任务的目录" title="开一个终端窗口，停在任务的目录里" onClick={() => void openIn('terminal')} className="inline-flex size-7 items-center justify-center rounded-ctrl text-fg3 hover:text-fg">
-              <Icon name="terminal" size={15} />
-            </button>
-          </span>
+        {workspace?.mode === 'in_place' && workspace.status === 'active' && (
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={13} />{t('card.inPlace')}</span>
+        )}
+        {device && (
+          <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
         )}
       </div>
-      {tab === 'changes' && task ? (
-        <ChangesTab task={task} workspace={workspace} changes={changes} refresh={refresh} onDone={reload} />
+
+      {tab === 'changes' ? (
+        <ChangesTab task={task} workspace={workspace} changes={changes} refresh={refresh} onDone={reload} agentLabel={agentLabel} />
+      ) : tab === 'info' ? (
+        <InfoTab task={task} workspace={workspace} agentLabel={agentLabel} />
       ) : (
-      <>
-      <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
-        <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
-          {session && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-fg3">
-              <Icon name="spark" size={13} />
-              {agents.find((a) => a.id === session.agent)?.label ?? session.agent}
-              {session.cwd && <span className="min-w-0 truncate font-mono">· {session.cwd}</span>}
-            </span>
-          )}
-          {group(items).map((b) => (b.kind === 'tools' ? <ToolRun key={b.id} items={b.items} /> : <ItemView key={b.item.id} item={b.item} />))}
-          {!items.length && problem && <p role="alert" className="m-0 text-red">工作区没准备成，任务没有开始。{problem}</p>}
-          {!items.length && !problem && notStarted && task?.status === 'failed' && <p role="alert" className="m-0 text-red">上次没开始成。可以在下面改一改需求再试一次。</p>}
-          {!items.length && !problem && notStarted && task?.status === 'backlog' && (
-            <div className="flex flex-col gap-1.5 rounded-[8px] border border-line bg-surface px-3.5 py-3">
-              <span className="font-semibold">任务还没开始</span>
-              <span className="text-fg2">现在只有标题，{agentLabel} 还没收到任何内容。在下面写下具体需求，发送后它才开始干活。</span>
-              <span className="break-all text-xs text-fg3">
-                {agentLabel}
-                {project && <> · 项目 <span className="font-mono">{project.path}</span> · {task?.workspaceMode === 'worktree' ? '在独立的 worktree 里干活' : '直接在项目目录里干活'}</>}
-              </span>
+        <>
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
+            <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
+              {blocks(items).map((b) => {
+                if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}</span>;
+                if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
+                const item = b.item;
+                if (item.kind === 'user') return <div key={item.id} className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>;
+                if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
+                if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
+                if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={agentLabel} workspace={workspace} />;
+                if (item.kind === 'question') return <QuestionCard key={item.id} item={item} />;
+                return null;
+              })}
+              {!items.length && problem && <p role="alert" className="m-0 text-red">{t('task.prepareFailed', { reason: problem })}</p>}
+              {!items.length && !problem && notStarted && task.status === 'failed' && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
+              {!items.length && !problem && notStarted && task.status === 'backlog' && (
+                <div className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3.5 py-3">
+                  <span className="font-semibold">{t('task.notStarted')}</span>
+                  <span className="text-fg2">{t('task.notStartedBody', { agent: agentLabel })}</span>
+                </div>
+              )}
+              {!items.length && !problem && !notStarted && sessions !== undefined && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
+              <div ref={end} />
             </div>
-          )}
-          {!items.length && !problem && !notStarted && <p className="m-0 text-xs text-fg3">这个任务还没有会话。</p>}
-          <div ref={end} />
-        </div>
-      </div>
-      <div className="px-5 pb-4 pt-3">
-        <div className="mx-auto w-full max-w-[760px]"><Composer key={notStarted ? 'start' : 'chat'} session={session} closed={task?.status === 'done' || task?.status === 'cancelled'} onStart={notStarted ? start : undefined} agentLabel={agentLabel} initial={notStarted ? task?.need : ''} canSteer={agents.find((a) => a.id === session?.agent)?.steer} /></div>
-      </div>
-      </>
+          </div>
+          <div className="px-5 pb-4 pt-3">
+            <div className="mx-auto w-full max-w-[760px]">
+              <Composer
+                key={notStarted ? 'start' : 'chat'}
+                session={session}
+                closed={closed}
+                onStart={notStarted ? start : undefined}
+                agentLabel={agentLabel}
+                initial={notStarted ? task.need : ''}
+                canSteer={agents.find((a) => a.id === session?.agent)?.steer}
+              />
+            </div>
+          </div>
+        </>
       )}
-    </div>
+      {cancelling && <CancelTask task={task} onClose={() => setCancelling(false)} />}
+    </>
   );
 }

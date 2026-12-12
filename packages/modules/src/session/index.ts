@@ -294,6 +294,17 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
       k.queries.register('session.byTask', (p) =>
         (k.db.prepare('SELECT * FROM sessions WHERE task_id = ? ORDER BY created_at').all(p.taskId) as unknown as SessionRow[]).map(toSession),
       );
+      k.queries.register('session.pending', () =>
+        (
+          k.db
+            .prepare(
+              `SELECT s.task_id AS task_id, s.id AS session_id, i.data AS data FROM items i JOIN sessions s ON s.id = i.session_id
+               WHERE json_extract(i.data, '$.state') = 'pending' AND json_extract(i.data, '$.kind') IN ('approval', 'question')
+               ORDER BY i.at`,
+            )
+            .all() as { task_id: string; session_id: string; data: string }[]
+        ).map((r) => ({ taskId: r.task_id, sessionId: r.session_id, item: JSON.parse(r.data) as Item })),
+      );
       k.queries.register('session.items', (p) =>
         (k.db.prepare('SELECT * FROM items WHERE session_id = ? ORDER BY seq').all(p.sessionId) as unknown as ItemRow[]).map(
           (r) => JSON.parse(r.data) as Item,

@@ -236,7 +236,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
           }
         }
         await tryGit(row.repo_path, ['worktree', 'prune']);
-        if (row.status !== 'kept' && row.branch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
+        if (row.status !== 'kept' && row.branch && !p.keepBranch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
         return { leftover: existsSync(row.path) ? row.path : null };
       });
 
@@ -254,8 +254,22 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
 
       k.queries.register('workspace.changes', async (p) => {
         const r = get(p.taskId);
-        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false };
+        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false, commits: 0, baseAhead: 0, repoClean: null, onBase: null };
         if (!r || r.status !== 'active' || !r.base_commit) return empty;
+        // 收尾面板要用的：任务分支上几个提交、基线又多了几个提交、项目目录干不干净、在不在基线分支上
+        const count = async (cwd: string, range: string) => Number(await tryGit(cwd, ['rev-list', '--count', range])) || 0;
+        const worktree = r.mode === 'worktree';
+        const [commits, baseAhead, repoStatus, current] = await Promise.all([
+          worktree ? count(r.path, `${r.base_commit}..HEAD`) : Promise.resolve(0),
+          r.base_branch ? count(r.repo_path, `${r.base_commit}..refs/heads/${r.base_branch}`) : Promise.resolve(0),
+          worktree ? tryGit(r.repo_path, ['status', '--porcelain']) : Promise.resolve(null),
+          worktree ? tryGit(r.repo_path, ['symbolic-ref', '--short', '-q', 'HEAD']) : Promise.resolve(null),
+        ]);
+        const extra = {
+          commits, baseAhead,
+          repoClean: worktree && repoStatus !== null ? repoStatus === '' : null,
+          onBase: worktree && r.base_branch ? current === r.base_branch : null,
+        };
         return withSnapshot(r, async (env) => {
           const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', r.base_commit!], env);
           const names = await git(r.path, ['diff', '--cached', '--name-status', '-M', r.base_commit!], env);
@@ -275,6 +289,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
             additions: files.reduce((n, f) => n + f.additions, 0),
             deletions: files.reduce((n, f) => n + f.deletions, 0),
             uncommitted: !!(await git(r.path, ['status', '--porcelain'])).trim(),
+            ...extra,
           };
         });
       });

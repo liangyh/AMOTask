@@ -80,7 +80,8 @@ export const commandDefs = {
   'run.finish': {
     // 界面发这一条来收尾。它按顺序做：任务进「收尾中」→ 处理改动的去向 → 结束 agent 进程 → 清理工作区 → 任务完成。
     // 第二步失败（比如合并冲突）时任务回到待审阅，agent 还在，可以接着让它解决。
-    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional() }),
+    // keepBranch：合并之后任务分支留着不删（只对合并有用；只保留分支本来就不删）
+    payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional(), keepBranch: z.boolean().optional() }),
     result: z.object({ leftover: z.string().nullable() }),
   },
   'workspace.open': {
@@ -90,8 +91,8 @@ export const commandDefs = {
   },
   'workspace.cleanup': {
     // 收尾的第二步：删掉 worktree，合并或丢弃时连任务分支一起删。可以重复执行。
-    // leftover 是没删掉的目录（比如文件被别的程序占着），没有就是 null。
-    payload: z.object({ taskId: z.string() }),
+    // leftover 是没删掉的目录（比如文件被别的程序占着），没有就是 null。keepBranch：不删任务分支。
+    payload: z.object({ taskId: z.string(), keepBranch: z.boolean().optional() }),
     result: z.object({ leftover: z.string().nullable() }),
   },
   'session.close': {
@@ -172,12 +173,23 @@ export const queryDefs = {
   'workspace.problem': { params: z.object({ taskId: z.string() }), result: z.object({ reason: z.string().nullable() }) },
   'workspace.changes': {
     params: z.object({ taskId: z.string() }),
-    result: z.object({ files: z.array(ChangedFileSchema), additions: z.number(), deletions: z.number(), uncommitted: z.boolean() }),
+    result: z.object({
+      files: z.array(ChangedFileSchema), additions: z.number(), deletions: z.number(), uncommitted: z.boolean(),
+      commits: z.number(), // 任务分支上已经有几个提交（worktree 才有）
+      baseAhead: z.number(), // 任务开始之后，基线分支上又多了几个提交
+      repoClean: z.boolean().nullable(), // 项目目录（主工作区）里有没有没提交的改动；不适用时是 null
+      onBase: z.boolean().nullable(), // 项目目录现在是不是在基线分支上；不适用时是 null
+    }),
   },
   'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },
   'task.list': { params: z.object({ includeArchived: z.boolean().optional() }), result: z.array(TaskSchema) },
   'task.get': { params: z.object({ taskId: z.string() }), result: TaskSchema.nullable() },
   'session.byTask': { params: z.object({ taskId: z.string() }), result: z.array(SessionSchema) },
+  // 所有还在等人处理的审批和提问，跨任务。看板卡片和「需要你」用
+  'session.pending': {
+    params: z.object({}),
+    result: z.array(z.object({ taskId: z.string(), sessionId: z.string(), item: ItemSchema })),
+  },
   'session.items': { params: z.object({ sessionId: z.string() }), result: z.array(ItemSchema) },
 } as const;
 

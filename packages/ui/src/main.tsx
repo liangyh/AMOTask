@@ -1,6 +1,6 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { App } from './App';
+import { App, SettingsApp } from './App';
 import './index.css';
 import { isMac } from './host';
 import { applyAppearance } from './prefs';
@@ -12,6 +12,7 @@ applyAppearance();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    {/* mac 的设置是单独的窗口，桌面壳用 ?window=settings 打开同一个页面 */}
+    {new URLSearchParams(location.search).get('window') === 'settings' ? <SettingsApp /> : <App />}
   </StrictMode>,
 );

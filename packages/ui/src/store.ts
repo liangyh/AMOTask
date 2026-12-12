@@ -1,11 +1,14 @@
 import { create } from 'zustand';
-import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, Project, Session, Task, Workspace } from '@amotask/protocol';
+import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, Project, QueryResult, Session, Task, Workspace } from '@amotask/protocol';
 import { host } from './host';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
-type View = { name: 'board' } | { name: 'task'; taskId: string } | { name: 'archived' } | { name: 'settings' };
+export type TaskTab = 'chat' | 'changes' | 'info';
+export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' };
+export type Pending = QueryResult<'session.pending'>[number];
+export interface Stats { files: number; additions: number; deletions: number }
 
 // v 是「这份数据反映到了哪个事件序号」。查询结果晚到时，不会盖掉比它新的事件。
 interface Versioned<T> { value: T; v: number }
@@ -23,10 +26,16 @@ interface State {
   device: DeviceInfo | null;
   workspaces: Record<string, Workspace>; // 按任务
   drafts: Record<string, string>; // agent 起草的提交信息，按任务
+  pending: Pending[]; // 所有还在等人处理的审批和提问
+  stats: Record<string, Stats>; // 待审阅任务的改动统计，卡片上显示
+  query: string; // 搜索框里的字
+  projectFilter: string; // 看板只看哪个项目，空是全部
   sessions: Record<string, Session[]>; // 按任务
   items: Record<string, Record<string, Versioned<Item>>>; // 按会话
   open(view: View): void;
   setNewTaskOpen(open: boolean): void;
+  setQuery(q: string): void;
+  setProjectFilter(id: string): void;
   loadTask(taskId: string): Promise<void>;
   loadArchived(): Promise<void>;
 }
@@ -46,6 +55,10 @@ export const useStore = create<State>((set, get) => ({
   device: null,
   workspaces: {},
   drafts: {},
+  pending: [],
+  stats: {},
+  query: '',
+  projectFilter: '',
   sessions: {},
   items: {},
 
@@ -54,6 +67,9 @@ export const useStore = create<State>((set, get) => ({
     if (view.name === 'task') void get().loadTask(view.taskId);
   },
   setNewTaskOpen: (newTaskOpen) => set({ newTaskOpen }),
+  // 搜索结果显示在看板上
+  setQuery: (query) => set((s) => ({ query, ...(query && s.view.name !== 'board' ? { view: { name: 'board' as const } } : {}) })),
+  setProjectFilter: (projectFilter) => set({ projectFilter, view: { name: 'board' } }),
 
   async loadArchived() {
     const r = await (await host()).query('task.list', { includeArchived: true });
@@ -81,7 +97,33 @@ const withSession = (s: State, taskId: string, sessionId: string, change: (x: Se
   return list ? { sessions: { ...s.sessions, [taskId]: list.map((x) => (x.id === sessionId ? change(x) : x)) } } : {};
 };
 
+// 等人处理的事和待审阅任务的改动统计不随事件一条条推过来，相关的事件来了就重新取一次（合并成一次）
+let refetch: ReturnType<typeof setTimeout> | null = null;
+const REFETCH = /^(approval|question)\.|^session\.(itemUpdated|statusChanged|turnCompleted)$|^task\.statusChanged$|^workspace\./;
+function scheduleRefetch() {
+  if (refetch) return;
+  refetch = setTimeout(() => {
+    refetch = null;
+    void loadExtras();
+  }, 150);
+}
+async function loadExtras() {
+  const h = await host();
+  const pending = await h.query('session.pending', {}).then((r) => r.data, () => null);
+  if (pending) useStore.setState({ pending });
+  const review = Object.values(useStore.getState().tasks).filter((t) => t.status === 'in_review');
+  const stats: Record<string, Stats> = {};
+  await Promise.all(
+    review.map(async (t) => {
+      const c = await h.query('workspace.changes', { taskId: t.id }).then((r) => r.data, () => null);
+      if (c && c.files.length) stats[t.id] = { files: c.files.length, additions: c.additions, deletions: c.deletions };
+    }),
+  );
+  useStore.setState({ stats });
+}
+
 function apply(e: EventEnvelope) {
+  if (REFETCH.test(e.type)) scheduleRefetch();
   useStore.setState((s) => {
     if (is(e, 'task.created')) return { tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };
     if (is(e, 'task.updated')) {
@@ -150,6 +192,7 @@ export async function start(): Promise<void> {
       error: null,
     });
     h.subscribe(tasks.seq, apply, (connected) => useStore.setState({ connected }));
+    void loadExtras();
   } catch (e) {
     useStore.setState({ error: e instanceof Error ? e.message : String(e) });
   }

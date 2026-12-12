@@ -173,7 +173,7 @@ export function runModule(): Module {
           throw new CommandError(finished.code, finished.message);
         }
         await step('close', 'session.close', { taskId: task.id });
-        const cleaned = noWorkspace ? null : await step('cleanup', 'workspace.cleanup', { taskId: task.id });
+        const cleaned = noWorkspace ? null : await step('cleanup', 'workspace.cleanup', { taskId: task.id, keepBranch: p.action === 'merge' && !!p.keepBranch });
         await step('done', 'task.move', { taskId: task.id, status: p.action === 'discard' ? 'cancelled' : 'done' });
         return { leftover: cleaned?.ok ? (cleaned.data as CommandData<'workspace.cleanup'>).leftover : null };
       });

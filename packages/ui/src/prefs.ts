@@ -28,3 +28,8 @@ export function setAppearance(a: Appearance): void {
 
 // 选的是跟随系统时，系统一切换，界面立刻跟着变
 systemLight.addEventListener('change', () => applyAppearance());
+
+// 设置是另一个窗口时（mac），那边改了外观，这边也跟着变：同一个来源的 localStorage 一改，别的窗口会收到 storage 事件
+window.addEventListener('storage', (e) => {
+  if (e.key === 'amotask.appearance') applyAppearance();
+});

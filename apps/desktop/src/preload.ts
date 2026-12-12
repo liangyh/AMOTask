@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-// 界面能从桌面壳拿到的只有五样：平台、Host 的地址加令牌、选文件夹的对话框、让窗口的外观跟着界面的设置走、托盘菜单里点了「新任务」的通知。
+// 界面能从桌面壳拿到的只有这几样：平台、Host 的地址加令牌、选文件夹的对话框、让窗口的外观跟着界面的设置走、
+// 托盘菜单里点了「新任务」的通知、打开设置窗口和数据目录、桌面壳自己的两个设置。业务上的事都走 Host。
 // 其余一切都通过 Host 的命令、查询、事件。
 contextBridge.exposeInMainWorld('amotask', {
   platform: process.platform,
@@ -9,6 +10,13 @@ contextBridge.exposeInMainWorld('amotask', {
   pickFolder: () => ipcRenderer.invoke('amotask:pickFolder'),
   // 外观设成浅色或深色时，窗口按钮、系统对话框这些系统画的部分也要跟着变
   setTheme: (source: 'system' | 'light' | 'dark') => ipcRenderer.invoke('amotask:setTheme', source),
+  // mac 的设置是单独的窗口
+  openSettings: () => ipcRenderer.invoke('amotask:openSettings'),
+  // 在访达或资源管理器里打开数据目录
+  revealDataDir: () => ipcRenderer.invoke('amotask:revealDataDir'),
+  // 桌面壳自己的设置：开机启动、关掉窗口后留不留在托盘
+  getShellPrefs: () => ipcRenderer.invoke('amotask:getShellPrefs'),
+  setShellPref: (key: string, value: boolean) => ipcRenderer.invoke('amotask:setShellPref', key, value),
   // 托盘菜单里点了「新任务」
   onNewTask: (cb: () => void) => {
     ipcRenderer.on('amotask:newTask', () => cb());
