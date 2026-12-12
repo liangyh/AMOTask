@@ -45,6 +45,9 @@ beforeEach(() => {
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.email', 'test@example.com');
   git(repo, 'config', 'user.name', 'Test');
+  // Windows 上的 git 默认会把换行转成 CRLF。测试要逐字比较文件内容，所以在这个仓库里关掉转换。
+  // 功能本身不管换行符，按仓库自己的设置来。
+  git(repo, 'config', 'core.autocrlf', 'false');
   writeFileSync(join(repo, 'app.txt'), 'line 1\nline 2\n');
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'init');
