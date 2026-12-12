@@ -34,7 +34,7 @@ export function runModule(): Module {
 
       // 开始一个任务：排队 → 准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
       // 没开始成时任务标为失败，并把原因带回去。
-      const begin = async (t: Task, prompt: string, step: Step): Promise<{ ok: true } | { ok: false; message: string }> => {
+      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; attachments?: string[] } = {}): Promise<{ ok: true } | { ok: false; message: string }> => {
         const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
         await move('queued');
         await move('preparing');
@@ -49,7 +49,7 @@ export function runModule(): Module {
           }
           cwd = (prepared.data as CommandData<'workspace.prepare'>).path;
         }
-        const started = await step('start', 'session.start', { taskId: t.id, agent: t.agent, prompt, ...(cwd ? { cwd } : {}) });
+        const started = await step('start', 'session.start', { taskId: t.id, agent: t.agent, prompt, ...(cwd ? { cwd } : {}), ...extra });
         await move(started.ok ? 'running' : 'failed');
         return started.ok ? { ok: true } : { ok: false, message: started.message };
       };
@@ -107,7 +107,7 @@ export function runModule(): Module {
           const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
           const prompt = p.prompt.trim();
           await step('need', 'task.update', { taskId: task.id, need: prompt });
-          const r = await begin(task, prompt, step);
+          const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
           if (!r.ok) throw new CommandError('start_failed', r.message);
           return {};
         }),

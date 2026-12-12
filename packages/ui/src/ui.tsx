@@ -34,6 +34,8 @@ const PATHS = {
   comment: <path d="M2.5 4A1.5 1.5 0 0 1 4 2.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11A1.5 1.5 0 0 1 2.5 9.5V4Z" />,
   archive: <><rect x="2.5" y="3" width="11" height="3" rx="1" /><path d="M3.5 6v6.5h9V6M6.5 9h3" /></>,
   pencil: <path d="m3 13 .6-2.6 7.2-7.2a1 1 0 0 1 1.4 0l.6.6a1 1 0 0 1 0 1.4L5.6 12.4 3 13Z" />,
+  pr: <><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="12.5" r="1.5" /><path d="M4.5 5v6M11.5 11V6.5a2 2 0 0 0-2-2H8M9.5 3 8 4.5 9.5 6" /></>,
+  clip: <path d="M11.5 7.5 7 12a2.5 2.5 0 0 1-3.5-3.5L8.5 3.5a1.75 1.75 0 0 1 2.5 2.5L6.2 10.8" />,
   info: <><circle cx="8" cy="8" r="5.75" /><path d="M8 7.5v3.5M8 5.2h.01" /></>,
 };
 export type IconName = keyof typeof PATHS;
@@ -122,6 +124,25 @@ export function Chip({ tone = 'neutral', icon, children }: { tone?: Tone; icon?:
       {icon && <Icon name={icon} size={12} />}
       {children}
     </span>
+  );
+}
+
+// 分段控件（看板 / 列表这种二选一），照设计稿的 seg()
+export function Seg<V extends string>({ value, options, onChange, label }: { value: V; options: { value: V; label: string }[]; onChange(v: V): void; label: string }) {
+  return (
+    <div role="group" aria-label={label} className="no-drag inline-flex gap-0.5 rounded-[calc(var(--radius-ctrl)+1px)] border border-line bg-field p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          aria-pressed={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={`h-[calc(var(--ctrl-h)-6px)] rounded-[calc(var(--radius-ctrl)-1px)] px-2.5 text-[length:var(--fs2)] font-medium ${value === o.value ? 'bg-raised text-fg' : 'text-fg2 hover:text-fg'}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
   );
 }
 

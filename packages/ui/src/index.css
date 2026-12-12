@@ -60,10 +60,15 @@ html, body, #root { height: 100%; }
 body { margin: 0; background: var(--window); color: var(--fg); font-family: var(--font-ui); font-size: var(--fs); line-height: 20px; }
 /* Windows 的窗口底色是标题栏的颜色，内容区是浮在上面的一层（见设计稿） */
 :root[data-platform='win'] body { background: var(--chrome); }
+/* 托盘面板是透明窗口里的一块圆角卡片，页面本身不要底色 */
+:root[data-window='tray'], :root[data-window='tray'] body { background: transparent; }
 input::placeholder, textarea::placeholder { color: var(--fg3); opacity: 1; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
-:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 1px; }
+/* 键盘聚焦时的框。放在 base 层里，组件自己写了 outline-0 的（输入框）以组件为准 */
+@layer base {
+  :focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 1px; }
+}
 
 /* 在桌面壳里：标题栏区域可以拖动窗口，里面的控件不可拖 */
 .drag { -webkit-app-region: drag; }

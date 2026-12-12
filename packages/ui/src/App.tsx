@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArchivedPage } from './Archived';
 import { BoardPage } from './Board';
+import { InboxPage } from './Inbox';
 import { t } from './i18n';
 import { NewTask } from './NewTask';
 import { SettingsPage, SettingsWindow } from './Settings';
@@ -41,9 +42,10 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [setNewTaskOpen]);
-  // 托盘菜单里点了「新任务」
+  // 托盘菜单里点了「新任务」；点了系统通知，打开那个任务
   useEffect(() => {
     window.amotask?.onNewTask?.(() => useStore.getState().setNewTaskOpen(true));
+    window.amotask?.onOpenTask?.((taskId) => useStore.getState().open({ name: 'task', taskId }));
   }, []);
 
   const onAddProject = async () => {
@@ -70,7 +72,7 @@ export function App() {
   return (
     <Shell onAddProject={() => void onAddProject()}>
       {addError && <div role="alert" className="shrink-0 border-b border-line bg-red-soft px-4 py-1.5 text-[length:var(--fs2)] text-red">{addError}</div>}
-      {task ? <TaskPage key={task.id} taskId={task.id} /> : view.name === 'settings' ? <SettingsPage /> : view.name === 'archived' ? <ArchivedPage /> : <BoardPage />}
+      {task ? <TaskPage key={task.id} taskId={task.id} /> : view.name === 'settings' ? <SettingsPage /> : view.name === 'archived' ? <ArchivedPage /> : view.name === 'inbox' ? <InboxPage /> : <BoardPage />}
       {newTaskOpen && <NewTask />}
     </Shell>
   );

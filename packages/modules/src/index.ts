@@ -2,5 +2,6 @@ export { deviceModule } from './device/index';
 export { projectModule } from './project/index';
 export { taskModule } from './task/index';
 export { sessionModule } from './session/index';
-export { workspaceModule, type Opener } from './workspace/index';
+export { compareUrl, workspaceModule, type GhRunner, type Opener } from './workspace/index';
+export { terminalModule } from './terminal/index';
 export { runModule } from './run/index';

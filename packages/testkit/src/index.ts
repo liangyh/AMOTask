@@ -19,7 +19,7 @@ export interface TestHost {
   stop(): Promise<void>;
 }
 
-export async function createTestHost(opts: { dataDir?: string; keepData?: boolean; adapters?: AgentAdapter[]; open?: HostOptions['open'] } = {}): Promise<TestHost> {
+export async function createTestHost(opts: { dataDir?: string; keepData?: boolean; adapters?: AgentAdapter[]; open?: HostOptions['open']; gh?: HostOptions['gh'] } = {}): Promise<TestHost> {
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'amotask-test-'));
   const events: EventEnvelope[] = [];
   const waiters = new Set<() => void>();
@@ -29,6 +29,8 @@ export async function createTestHost(opts: { dataDir?: string; keepData?: boolea
     const host = await startHost({ dataDir, port: 0, adapters: opts.adapters ?? [createFakeAdapter({ delayMs: 0 })],
       // 测试里不真的去开文件管理器和终端
       open: opts.open ?? (async () => {}),
+      // 测试里默认当作没装 gh
+      gh: opts.gh ?? (async () => { throw Object.assign(new Error('没装 gh'), { code: 'ENOENT' }); }),
     });
     const client = new HostClient({ url: host.url, token: host.token }, 'cli');
     off = client.subscribe(events.at(-1)?.seq ?? 0, (e) => {

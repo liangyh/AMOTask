@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, SettingsApp } from './App';
+import { TrayPanel } from './TrayPanel';
 import './index.css';
 import { isMac } from './host';
 import { applyAppearance } from './prefs';
@@ -13,6 +14,7 @@ applyAppearance();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {/* mac 的设置是单独的窗口，桌面壳用 ?window=settings 打开同一个页面 */}
-    {new URLSearchParams(location.search).get('window') === 'settings' ? <SettingsApp /> : <App />}
+    {/* 托盘面板也是：?window=tray */}
+    {{ settings: <SettingsApp />, tray: <TrayPanel /> }[new URLSearchParams(location.search).get('window') ?? ''] ?? <App />}
   </StrictMode>,
 );

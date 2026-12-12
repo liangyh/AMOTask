@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -31,17 +31,19 @@ function loadTheme() {
 // 桌面壳自己的设置：关掉窗口后留不留在托盘（菜单栏）。开机启动由系统记着，不存在这里。
 const prefsFile = () => join(app.getPath('userData'), 'prefs.json');
 let keepInTray = true;
+let notify = true; // 有事等人处理时发系统通知
 function loadPrefs() {
   try {
-    const p = JSON.parse(readFileSync(prefsFile(), 'utf8')) as { keepInTray?: boolean };
+    const p = JSON.parse(readFileSync(prefsFile(), 'utf8')) as { keepInTray?: boolean; notify?: boolean };
     if (typeof p.keepInTray === 'boolean') keepInTray = p.keepInTray;
+    if (typeof p.notify === 'boolean') notify = p.notify;
   } catch {
     // 没存过就用默认的：留在托盘
   }
 }
 function savePrefs() {
   try {
-    writeFileSync(prefsFile(), JSON.stringify({ keepInTray }));
+    writeFileSync(prefsFile(), JSON.stringify({ keepInTray, notify }));
   } catch {
     // 存不下来不影响这一次
   }
@@ -49,6 +51,7 @@ function savePrefs() {
 
 let win: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
+let trayWin: BrowserWindow | null = null; // 托盘弹出面板
 let hostAddr: HostAddress | null = null;
 let tray: Tray | null = null;
 let waiting = 0; // 有几个任务在等人处理
@@ -62,6 +65,33 @@ function showWindow(): BrowserWindow | null {
   return win;
 }
 
+// 把窗口叫到前面并打开某个任务（点了系统通知）
+function openTask(taskId: string) {
+  const w = showWindow();
+  if (!w) return;
+  const send = () => w.webContents.send('amotask:openTask', taskId);
+  if (w.webContents.isLoading()) w.webContents.once('did-finish-load', send);
+  else send();
+}
+
+// 系统通知，照设计稿的双平台规则：有事等人处理时通知，带「批准」和「打开」。窗口正在前台时不发。
+const shown = new Set<Notification>(); // 通知对象要留着引用，不然被回收以后点了没反应
+function popup(title: string, body: string, onClick: () => void, approve?: () => void) {
+  if (!notify || !Notification.isSupported() || win?.isFocused()) return;
+  const n = new Notification({ title, body, ...(approve ? { actions: [{ type: 'button' as const, text: '批准' }] } : {}) });
+  n.on('click', () => {
+    shown.delete(n);
+    onClick();
+  });
+  n.on('action', () => {
+    shown.delete(n);
+    approve?.();
+  });
+  n.on('close', () => shown.delete(n));
+  shown.add(n);
+  n.show();
+}
+
 // 托盘：窗口关了应用还在这里。菜单里能打开窗口、新建任务、看有几个任务在等你。
 function trayImage() {
   if (!mac) return nativeImage.createFromBuffer(Buffer.from(TRAY_WIN, 'base64'));
@@ -72,40 +102,90 @@ function trayImage() {
   img.setTemplateImage(true);
   return img;
 }
-function refreshTray() {
-  if (!tray) return;
-  tray.setToolTip(waiting ? `AMOTask：${waiting} 个任务在等你处理` : 'AMOTask');
-  if (mac) tray.setTitle(waiting ? ` ${waiting}` : '');
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
+// 在主窗口里弹出新建任务；窗口是刚开的话，等界面加载完再让它弹
+function newTaskInMain() {
+  const w = showWindow();
+  if (!w) return;
+  const ask = () => w.webContents.send('amotask:newTask');
+  if (w.webContents.isLoading()) w.webContents.once('did-finish-load', ask);
+  else ask();
+}
+
+// 托盘弹出面板，照设计稿：点托盘图标弹出来（mac 在菜单栏图标下面，Windows 在任务栏上面），点到别处就收起
+const TRAY_W = 360;
+function positionTray(height: number) {
+  if (!tray || !trayWin) return;
+  const b = tray.getBounds();
+  const area = screen.getDisplayNearestPoint({ x: b.x, y: b.y }).workArea;
+  let x = Math.round(b.x + b.width / 2 - TRAY_W / 2);
+  x = Math.max(area.x + 8, Math.min(x, area.x + area.width - TRAY_W - 8));
+  // 托盘在屏幕上半部分（mac 菜单栏、顶部任务栏）就往下弹，不然往上弹
+  const below = b.y < area.y + area.height / 2;
+  const y = below ? Math.round(b.y + b.height + 4) : Math.round(b.y - height - 4);
+  trayWin.setBounds({ x, y: Math.max(area.y, y), width: TRAY_W, height });
+}
+function toggleTrayPanel() {
+  if (!hostAddr) return;
+  if (trayWin?.isVisible()) return trayWin.hide();
+  if (!trayWin) {
+    trayWin = new BrowserWindow({
+      width: TRAY_W,
+      height: 260,
+      show: false,
+      frame: false,
+      transparent: true,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: true,
+      webPreferences: { preload: join(here, 'preload.cjs'), contextIsolation: true, sandbox: true },
+    });
+    trayWin.on('blur', () => trayWin?.hide());
+    trayWin.on('closed', () => (trayWin = null));
+    guardLinks(trayWin, hostAddr);
+    void trayWin.loadURL(`${hostAddr.url}/?window=tray`);
+    trayWin.once('ready-to-show', () => {
+      positionTray(trayWin!.getBounds().height);
+      trayWin?.show();
+    });
+    return;
+  }
+  positionTray(trayWin.getBounds().height);
+  trayWin.show();
+  trayWin.focus();
+}
+
+function trayMenu() {
+  return Menu.buildFromTemplate([
       { label: '打开 AMOTask', click: () => void showWindow() },
-      {
-        label: '新任务',
-        click: () => {
-          const w = showWindow();
-          if (!w) return;
-          // 窗口是刚开的话，等界面加载完再让它弹出新建任务
-          const ask = () => w.webContents.send('amotask:newTask');
-          if (w.webContents.isLoading()) w.webContents.once('did-finish-load', ask);
-          else ask();
-        },
-      },
+      { label: '新任务', click: () => newTaskInMain() },
       { type: 'separator' },
       { label: waiting ? `${waiting} 个任务在等你处理` : '没有任务在等你', enabled: false },
       { type: 'separator' },
       // 退出的只是窗口和托盘。Host 是独立进程，正在跑的任务不受影响。
       { label: '退出 AMOTask', click: () => app.quit() },
-    ]),
-  );
+  ]);
+}
+function refreshTray() {
+  if (!tray) return;
+  tray.setToolTip(waiting ? `AMOTask：${waiting} 个任务在等你处理` : 'AMOTask');
+  if (mac) tray.setTitle(waiting ? ` ${waiting}` : '');
 }
 function createTray() {
   if (tray) return;
   tray = new Tray(trayImage());
-  // Windows 上单击托盘图标直接打开窗口；mac 上单击是弹菜单
-  if (!mac) tray.on('click', () => void showWindow());
+  // 单击弹出面板；右键是菜单（打开窗口、新任务、退出）
+  tray.on('click', () => toggleTrayPanel());
+  tray.on('right-click', () => tray?.popUpContextMenu(trayMenu()));
   refreshTray();
 }
 function destroyTray() {
+  trayWin?.destroy();
+  trayWin = null;
   tray?.destroy();
   tray = null;
 }
@@ -122,11 +202,39 @@ function watchWaiting(addr: HostAddress) {
       return null; // Host 暂时连不上
     }
   };
+  // 哪些事要发通知：要批准、要回答、做完了等审阅
+  const notifyFor = async (e: { type: string; payload: unknown }) => {
+    if (!notify) return;
+    const p = e.payload as { taskId?: string; itemId?: string; to?: string };
+    if (!p.taskId) return;
+    const wanted = e.type === 'approval.requested' || e.type === 'question.asked' || (e.type === 'task.statusChanged' && p.to === 'in_review');
+    if (!wanted) return;
+    try {
+      const task = (await client.query('task.get', { taskId: p.taskId })).data;
+      if (!task) return;
+      if (e.type === 'task.statusChanged') return popup(`「${task.title}」做完了`, '等你审阅改动', () => openTask(task.id));
+      const pending = (await client.query('session.pending', {})).data.find((x) => x.item.id === p.itemId);
+      if (!pending) return;
+      const item = pending.item;
+      if (item.kind === 'approval') {
+        popup(`「${task.title}」在等你批准`, `${item.title} ${item.command}`.trim(), () => openTask(task.id), () => {
+          void client.command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'approve' });
+        });
+      } else if (item.kind === 'question') {
+        popup(`「${task.title}」在等你回答`, item.questions[0]?.question ?? '', () => openTask(task.id));
+      }
+    } catch {
+      // 查不到就不发了
+    }
+  };
   // 先数一遍，再从那个时刻开始听事件；第一次没连上就过一会儿再试，不从头重放
   const watch = async () => {
     const seq = await count();
     if (seq === null) return void setTimeout(() => void watch(), 3000);
-    client.subscribe(seq, (e) => void (e.type.startsWith('task.') && count()));
+    client.subscribe(seq, (e) => {
+      if (e.type.startsWith('task.')) void count();
+      void notifyFor(e);
+    });
   };
   void watch();
 }
@@ -255,6 +363,9 @@ function setMenu() {
   );
 }
 
+// Windows 上要有应用 ID，系统通知才会显示，点了也才找得回这个应用
+if (process.platform === 'win32') app.setAppUserModelId('com.amotask.app');
+
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => void showWindow());
@@ -274,12 +385,33 @@ else {
     }
   });
   ipcMain.handle('amotask:openSettings', () => openSettingsWindow());
+  // 托盘面板里点的按钮
+  ipcMain.handle('amotask:showMain', () => {
+    trayWin?.hide();
+    showWindow();
+  });
+  ipcMain.handle('amotask:openTaskFromTray', (_e, taskId: unknown) => {
+    trayWin?.hide();
+    if (typeof taskId === 'string') openTask(taskId);
+  });
+  ipcMain.handle('amotask:newTaskFromTray', () => {
+    trayWin?.hide();
+    newTaskInMain();
+  });
+  ipcMain.handle('amotask:hideTray', () => trayWin?.hide());
+  ipcMain.handle('amotask:trayResize', (_e, height: unknown) => {
+    if (typeof height === 'number' && height > 40 && height < 900) positionTray(Math.round(height));
+  });
   ipcMain.handle('amotask:revealDataDir', () => shell.openPath(dataDir));
   // 开机启动只在装好的正式版里能设：开发时设了，系统会把开发用的 Electron 登记成开机启动
-  ipcMain.handle('amotask:getShellPrefs', () => ({ openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, canOpenAtLogin: app.isPackaged, keepInTray }));
+  ipcMain.handle('amotask:getShellPrefs', () => ({ openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, canOpenAtLogin: app.isPackaged, keepInTray, notify }));
   ipcMain.handle('amotask:setShellPref', (_e, key: unknown, value: unknown) => {
     if (typeof value !== 'boolean') return;
     if (key === 'openAtLogin' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: value });
+    if (key === 'notify') {
+      notify = value;
+      savePrefs();
+    }
     if (key === 'keepInTray') {
       keepInTray = value;
       savePrefs();

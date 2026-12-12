@@ -8,6 +8,8 @@ export interface AgentAvailability {
   installed: boolean;
   version?: string;
   detail?: string;
+  // 登录了没有：subscription 是用账号登录（订阅），apiKey 是用环境变量里的 API key；看不出来就不给
+  login?: 'subscription' | 'apiKey' | 'none';
 }
 
 // 各家 agent 能做的事不一样。适配器声明自己支持什么，界面按声明显示功能，不假设都有。
@@ -16,12 +18,20 @@ export interface AgentCapabilities {
   questions: boolean; // 会向人提问（选项题）
   resume: boolean; // Host 重启后能接着原来的会话
   steer: boolean; // 干活途中能插话
+  models?: string[]; // 能选的模型；第一个是默认（跟随 agent 自己的设置）
+  permissionModes?: string[]; // 能选的权限模式；第一个是默认
+  images?: boolean; // 消息里能不能带图片
 }
+
+export interface ImageInput { mediaType: string; data: string } // data 是 base64
 
 export interface StartOptions {
   prompt: string;
   cwd?: string; // 任务的工作目录
   resume?: string; // agent 自己的会话 id，恢复时用
+  model?: string; // 不给就跟随 agent 自己的设置
+  permissionMode?: string; // 不给就是默认（每次询问）
+  images?: ImageInput[]; // 第一条消息附上的图片
 }
 
 // ref 是 agent 这一侧给消息、工具调用、审批、提问起的编号，同一个 ref 的后续事件是对它的更新
@@ -38,11 +48,14 @@ export type AgentEvent =
 
 export interface AgentSession {
   readonly events: AsyncIterable<AgentEvent>;
-  send(text: string): Promise<void>;
+  send(text: string, images?: ImageInput[]): Promise<void>;
   respond(ref: string, decision: 'approve' | 'deny', opts?: { note?: string; always?: boolean }): Promise<void>;
   answer(ref: string, answers: Answer[] | null): Promise<void>; // null 表示不回答
   interrupt(): Promise<void>;
   dispose(): Promise<void>;
+  // 会话中途换模型、换权限模式（声明了 models / permissionModes 的 agent 才有）
+  setModel?(model: string | null): Promise<void>;
+  setPermissionMode?(mode: string | null): Promise<void>;
 }
 
 export interface AgentAdapter {
@@ -50,6 +63,8 @@ export interface AgentAdapter {
   readonly label: string;
   readonly capabilities: AgentCapabilities;
   probe(): Promise<AgentAvailability>;
+  // 最近用这个 agent 打开过的仓库（绝对路径，最近的在前）。首次启动时列出来让人选
+  recentProjects?(): Promise<string[]>;
   start(opts: StartOptions): Promise<AgentSession>;
 }
 

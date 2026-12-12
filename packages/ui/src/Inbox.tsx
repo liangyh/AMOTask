@@ -1,0 +1,215 @@
+import { useState } from 'react';
+import type { ItemOf, Task } from '@amotask/protocol';
+import { host, isMac, keyHint } from './host';
+import { formatAgo, t } from './i18n';
+import { Header, PageTitle } from './Shell';
+import { useStore, type Pending } from './store';
+import { Button, Chip, Empty, Icon, deviceIcon, useMinuteTick } from './ui';
+
+// 「需要你」，照设计稿的 inbox：所有等你处理的事放在一页里——待批准、待回答、待审阅。
+// 能在这里直接处理的就直接处理（批准、选一个答案），复杂的点「打开任务」去任务页。
+
+export interface InboxEntry { kind: 'pending'; at: number; task: Task; pending: Pending }
+export interface ReviewEntry { kind: 'review'; at: number; task: Task }
+
+// 等你处理的事：审批和提问在前（按等了多久排），待审阅的任务在后
+export function useInbox(): (InboxEntry | ReviewEntry)[] {
+  const tasks = useStore((s) => s.tasks);
+  const pending = useStore((s) => s.pending);
+  const asks: InboxEntry[] = pending.flatMap((p) => (tasks[p.taskId] ? [{ kind: 'pending' as const, at: p.item.at, task: tasks[p.taskId]!, pending: p }] : []));
+  const reviews: ReviewEntry[] = Object.values(tasks).filter((x) => x.status === 'in_review').map((x) => ({ kind: 'review' as const, at: x.updatedAt, task: x }));
+  return [...asks.sort((a, b) => a.at - b.at), ...reviews.sort((a, b) => a.at - b.at)];
+}
+
+function Meta({ task, at, now }: { task: Task; at: number; now: number }) {
+  const device = useStore((s) => s.device);
+  const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
+  return (
+    <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3">
+      <Icon name={deviceIcon} size={13} />
+      {[device?.name.replace(/\.local$/, ''), agent, formatAgo(now - at)].filter(Boolean).join(' · ')}
+    </span>
+  );
+}
+
+function Card({ urgent, chip, tone, task, at, now, children, actions }: {
+  urgent?: boolean; chip: string; tone: 'amber' | 'neutral'; task: Task; at: number; now: number; children: React.ReactNode; actions: React.ReactNode;
+}) {
+  const open = useStore((s) => s.open);
+  return (
+    <article className={`rounded-card border bg-surface ${urgent ? 'border-amber-line' : 'border-line'}`}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2.5">
+        <Chip tone={tone}>{chip}</Chip>
+        <button type="button" onClick={() => open({ name: 'task', taskId: task.id })} className="min-w-0 flex-[1_1_240px] truncate text-left font-semibold hover:underline">{task.title}</button>
+        <Meta task={task} at={at} now={now} />
+      </div>
+      <div className="flex flex-col gap-2.5 px-3 pb-3">
+        {children}
+        <div className="flex flex-wrap items-center gap-2">{actions}</div>
+      </div>
+    </article>
+  );
+}
+
+function OpenTask({ task, tab }: { task: Task; tab?: 'changes' }) {
+  const open = useStore((s) => s.open);
+  return (
+    <button type="button" onClick={() => open({ name: 'task', taskId: task.id, ...(tab ? { tab } : {}) })} className="ml-auto inline-flex items-center gap-1 whitespace-nowrap text-[length:var(--fs2)] text-accent-fg hover:underline">
+      {t('inbox.openTask')}
+      <Icon name="right" size={13} />
+    </button>
+  );
+}
+
+function ApprovalCard({ task, item, at, now, first }: { task: Task; item: ItemOf<'approval'>; at: number; now: number; first: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [denying, setDenying] = useState(false);
+  const [note, setNote] = useState('');
+  const answer = async (decision: 'approve' | 'deny', o: { always?: boolean; note?: string } = {}) => {
+    setBusy(true);
+    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(o.always ? { always: true } : {}), ...(o.note?.trim() ? { note: o.note.trim() } : {}) });
+    setBusy(false);
+    if (!r.ok) setError(r.message);
+  };
+  return (
+    <Card
+      urgent
+      chip={t('inbox.approval')}
+      tone="amber"
+      task={task}
+      at={at}
+      now={now}
+      actions={
+        denying ? (
+          <>
+            <Button kind="danger" disabled={busy} onClick={() => void answer('deny', { note })}>{t('approval.deny')}</Button>
+            <Button kind="ghost" disabled={busy} onClick={() => setDenying(false)}>{t('common.cancel')}</Button>
+          </>
+        ) : (
+          <>
+            {/* 最上面那一件可以用 ⌘↩ 直接批准 */}
+            <Button kind="primary" hint={first ? keyHint('enter') : undefined} disabled={busy} onClick={() => void answer('approve')}>{t('approval.approve')}</Button>
+            {item.always && <Button disabled={busy} onClick={() => void answer('approve', { always: true })}>{t('approval.always', { what: item.always })}</Button>}
+            <Button kind="ghost" disabled={busy} onClick={() => setDenying(true)}>{t('approval.denyWithNote')}</Button>
+            <OpenTask task={task} />
+          </>
+        )
+      }
+    >
+      <span className="text-[length:var(--fs2)] text-fg2">{item.title}</span>
+      <pre className="m-0 max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-ctrl border border-line bg-field px-3 py-[9px] font-mono text-[12.5px] leading-[18px]">{item.command}</pre>
+      {denying && (
+        <textarea rows={2} autoFocus aria-label={t('approval.noteLabel')} placeholder={t('approval.notePlaceholder', { agent: 'agent' })} value={note} onChange={(e) => setNote(e.target.value)} className="block w-full resize-none rounded-ctrl border border-line bg-field px-2.5 py-1.5 text-fg outline-0" />
+      )}
+      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+    </Card>
+  );
+}
+
+function QuestionCard({ task, item, at, now }: { task: Task; item: ItemOf<'question'>; at: number; now: number }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [text, setText] = useState('');
+  const q = item.questions[0];
+  // 只有一个单选问题时，选项直接做成按钮；别的情况到任务页里答
+  const simple = item.questions.length === 1 && q && !q.multiSelect;
+  const answer = async (value: string) => {
+    if (!q || !value.trim()) return;
+    setBusy(true);
+    const r = await (await host()).command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers: [{ id: q.id, values: [value.trim()] }] });
+    setBusy(false);
+    if (!r.ok) setError(r.message);
+  };
+  return (
+    <Card
+      urgent
+      chip={t('inbox.question')}
+      tone="amber"
+      task={task}
+      at={at}
+      now={now}
+      actions={
+        <>
+          {simple && !writing && q.options.map((o) => <Button key={o.label} disabled={busy} title={o.description} onClick={() => void answer(o.label)}>{o.label}</Button>)}
+          {simple && !writing && <Button kind="ghost" disabled={busy} onClick={() => setWriting(true)}>{t('inbox.writeAnswer')}</Button>}
+          {simple && writing && (
+            <>
+              <Button kind="primary" disabled={busy || !text.trim()} onClick={() => void answer(text)}>{t('question.submit')}</Button>
+              <Button kind="ghost" disabled={busy} onClick={() => setWriting(false)}>{t('common.cancel')}</Button>
+            </>
+          )}
+          <OpenTask task={task} />
+        </>
+      }
+    >
+      <p className="m-0 text-pretty">{q?.question}</p>
+      {item.questions.length > 1 && <span className="text-[length:var(--fs2)] text-fg3">{t('inbox.moreQuestions', { n: item.questions.length })}</span>}
+      {simple && writing && (
+        <input type="text" autoFocus aria-label={t('question.otherPlaceholder')} placeholder={t('question.otherPlaceholder')} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && void answer(text)} className="h-[var(--ctrl-h)] rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0" />
+      )}
+      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+    </Card>
+  );
+}
+
+function ReviewCard({ task, at, now }: { task: Task; at: number; now: number }) {
+  const stats = useStore((s) => s.stats[task.id]);
+  const open = useStore((s) => s.open);
+  return (
+    <Card chip={t('inbox.review')} tone="neutral" task={task} at={at} now={now} actions={<Button onClick={() => open({ name: 'task', taskId: task.id, tab: 'changes' })}>{t('inbox.viewChanges')}</Button>}>
+      <span className="text-[length:var(--fs2)]">
+        {stats ? (
+          <>
+            <span className="text-green">+{stats.additions}</span> <span className="text-red">−{stats.deletions}</span>
+            <span className="text-fg3">　{t('inbox.files', { n: stats.files })}</span>
+          </>
+        ) : (
+          <span className="text-fg3">{t('inbox.noChanges')}</span>
+        )}
+      </span>
+    </Card>
+  );
+}
+
+export function InboxPage() {
+  const entries = useInbox();
+  const now = useMinuteTick();
+  const oldest = entries.length ? Math.min(...entries.map((e) => e.at)) : 0;
+  const firstApproval = entries.find((e) => e.kind === 'pending' && e.pending.item.kind === 'approval');
+  return (
+    <>
+      <Header
+        left={
+          <>
+            <PageTitle>{t('inbox.title')}</PageTitle>
+            {entries.length > 0 && <span className="whitespace-nowrap text-[length:var(--fs2)] text-fg3">{now - oldest < 60_000 ? t('inbox.summaryNew', { n: entries.length }) : t('inbox.summary', { n: entries.length, wait: formatAgo(now - oldest, false) })}</span>}
+          </>
+        }
+      />
+      <div
+        className="min-h-0 flex-1 overflow-y-auto"
+        tabIndex={-1}
+        onKeyDown={(e) => {
+          // ⌘↩ 批准最上面那一件
+          if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || firstApproval?.kind !== 'pending') return;
+          if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
+          const item = firstApproval.pending.item;
+          void (async () => (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'approve' }))();
+        }}
+      >
+        <div className={`mx-auto flex w-full max-w-[820px] flex-col gap-3 pb-6 pt-4 ${isMac ? 'px-5' : 'px-5'}`}>
+          {!entries.length && <Empty>{t('inbox.empty')}</Empty>}
+          {entries.map((e) => {
+            if (e.kind === 'review') return <ReviewCard key={`r:${e.task.id}`} task={e.task} at={e.at} now={now} />;
+            const item = e.pending.item;
+            if (item.kind === 'approval') return <ApprovalCard key={item.id} task={e.task} item={item} at={e.at} now={now} first={e === firstApproval} />;
+            if (item.kind === 'question') return <QuestionCard key={item.id} task={e.task} item={item} at={e.at} now={now} />;
+            return null;
+          })}
+        </div>
+      </div>
+    </>
+  );
+}

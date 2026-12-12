@@ -34,7 +34,9 @@ export function NewTask() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const box = useRef<HTMLInputElement>(null);
-  useEffect(() => box.current?.focus(), []);
+  useEffect(() => {
+    box.current?.focus();
+  }, []);
 
   const chosenAgent = usable.find((a) => a.id === agent);
   const project = projects[projectId];

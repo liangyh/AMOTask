@@ -37,6 +37,12 @@ export function tr(key: MsgKey, vars: Record<string, ReactNode>): ReactNode {
 // 日期和时长按当前语言的习惯写
 export const formatDate = (at: number) => new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'numeric', day: 'numeric' });
 
+// 「2 分钟前」；suffix 为 false 时只要时长（「等了 2 分钟」）
+export function formatAgo(ms: number, suffix = true): string {
+  if (ms < 60_000) return suffix ? t('time.justNow') : t('time.underMinute');
+  return suffix ? t('time.ago', { t: formatElapsed(ms) }) : formatElapsed(ms);
+}
+
 export function formatElapsed(ms: number): string {
   const min = Math.floor(ms / 60_000);
   if (min < 1) return t('time.justNow');

@@ -1,15 +1,17 @@
 import type { AgentAdapter, AgentEvent, AgentSession } from '@amotask/agent-adapters';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
 import { newId, type AgentInfo, type Item, type Session, type SessionStatus } from '@amotask/protocol';
 
 // session 模块：agent 会话、会话内容、审批、提问。
 // 它不知道任务的状态机，也不知道 git；也不知道背后是哪家的 agent，只认适配器吐出来的归一化事件。
 
-interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; created_at: number }
+interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; model: string | null; permission_mode: string | null; created_at: number }
 interface ItemRow { id: string; session_id: string; seq: number; at: number; data: string }
 
 const toSession = (r: SessionRow): Session => ({
-  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, createdAt: r.created_at,
+  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, model: r.model, permissionMode: r.permission_mode, createdAt: r.created_at,
 });
 
 // 分配式的 Omit：对联合类型的每个成员分别去掉键，保住各自的字段
@@ -21,7 +23,7 @@ interface Live {
   refs: Map<string, string>;
 }
 
-export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
+export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?: string }): Module {
   const adapters = new Map(opts.adapters.map((a) => [a.id, a]));
   const live = new Map<string, Live>();
   const reconnecting = new Set<string>(); // 正在重新起 agent 的会话，防止连发两条消息起出两个进程
@@ -49,6 +51,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         `CREATE INDEX items_by_session ON items (session_id, seq)`,
         `ALTER TABLE sessions ADD COLUMN cwd TEXT`,
         `ALTER TABLE sessions ADD COLUMN agent_ref TEXT`,
+        `ALTER TABLE sessions ADD COLUMN model TEXT`,
+        `ALTER TABLE sessions ADD COLUMN permission_mode TEXT`,
       ]);
 
       const getSession = (id: string) => k.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
@@ -161,20 +165,56 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         return key.slice(kind.length + 1);
       };
 
+      // 图片存成文件，不进数据库。没给目录（测试里用内存数据库）就放在内存里
+      const memory = new Map<string, { mediaType: string; data: string }>();
+      const saveImage = (id: string, img: { mediaType: string; data: string }) => {
+        if (!opts.attachmentsDir) return void memory.set(id, img);
+        mkdirSync(opts.attachmentsDir, { recursive: true });
+        writeFileSync(join(opts.attachmentsDir, `${id}.json`), JSON.stringify(img));
+      };
+      const loadImage = (id: string): { mediaType: string; data: string } | null => {
+        if (!/^att_[A-Za-z0-9]+$/.test(id)) return null;
+        if (!opts.attachmentsDir) return memory.get(id) ?? null;
+        const f = join(opts.attachmentsDir, `${id}.json`);
+        return existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')) as { mediaType: string; data: string }) : null;
+      };
+      // 消息带的图片：找到每一张；agent 不支持图片时报错，免得人以为发出去了
+      const imagesOf = (ids: string[] | undefined, adapter: AgentAdapter | undefined) => {
+        if (!ids?.length) return { images: undefined, meta: undefined };
+        if (!adapter?.capabilities.images) throw new CommandError('no_images', `${adapter?.label ?? 'agent'} 不支持图片`);
+        const images = ids.map((id) => {
+          const img = loadImage(id);
+          if (!img) throw new CommandError('not_found', '有一张图片找不到了，重新附上再发');
+          return img;
+        });
+        return { images, meta: ids.map((id, i) => ({ id, mediaType: images[i]!.mediaType })) };
+      };
+
+      k.commands.register('attachment.add', 'session', async (p) => {
+        const id = newId('att');
+        saveImage(id, { mediaType: p.mediaType, data: p.data });
+        return { id };
+      });
+      k.queries.register('attachment.get', (p) => loadImage(p.id));
+
       k.commands.register('session.start', 'session', async (p, ctx) => {
         const adapter = adapters.get(p.agent);
         if (!adapter) throw new CommandError('unknown_agent', `没有名为 ${p.agent} 的 agent`);
         if (adapter.capabilities.needsProject && !p.cwd) throw new CommandError('needs_project', `${adapter.label} 需要在一个项目目录里干活，先给任务选一个项目`);
-        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, created_at: Date.now() };
+        // 只记 agent 认得的模型和权限模式
+        const model = p.model && adapter.capabilities.models?.includes(p.model) && p.model !== adapter.capabilities.models[0] ? p.model : null;
+        const mode = p.permissionMode && adapter.capabilities.permissionModes?.includes(p.permissionMode) && p.permissionMode !== adapter.capabilities.permissionModes[0] ? p.permissionMode : null;
+        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, created_at: Date.now() };
         k.db
-          .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-          .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.created_at);
+          .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, model, permission_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.model, row.permission_mode, row.created_at);
+        const att = imagesOf(p.attachments, adapter);
         ctx.emit('session.started', { session: toSession(row) });
-        appendItem(row.id, { kind: 'user', text: p.prompt }, ctx.commandId);
+        appendItem(row.id, { kind: 'user', text: p.prompt, ...(att.meta ? { attachments: att.meta } : {}) }, ctx.commandId);
 
         let agent: AgentSession;
         try {
-          agent = await adapter.start({ prompt: p.prompt, cwd: p.cwd });
+          agent = await adapter.start({ prompt: p.prompt, cwd: p.cwd, ...(model ? { model } : {}), ...(mode ? { permissionMode: mode } : {}), ...(att.images ? { images: att.images } : {}) });
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           appendItem(row.id, { kind: 'notice', text: `${adapter.label} 没能启动：${message}` });
@@ -191,14 +231,16 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         const s = getSession(p.sessionId);
         if (!s) throw new CommandError('not_found', `没有会话 ${p.sessionId}`);
         if (s.status === 'closed') throw new CommandError('session_closed', '任务已经收尾，这个会话不能再接着聊');
+        const att = imagesOf(p.attachments, adapters.get(s.agent));
+        const userItem = { kind: 'user' as const, text: p.text, ...(att.meta ? { attachments: att.meta } : {}) };
         const l = live.get(s.id);
         if (l) {
           // agent 正在干活时发消息是插话：要 agent 支持才行。它在等人的时候不能插，先把审批或提问处理掉。
           if (s.status === 'waiting_approval' || s.status === 'waiting_answer') throw new CommandError('waiting_for_you', 'agent 在等你处理上面的审批或提问，先处理它');
           if (s.status === 'running' && !adapters.get(s.agent)?.capabilities.steer) throw new CommandError('cannot_steer', '这个 agent 干活途中不能插话，等它做完这一轮再发');
-          appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
+          appendItem(s.id, userItem, ctx.commandId);
           setStatus(s, 'running', ctx.commandId);
-          void l.agent.send(p.text).catch((e) => onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: String(e) }));
+          void l.agent.send(p.text, att.images).catch((e) => onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: String(e) }));
           return {};
         }
 
@@ -211,12 +253,12 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         try {
           const resume = adapter.capabilities.resume && s.agent_ref ? s.agent_ref : undefined;
           const talked = (k.db.prepare('SELECT data FROM items WHERE session_id = ?').all(s.id) as { data: string }[]).some((r) => (JSON.parse(r.data) as Item).kind === 'agent');
-          appendItem(s.id, { kind: 'user', text: p.text }, ctx.commandId);
+          appendItem(s.id, userItem, ctx.commandId);
           if (!resume && talked) appendItem(s.id, { kind: 'notice', text: `${adapter.label} 不能接着之前的对话，已经重新开始。它不记得前面的内容。` });
           setStatus(s, 'running', ctx.commandId);
           let agent: AgentSession;
           try {
-            agent = await adapter.start({ prompt: p.text, cwd: s.cwd ?? undefined, ...(resume ? { resume } : {}) });
+            agent = await adapter.start({ prompt: p.text, cwd: s.cwd ?? undefined, ...(resume ? { resume } : {}), ...(att.images ? { images: att.images } : {}), ...(s.model ? { model: s.model } : {}), ...(s.permission_mode ? { permissionMode: s.permission_mode } : {}) });
           } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             appendItem(s.id, { kind: 'notice', text: `${adapter.label} 没能启动：${message}` });
@@ -231,6 +273,32 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         } finally {
           reconnecting.delete(s.id);
         }
+      });
+
+      k.commands.register('session.configure', 'session', async (p) => {
+        const s = getSession(p.sessionId);
+        if (!s) throw new CommandError('not_found', `没有会话 ${p.sessionId}`);
+        const caps = adapters.get(s.agent)?.capabilities;
+        const pick = (v: string | null | undefined, list: string[] | undefined, what: string): string | null | undefined => {
+          if (v === undefined) return undefined;
+          if (v === null || v === list?.[0]) return null; // 选回第一个，就是用 agent 的默认
+          if (!list?.includes(v)) throw new CommandError('unsupported', `这个 agent 不支持${what}「${v}」`);
+          return v;
+        };
+        const model = pick(p.model, caps?.models, '模型');
+        const mode = pick(p.permissionMode, caps?.permissionModes, '权限模式');
+        const l = live.get(s.id);
+        if (model !== undefined) {
+          s.model = model;
+          if (l?.agent.setModel) await l.agent.setModel(model);
+        }
+        if (mode !== undefined) {
+          s.permission_mode = mode;
+          if (l?.agent.setPermissionMode) await l.agent.setPermissionMode(mode);
+        }
+        k.db.prepare('UPDATE sessions SET model = ?, permission_mode = ? WHERE id = ?').run(s.model, s.permission_mode, s.id);
+        k.events.append('session.updated', { session: toSession(s) });
+        return {};
       });
 
       k.commands.register('session.interrupt', 'session', async (p) => {
@@ -311,6 +379,19 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
         ),
       );
       k.queries.register('agent.list', () => agents);
+      k.queries.register('agent.recentProjects', async () => {
+        const seen = new Set<string>();
+        const out: { path: string; name: string; agent: string }[] = [];
+        for (const a of adapters.values()) {
+          if (!a.recentProjects || !agents.find((x) => x.id === a.id)?.installed) continue;
+          for (const path of await a.recentProjects().catch(() => [] as string[])) {
+            if (seen.has(path)) continue;
+            seen.add(path);
+            out.push({ path, name: basename(path), agent: a.label });
+          }
+        }
+        return out;
+      });
     },
 
     async start(k: Kernel) {
@@ -318,7 +399,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[] }): Module {
       agents = await Promise.all(
         [...adapters.values()].map(async (a) => {
           const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
-          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, steer: a.capabilities.steer };
+          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: a.capabilities.permissionModes ?? [], images: !!a.capabilities.images };
         }),
       );
 

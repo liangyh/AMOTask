@@ -4,9 +4,10 @@ import { ChangesTab, useChanges } from './Changes';
 import { host, isMac, keyHint } from './host';
 import { formatDate, t, tr } from './i18n';
 import { Markdown } from './Markdown';
+import { TerminalTab } from './Terminal';
 import { Header } from './Shell';
 import { sortItems, useStore, useTask, type TaskTab } from './store';
-import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, STATUS, deviceIcon, order, type IconName } from './ui';
+import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
 
@@ -214,14 +215,57 @@ function blocks(items: Item[]): Block[] {
   return out;
 }
 
+// ---------- 图片 ----------
+// 消息里附的图片：显示成小缩略图。图片本身向 Host 取一次，记在这里
+const imageCache = new Map<string, Promise<string | null>>();
+function imageUrl(id: string): Promise<string | null> {
+  if (!imageCache.has(id)) imageCache.set(id, (async () => {
+    const r = await (await host()).query('attachment.get', { id }).then((x) => x.data, () => null);
+    return r ? `data:${r.mediaType};base64,${r.data}` : null;
+  })());
+  return imageCache.get(id)!;
+}
+function Thumb({ id }: { id: string }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    void imageUrl(id).then(setUrl);
+  }, [id]);
+  return url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="" className="size-16 rounded-[6px] border border-line object-cover" /></a> : <span className="size-16 rounded-[6px] border border-line bg-field" />;
+}
+
+// 输入框里选好、还没发出去的图片
+interface Picked { mediaType: string; data: string; url: string; name: string }
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MAX_IMAGES = 5;
+const MAX_BYTES = 5 * 1024 * 1024;
+const readImage = (file: File): Promise<Picked> =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const url = String(r.result);
+      resolve({ mediaType: file.type, data: url.slice(url.indexOf(',') + 1), url, name: file.name });
+    };
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+
 // ---------- 输入框 ----------
 type Result = { ok: true } | { ok: false; message: string };
 
+// 模型和权限模式的名字。认不得的就直接显示 id
+const modelLabel = (id: string, agent: string) => (id === 'default' ? t('model.default', { agent }) : ({ fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' } as Record<string, string>)[id] ?? id);
+const modeLabel = (id: string) => ({ default: t('mode.default'), acceptEdits: t('mode.acceptEdits'), plan: t('mode.plan') } as Record<string, string>)[id] ?? id;
+
+// 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示
+export interface Tuning { models: string[]; modes: string[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
+
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false }: {
-  session: Session | undefined; closed: boolean; onStart?: (text: string) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean;
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false }: {
+  session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean;
 }) {
   const [text, setText] = useState(initial);
+  const [picked, setPicked] = useState<Picked[]>([]);
+  const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 断开的会话（failed）也能发：发出去会重新接上 agent。任务收尾之后不能再聊。
@@ -230,14 +274,38 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
   // agent 支持的话，它干活途中也能发：消息会并进它正在做的这一轮
   const steering = working && canSteer && !closed;
   const canType = (!!onStart || idle || steering) && !busy;
+  // 附图片：从文件选，或者直接粘贴进输入框
+  const addFiles = async (files: Iterable<File>) => {
+    const list = [...files].filter((f) => IMAGE_TYPES.includes(f.type));
+    if (!list.length) return;
+    if (list.some((f) => f.size > MAX_BYTES)) return setError(t('composer.imageTooBig'));
+    const more = await Promise.all(list.map(readImage));
+    setPicked((p) => [...p, ...more].slice(0, MAX_IMAGES));
+    setError(null);
+  };
   const send = async () => {
     const body = text.trim();
     if (!canType || !body) return;
     setBusy(true);
-    const r: Result = onStart ? await onStart(body) : await (await host()).command('session.send', { sessionId: session!.id, text: body });
+    // 先把图片一张张传上去，拿到编号，再发消息
+    const h = await host();
+    const ids: string[] = [];
+    for (const p of picked) {
+      const up = await h.command('attachment.add', { mediaType: p.mediaType as 'image/png', data: p.data });
+      if (!up.ok) {
+        setBusy(false);
+        return setError(up.message);
+      }
+      ids.push(up.data.id);
+    }
+    const attachments = ids.length ? ids : undefined;
+    const r: Result = onStart ? await onStart(body, attachments) : await h.command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
     setBusy(false);
     setError(r.ok ? null : r.message);
-    if (r.ok) setText('');
+    if (r.ok) {
+      setText('');
+      setPicked([]);
+    }
   };
   const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
@@ -262,7 +330,27 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
   return (
     <div className="flex flex-col gap-2">
       <div className={`flex flex-col gap-2 rounded-[calc(var(--radius-card)+2px)] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
+        {picked.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {picked.map((p, i) => (
+              <span key={i} className="relative">
+                <img src={p.url} alt={p.name} className="size-14 rounded-[6px] border border-line object-cover" />
+                <button type="button" aria-label={t('composer.removeImage')} onClick={() => setPicked((x) => x.filter((_, j) => j !== i))} className="absolute -right-1.5 -top-1.5 inline-flex size-[18px] items-center justify-center rounded-full border border-line bg-raised text-fg2 hover:text-fg">
+                  <Icon name="x" size={10} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <textarea
+          onPaste={(e) => {
+            if (!canAttach) return;
+            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+            if (files.length) {
+              e.preventDefault();
+              void addFiles(files);
+            }
+          }}
           aria-label={onStart ? t('composer.needLabel') : t('composer.label', { agent: agentLabel })}
           rows={onStart ? 4 : 2}
           autoFocus={!!onStart}
@@ -280,6 +368,18 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
         />
         <div className="flex flex-wrap items-center gap-1.5">
+          {canAttach && !closed && (
+            <>
+              <IconButton icon="clip" label={t('composer.attach')} disabled={!canType || picked.length >= MAX_IMAGES} onClick={() => fileInput.current?.click()} />
+              <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }} />
+            </>
+          )}
+          {tuning && tuning.models.length > 1 && !closed && (
+            <Popup small icon="spark" label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models.map((m) => ({ value: m, label: modelLabel(m, agentLabel) }))} />
+          )}
+          {tuning && tuning.modes.length > 1 && !closed && (
+            <Popup small icon="shield" label={t('composer.mode')} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m, label: modeLabel(m) }))} />
+          )}
           <span className="flex-1" />
           {working && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
           {working && !steering ? null : onStart ? (
@@ -371,7 +471,9 @@ function CancelTask({ task, onClose }: { task: Task; onClose(): void }) {
 // ---------- 标题：可以在「更多操作」里改 ----------
 function Title({ task, editing, onDone }: { task: Task; editing: boolean; onDone(): void }) {
   const [text, setText] = useState(task.title);
-  useEffect(() => setText(task.title), [task.title, editing]);
+  useEffect(() => {
+    setText(task.title);
+  }, [task.title, editing]);
   const save = async () => {
     const title = text.trim();
     onDone();
@@ -412,7 +514,20 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次。sessions 还没加载完时不下结论。
   const notStarted = sessions !== undefined && (task?.status === 'backlog' || task?.status === 'failed') && !session;
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
-  const start = async (text: string) => (await host()).command('run.start', { taskId, prompt: text });
+  // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
+  const agentInfo = agents.find((a) => a.id === task?.agent);
+  const models = agentInfo?.models ?? [];
+  const modes = agentInfo?.permissionModes ?? [];
+  const [startModel, setStartModel] = useState('');
+  const [startMode, setStartMode] = useState('');
+  const start = async (text: string, attachments?: string[]) =>
+    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== models[0] ? { model: startModel } : {}), ...(startMode && startMode !== modes[0] ? { permissionMode: startMode } : {}) });
+  const [tuneError, setTuneError] = useState<string | null>(null);
+  const configure = async (change: { model?: string; permissionMode?: string }) => {
+    if (!session) return;
+    const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
+    setTuneError(r.ok ? null : r.message);
+  };
   // 选择器要返回稳定的引用（仓库里的那份对象），排序放到 useMemo 里做
   const raw = useStore((s) => (session ? s.items[session.id] : undefined));
   const items = useMemo(() => sortItems(raw), [raw]);
@@ -502,6 +617,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       <div className={`flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line ${pad}`}>
         {tabButton('chat', t('task.tabChat'))}
         {tabButton('changes', t('task.tabChanges'), changes?.files.length)}
+        {tabButton('terminal', t('task.tabTerminal'))}
         {tabButton('info', t('task.tabInfo'))}
         <span className="flex-1" />
         {openError && <span role="alert" className="text-[length:var(--fs2)] text-red">{openError}</span>}
@@ -521,7 +637,21 @@ export function TaskPage({ taskId }: { taskId: string }) {
       </div>
 
       {tab === 'changes' ? (
-        <ChangesTab task={task} workspace={workspace} changes={changes} refresh={refresh} onDone={reload} agentLabel={agentLabel} />
+        <ChangesTab
+          task={task}
+          workspace={workspace}
+          changes={changes}
+          refresh={refresh}
+          onDone={reload}
+          agentLabel={agentLabel}
+          // 批注发回会话：会话在等下一句话（或断开了、能重新接上）时才能发
+          send={{
+            can: !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
+            run: async (text) => (await host()).command('session.send', { sessionId: session!.id, text }),
+          }}
+        />
+      ) : tab === 'terminal' ? (
+        <TerminalTab taskId={taskId} workspace={workspace} onOpenSystem={() => void openIn('terminal')} />
       ) : tab === 'info' ? (
         <InfoTab task={task} workspace={workspace} agentLabel={agentLabel} />
       ) : (
@@ -532,7 +662,13 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}</span>;
                 if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
                 const item = b.item;
-                if (item.kind === 'user') return <div key={item.id} className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>;
+                if (item.kind === 'user')
+                  return (
+                    <div key={item.id} className="flex max-w-[560px] flex-col items-end gap-1.5 self-end">
+                      {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} />)}</div>}
+                      <div className="whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>
+                    </div>
+                  );
                 if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
                 if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
                 if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={agentLabel} workspace={workspace} />;
@@ -561,7 +697,17 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 agentLabel={agentLabel}
                 initial={notStarted ? task.need : ''}
                 canSteer={agents.find((a) => a.id === session?.agent)?.steer}
+                canAttach={agentInfo?.images}
+                tuning={{
+                  models,
+                  modes,
+                  model: notStarted ? startModel || models[0] || '' : session?.model ?? models[0] ?? '',
+                  mode: notStarted ? startMode || modes[0] || '' : session?.permissionMode ?? modes[0] ?? '',
+                  onModel: (v) => (notStarted ? setStartModel(v) : void configure({ model: v })),
+                  onMode: (v) => (notStarted ? setStartMode(v) : void configure({ permissionMode: v })),
+                }}
               />
+              {tuneError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{tuneError}</span>}
             </div>
           </div>
         </>

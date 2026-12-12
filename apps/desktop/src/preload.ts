@@ -17,6 +17,16 @@ contextBridge.exposeInMainWorld('amotask', {
   // 桌面壳自己的设置：开机启动、关掉窗口后留不留在托盘
   getShellPrefs: () => ipcRenderer.invoke('amotask:getShellPrefs'),
   setShellPref: (key: string, value: boolean) => ipcRenderer.invoke('amotask:setShellPref', key, value),
+  // 点了系统通知：打开那个任务
+  onOpenTask: (cb: (taskId: string) => void) => {
+    ipcRenderer.on('amotask:openTask', (_e, taskId: string) => cb(taskId));
+  },
+  // 托盘面板
+  showMain: () => ipcRenderer.invoke('amotask:showMain'),
+  openTaskFromTray: (taskId: string) => ipcRenderer.invoke('amotask:openTaskFromTray', taskId),
+  newTaskFromTray: () => ipcRenderer.invoke('amotask:newTaskFromTray'),
+  trayResize: (height: number) => ipcRenderer.invoke('amotask:trayResize', height),
+  hideTray: () => ipcRenderer.invoke('amotask:hideTray'),
   // 托盘菜单里点了「新任务」
   onNewTask: (cb: () => void) => {
     ipcRenderer.on('amotask:newTask', () => cb());

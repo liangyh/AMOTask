@@ -5,8 +5,8 @@ import { host } from './host';
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
-export type TaskTab = 'chat' | 'changes' | 'info';
-export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' };
+export type TaskTab = 'chat' | 'changes' | 'terminal' | 'info';
+export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' };
 export type Pending = QueryResult<'session.pending'>[number];
 export interface Stats { files: number; additions: number; deletions: number }
 

@@ -4,7 +4,7 @@ import { HostClient, type HostAddress } from '@amotask/protocol';
 // 界面只通过这个客户端和 Host 打交道：发命令、查询、订阅事件。
 
 // 只有桌面壳才有的设置：开机启动、关掉窗口后留在托盘
-export interface ShellPrefs { openAtLogin: boolean; canOpenAtLogin: boolean; keepInTray: boolean }
+export interface ShellPrefs { openAtLogin: boolean; canOpenAtLogin: boolean; keepInTray: boolean; notify: boolean }
 
 declare global {
   interface Window {
@@ -14,6 +14,13 @@ declare global {
       pickFolder?(): Promise<string | null>;
       setTheme?(source: 'system' | 'light' | 'dark'): Promise<void>;
       onNewTask?(cb: () => void): void;
+      onOpenTask?(cb: (taskId: string) => void): void;
+      // 托盘面板用：打开主窗口、在主窗口里打开任务或新建任务、按内容调高度、收起面板
+      showMain?(): Promise<void>;
+      openTaskFromTray?(taskId: string): Promise<void>;
+      newTaskFromTray?(): Promise<void>;
+      trayResize?(height: number): Promise<void>;
+      hideTray?(): Promise<void>;
       openSettings?(): Promise<void>; // mac：设置是单独的窗口
       revealDataDir?(): Promise<void>; // 在访达或资源管理器里打开数据目录
       getShellPrefs?(): Promise<ShellPrefs>;
@@ -28,8 +35,8 @@ export const isMac = window.amotask ? window.amotask.platform === 'darwin' : for
 export const inShell = !!window.amotask;
 // 快捷键提示按平台写
 const KEYS = isMac
-  ? { enter: '⌘↩', N: '⌘N', K: '⌘K', comma: '⌘,', esc: 'esc' }
-  : { enter: 'Ctrl+Enter', N: 'Ctrl+N', K: 'Ctrl+K', comma: 'Ctrl+,', esc: 'Esc' };
+  ? { enter: '⌘↩', N: '⌘N', K: '⌘K', O: '⌘O', comma: '⌘,', esc: 'esc' }
+  : { enter: 'Ctrl+Enter', N: 'Ctrl+N', K: 'Ctrl+K', O: 'Ctrl+O', comma: 'Ctrl+,', esc: 'Esc' };
 export const keyHint = (k: keyof typeof KEYS) => KEYS[k];
 
 let client: Promise<HostClient> | null = null;

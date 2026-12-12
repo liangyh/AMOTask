@@ -101,7 +101,7 @@ export class CommandBus {
     // 5. 审计：谁、从哪、发了什么、结果如何
     this.db
       .prepare('INSERT INTO command_log (id, type, actor, origin, payload, at, result) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(cmd.id, type, JSON.stringify(cmd.actor), cmd.origin, JSON.stringify(payload.data), Date.now(), JSON.stringify(result));
+      .run(cmd.id, type, JSON.stringify(cmd.actor), cmd.origin, 'secretPayload' in commandDefs[type] ? '{}' : JSON.stringify(payload.data), Date.now(), JSON.stringify(result));
     return result;
   }
 }

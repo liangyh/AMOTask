@@ -276,6 +276,8 @@ type CommandResult =
 
 命令的返回值只表示「接受了」或「被拒绝及原因」。之后的进展全部通过事件报告，界面不靠等命令返回来更新。
 
+命令的内容会记进命令记录。又大又不必留底的内容（比如附上的图片）在命令定义里标 `secretPayload`，命令记录里只存空的内容；图片本身由模块存成数据目录下的文件，发消息时只带编号。
+
 命令总线按固定顺序处理每条命令：校验 payload → 检查权限 → 按 `id` 去重 → 交给所属模块的处理函数 → 记审计。权限检查集中在这一处，§5.8 的规则都在这里执行：看 `actor` 是谁、设备策略是否允许、这个 `origin` 能发哪些命令。例如 `mcp` 来的命令只允许写进度、提议拆子任务这一小组；`hub` 来的命令受设备策略约束。
 
 #### 功能模块
@@ -286,7 +288,8 @@ type CommandResult =
 | `task` | 任务和看板的状态机 | `task.create`、`task.update`、`task.move`、`task.archive` | `task.created`、`task.statusChanged` |
 | `run` | 一次执行的编排：排队、并发上限，把准备工作区、启动会话、收尾串起来 | `run.dispatch`、`run.accept`、`run.cancel`、`run.retry` | `run.statusChanged` |
 | `workspace` | worktree 和分支的创建、对比、提交、合并、清理（§5.6） | `workspace.prepare`、`workspace.finish`、`workspace.cleanup` | `workspace.ready`、`workspace.finished`、`workspace.finishFailed` |
-| `session` | agent 会话：适配器、会话内容、审批、提问（§5.5） | `session.start`、`session.send`、`session.interrupt`、`approval.respond`、`question.answer` | `session.itemAppended`、`approval.requested`、`question.asked`、`session.turnCompleted` |
+| `session` | agent 会话：适配器、会话内容、审批、提问、切模型和权限、附上的图片（§5.5） | `session.start`、`session.send`、`session.interrupt`、`session.configure`、`approval.respond`、`question.answer`、`attachment.add` | `session.itemAppended`、`approval.requested`、`question.asked`、`session.turnCompleted` |
+| `terminal` | 在任务目录里跑一次性的命令（已实现；完整的终端以后用 PTY 适配器） | `terminal.run`、`terminal.kill` | `terminal.started`、`terminal.exited` |
 | `inbox` | 「需要你」：从别的模块的事件里汇总出等人处理的事 | 无，只读 | `inbox.changed` |
 | `device` | 本机设备身份、能力上报、设备策略 | `device.setPolicy`、`device.rename` | `device.policyChanged` |
 | `org` | 登录、组织、成员，以及和 Hub 的同步 | `org.signIn`、`org.join`、`org.invite` | `org.memberChanged`、`org.deviceOnlineChanged` |
@@ -528,7 +531,7 @@ AMOTask/
     protocol/         命令、事件、查询的 zod schema（三层共用，不依赖任何包）
     kernel/           命令总线、事件日志、数据库、子进程管理
     modules/          功能模块，一个模块一个目录：
-                      project、task、run、workspace、session、inbox、device、org、notify、settings
+                      project、task、run、workspace、session、terminal、inbox、device、org、notify、settings
     agent-adapters/   claude、codex、acp、pty（session 模块使用）
     transports/       入口适配：本机 HTTP 和 WebSocket、Hub 连接、MCP 服务
     hub/              组织服务：成员、设备、组织任务板、路由、事件存储

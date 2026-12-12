@@ -8,7 +8,7 @@ import { useStore } from './store';
 import { Button, Icon, Ring } from './ui';
 
 // 首次启动，照设计稿的 welcome：没有侧栏的窗口，列出这台电脑上检测到了什么，选一个项目，然后开始用。
-// 和设计稿不一样的地方：不检测登录状态，也不列「最近用过的仓库」（各家 agent 记的方式不一样），项目由人选一次。
+// 「最近用过的仓库」来自各个 agent 自己的记录（现在是 Claude Code），选了就在开始时添加成项目。
 
 export const isWelcomed = () => remember.get('welcomed') === '1';
 
@@ -17,12 +17,20 @@ export function Welcome({ onDone }: { onDone(): void }) {
   const device = useStore((s) => s.device);
   const projects = useStore((s) => s.projects);
   const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
+  // 选的是已经添加的项目（id），或者最近用过的仓库（以 path: 开头）
   const [chosen, setChosen] = useState('');
+  const [recent, setRecent] = useState<{ path: string; name: string; agent: string }[]>([]);
+  useEffect(() => {
+    void (async () => setRecent(await (await host()).query('agent.recentProjects', {}).then((r) => r.data, () => [])))();
+  }, []);
   const [branches, setBranches] = useState<Record<string, string | null>>({});
   const [error, setError] = useState<string | null>(null);
+  // 没添加过的最近的仓库才列出来
+  const fresh = recent.filter((r) => !list.some((p) => p.path === r.path)).slice(0, 5);
   useEffect(() => {
     if (!chosen && list[0]) setChosen(list[0].id);
-  }, [chosen, list]);
+    else if (!chosen && fresh[0]) setChosen(`path:${fresh[0].path}`);
+  }, [chosen, list, fresh]);
   // 每个项目现在在哪个分支上
   useEffect(() => {
     void (async () => {
@@ -36,7 +44,7 @@ export function Welcome({ onDone }: { onDone(): void }) {
   }, [list.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const realAgents = agents.filter((a) => a.id !== 'fake');
-  const ready = !!device?.git.installed && realAgents.some((a) => a.installed);
+  const ready = !!device?.git.installed && realAgents.some((a) => a.installed && a.login !== 'none');
   const add = async () => {
     const dir = await pickProjectFolder();
     if (!dir) return;
@@ -45,9 +53,19 @@ export function Welcome({ onDone }: { onDone(): void }) {
     setError(null);
     setChosen(r.projectId);
   };
-  const start = () => {
+  const [starting, setStarting] = useState(false);
+  const start = async () => {
+    let id = chosen;
+    // 选的是最近用过的仓库：先添加成项目
+    if (id.startsWith('path:')) {
+      setStarting(true);
+      const r = await addProject(id.slice(5));
+      setStarting(false);
+      if (!r.ok) return setError(r.message);
+      id = r.projectId;
+    }
     remember.set('welcomed', '1');
-    if (chosen) remember.set('project', chosen);
+    if (id) remember.set('project', id);
     onDone();
   };
 
@@ -69,7 +87,7 @@ export function Welcome({ onDone }: { onDone(): void }) {
 
   return (
     <Bare>
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6" onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && start()}>
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6" onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && void start()}>
         <div className={`flex w-full max-w-[620px] flex-col gap-6 ${isMac ? 'pb-[52px]' : 'pb-5'}`}>
           <div className="flex flex-col gap-1.5">
             <h1 className="m-0 text-[24px] font-semibold leading-8">{ready ? t('welcome.ready') : t('welcome.almost')}</h1>
@@ -79,11 +97,17 @@ export function Welcome({ onDone }: { onDone(): void }) {
             {h2(t('welcome.found'))}
             <div className={box}>
               {check(!!device?.git.installed, 'Git', !device ? '…' : device.git.installed ? (device.git.version ?? '') : t('welcome.gitMissing'), true)}
-              {realAgents.map((a) => check(a.installed, a.label, a.installed ? t('welcome.agentFound', { version: a.version ?? '' }) : t('welcome.agentMissing')))}
+              {realAgents.map((a) =>
+                check(
+                  a.installed && a.login !== 'none',
+                  a.label,
+                  !a.installed ? t('welcome.agentMissing') : a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? t('welcome.notLoggedIn', { agent: a.label }) : t('welcome.agentFound', { version: a.version ?? '' }),
+                ),
+              )}
             </div>
           </div>
           <div>
-            {h2(t('welcome.project'), t('welcome.projectHint'))}
+            {h2(t('welcome.project'), fresh.length ? t('welcome.projectHintRecent', { agent: fresh[0]!.agent }) : t('welcome.projectHint'))}
             <div className={box}>
               {list.map((p, i) => (
                 <label key={p.id} className={`flex cursor-pointer items-center gap-2.5 px-3 ${rowH} ${i ? 'border-t border-line' : ''} ${chosen === p.id ? 'bg-accent-soft' : ''}`}>
@@ -94,13 +118,24 @@ export function Welcome({ onDone }: { onDone(): void }) {
                   {branches[p.id] && <span className={`inline-flex items-center gap-1 text-[length:var(--fs2)] ${chosen === p.id ? 'text-fg2' : 'text-fg3'}`}><Icon name="branch" size={13} />{branches[p.id]}</span>}
                 </label>
               ))}
-              {!list.length && <div className={`flex items-center px-3 text-fg3 ${rowH}`}>{t('welcome.noProject')}</div>}
+              {fresh.map((r, i) => {
+                const v = `path:${r.path}`;
+                return (
+                  <label key={r.path} className={`flex cursor-pointer items-center gap-2.5 px-3 ${rowH} ${i || list.length ? 'border-t border-line' : ''} ${chosen === v ? 'bg-accent-soft' : ''}`}>
+                    <input type="radio" name="repo" checked={chosen === v} onChange={() => setChosen(v)} className="m-0 accent-accent" />
+                    <span className="flex text-fg3"><Icon name="folder" /></span>
+                    <span className={chosen === v ? 'font-semibold' : ''}>{r.name}</span>
+                    <span className={`min-w-0 flex-1 truncate font-mono text-xs ${chosen === v ? 'text-fg2' : 'text-fg3'}`}>{r.path}</span>
+                  </label>
+                );
+              })}
+              {!list.length && !fresh.length && <div className={`flex items-center px-3 text-fg3 ${rowH}`}>{t('welcome.noProject')}</div>}
             </div>
-            <div className="mt-2"><Button small kind="ghost" icon="folder" onClick={() => void add()}>{list.length ? t('welcome.pickOther') : t('welcome.pick')}</Button></div>
+            <div className="mt-2"><Button small kind="ghost" icon="folder" onClick={() => void add()}>{list.length || fresh.length ? t('welcome.pickOther') : t('welcome.pick')}</Button></div>
             {error && <p role="alert" className="m-0 mt-1 text-[length:var(--fs2)] text-red">{error}</p>}
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <Button kind="primary" hint={keyHint('enter')} onClick={start}>{t('welcome.start')}</Button>
+            <Button kind="primary" hint={keyHint('enter')} disabled={starting} onClick={() => void start()}>{t('welcome.start')}</Button>
             <span className="min-w-0 flex-[1_1_240px] text-[length:var(--fs2)] text-fg3">{t('welcome.later')}</span>
           </div>
         </div>

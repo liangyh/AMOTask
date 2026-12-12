@@ -298,3 +298,89 @@ test('session.pending 列出所有还在等人的审批和提问，处理掉之�
   await t.client.command('approval.respond', { sessionId, itemId, decision: 'approve' });
   expect((await t.client.query('session.pending', {})).data).toEqual([]);
 });
+
+test('切模型和权限：开始时带上的会交给 agent；中途换的当场生效，断开重连时也沿用', async () => {
+  const set: string[] = [];
+  const agent = recorder(true, (_n, push) => done(push));
+  agent.capabilities.models = ['default', 'opus', 'sonnet'];
+  agent.capabilities.permissionModes = ['default', 'acceptEdits', 'plan'];
+  const start = agent.start.bind(agent);
+  agent.start = async (o) => {
+    const s = await start(o);
+    s.setModel = async (m) => void set.push(`model:${m}`);
+    s.setPermissionMode = async (m) => void set.push(`mode:${m}`);
+    return s;
+  };
+  const starts: unknown[] = [];
+  const orig = agent.start;
+  agent.start = async (o) => {
+    starts.push({ model: o.model, permissionMode: o.permissionMode });
+    return orig(o);
+  };
+  t = await createTestHost({ adapters: [agent] });
+  expect((await t.client.query('agent.list', {})).data[0]).toMatchObject({ models: ['default', 'opus', 'sonnet'], permissionModes: ['default', 'acceptEdits', 'plan'] });
+
+  const created = await t.client.command('task.create', { title: '换模型' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  expect((await t.client.command('run.start', { taskId, prompt: '干活', model: 'opus', permissionMode: 'plan' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  expect(starts[0]).toEqual({ model: 'opus', permissionMode: 'plan' });
+  const [s] = await sessionOf(taskId);
+  expect(s).toMatchObject({ model: 'opus', permissionMode: 'plan' });
+
+  // 中途换：agent 当场收到；换回第一个就是用默认
+  expect((await t.client.command('session.configure', { sessionId: s!.id, model: 'sonnet', permissionMode: 'default' })).ok).toBe(true);
+  expect(set).toEqual(['model:sonnet', 'mode:null']);
+  expect((await sessionOf(taskId))[0]).toMatchObject({ model: 'sonnet', permissionMode: null });
+  // 不支持的拒绝
+  expect(await t.client.command('session.configure', { sessionId: s!.id, permissionMode: 'bypassPermissions' })).toMatchObject({ ok: false, code: 'unsupported' });
+
+  // 重启后接上：沿用会话上记的模型
+  await t.restart();
+  const mark = lastSeq();
+  await t.client.command('session.send', { sessionId: s!.id, text: '接着干' });
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  expect(starts.at(-1)).toEqual({ model: 'sonnet', permissionMode: undefined });
+});
+
+test('最近用过的仓库：汇总各个 agent 给的，去掉重复；没装的 agent 不算', async () => {
+  const a = recorder(true, () => {});
+  a.recentProjects = async () => ['/a/web', '/a/api'];
+  const b = { ...recorder(true, () => {}), id: 'other', label: '另一个' };
+  b.recentProjects = async () => ['/a/api', '/a/docs'];
+  b.probe = async () => ({ installed: false });
+  t = await createTestHost({ adapters: [a, b] });
+  expect((await t.client.query('agent.recentProjects', {})).data).toEqual([
+    { path: '/a/web', name: 'web', agent: '记录 agent' },
+    { path: '/a/api', name: 'api', agent: '记录 agent' },
+  ]);
+});
+
+test('附上图片：先上传拿编号，发消息时带上，agent 收到图片，会话里记下编号；命令记录里不留图片内容', async () => {
+  const got: unknown[] = [];
+  const agent = recorder(true, (_n, push) => done(push));
+  agent.capabilities.images = true;
+  const start = agent.start.bind(agent);
+  agent.start = async (o) => {
+    got.push(o.images);
+    return start(o);
+  };
+  t = await createTestHost({ adapters: [agent] });
+  const up = await t.client.command('attachment.add', { mediaType: 'image/png', data: 'iVBORw0KGgo=' });
+  if (!up.ok) throw new Error(up.message);
+  expect((await t.client.query('attachment.get', { id: up.data.id })).data).toEqual({ mediaType: 'image/png', data: 'iVBORw0KGgo=' });
+
+  const created = await t.client.command('task.create', { title: '看图' });
+  if (!created.ok) throw new Error(created.message);
+  expect((await t.client.command('run.start', { taskId: created.data.taskId, prompt: '照着图改', attachments: [up.data.id] })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'in_review');
+  expect(got[0]).toEqual([{ mediaType: 'image/png', data: 'iVBORw0KGgo=' }]);
+  const [s] = await sessionOf(created.data.taskId);
+  expect((await t.client.query('session.items', { sessionId: s!.id })).data[0]).toMatchObject({ kind: 'user', attachments: [{ id: up.data.id, mediaType: 'image/png' }] });
+  // 命令记录里只留了空的内容
+  const row = t.host.kernel.db.prepare("SELECT payload FROM command_log WHERE type = 'attachment.add'").get() as { payload: string };
+  expect(row.payload).toBe('{}');
+  // 找不到的图片、不支持图片的 agent：都报错
+  expect(await t.client.command('session.send', { sessionId: s!.id, text: 'x', attachments: ['att_nope'] })).toMatchObject({ ok: false, code: 'not_found' });
+});

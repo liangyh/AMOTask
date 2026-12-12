@@ -1,11 +1,11 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
-import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type StartOptions } from './types';
+import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type StartOptions } from './types';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -95,17 +95,57 @@ function describeAlways(list: PermissionUpdate[] | undefined): string | undefine
   return parts.length ? parts.join('、') : undefined;
 }
 
+// 能切换到的权限模式。跳过审批的模式（bypassPermissions、dontAsk、auto）不让切
+const SAFE_MODES = ['default', 'acceptEdits', 'plan'];
+
+// Claude Code 自己的配置文件（~/.claude.json）。只在本机读，不往外发。读不到就当没有
+function claudeConfig(): { oauthAccount?: unknown; projects?: Record<string, { lastSessionModified?: unknown }> } | null {
+  const dir = process.env.CLAUDE_CONFIG_DIR;
+  for (const f of [dir && join(dir, '.claude.json'), join(homedir(), '.claude.json')]) {
+    if (!f || !existsSync(f)) continue;
+    try {
+      return JSON.parse(readFileSync(f, 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+// 是一个普通的 git 仓库（.git 是目录）。worktree 的 .git 是个文件，会被排除：任务的 worktree 不该出现在「最近的仓库」里
+const isRepo = (p: string) => {
+  try {
+    return statSync(join(p, '.git')).isDirectory();
+  } catch {
+    return false;
+  }
+};
+
 export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAdapter {
   return {
     id: 'claude',
     label: 'Claude Code',
-    capabilities: { needsProject: true, questions: true, resume: true, steer: true },
+    // 模型用 Claude Code 认得的别名；权限模式不提供「跳过所有审批」，审批是这个应用的核心
+    capabilities: { needsProject: true, questions: true, resume: true, steer: true, models: ['default', 'fable', 'opus', 'sonnet', 'haiku'], permissionModes: ['default', 'acceptEdits', 'plan'], images: true },
 
     async probe(): Promise<AgentAvailability> {
       const exe = findClaude(opts.executable);
       if (!exe) return { installed: false, detail: '没有找到 Claude Code。装好并登录后重启 AMOTask。' };
       const version = await versionOf(exe);
-      return { installed: true, version, detail: `用本机的 Claude Code（${exe}）和你现有的登录` };
+      // 登录了没有：配置里有账号信息就是用订阅登录的；没有但设了 API key 也能用
+      const config = claudeConfig();
+      const login = config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined;
+      return { installed: true, version, ...(login ? { login } : {}), detail: `用本机的 Claude Code（${exe}）和你现有的登录` };
+    },
+
+    async recentProjects() {
+      const projects = claudeConfig()?.projects ?? {};
+      const when = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) || 0 : 0);
+      return Object.entries(projects)
+        .filter(([p]) => isAbsolute(p) && isRepo(p))
+        .sort((a, b) => when(b[1]?.lastSessionModified) - when(a[1]?.lastSessionModified))
+        .map(([p]) => p)
+        .slice(0, 8);
     },
 
     async start(start: StartOptions): Promise<AgentSession> {
@@ -117,7 +157,17 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
 
       const out = new EventQueue<AgentEvent>();
       const input = new EventQueue<SDKUserMessage>();
-      const userMessage = (text: string): SDKUserMessage => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null });
+      // 带图片时，消息内容是一串块：先是图片，再是文字
+      const userMessage = (text: string, images: ImageInput[] = []): SDKUserMessage => ({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: images.length
+            ? [...images.map((i) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: i.mediaType as 'image/png', data: i.data } })), { type: 'text' as const, text }]
+            : text,
+        },
+        parent_tool_use_id: null,
+      });
 
       const approvals = new Map<string, { input: Record<string, unknown>; suggestions?: PermissionUpdate[]; resolve: (r: PermissionResult) => void }>();
       const questions = new Map<string, { input: Record<string, unknown>; questions: Question[]; resolve: (r: PermissionResult) => void }>();
@@ -141,7 +191,8 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
           cwd,
           pathToClaudeCodeExecutable: exe,
           // 必须明确写 default：不写的话 CLI 可能用 auto，由分类器代人审批，审批卡片就不会出现
-          permissionMode: 'default',
+          permissionMode: (start.permissionMode && SAFE_MODES.includes(start.permissionMode) ? start.permissionMode : 'default') as 'default',
+          ...(start.model && start.model !== 'default' ? { model: start.model } : {}),
           // 和在终端里用 Claude Code 一样：读用户和项目的 CLAUDE.md、设置、已经允许过的命令
           settingSources: ['user', 'project', 'local'],
           systemPrompt: { type: 'preset', preset: 'claude_code' },
@@ -173,7 +224,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
           },
         },
       });
-      input.push(userMessage(start.prompt));
+      input.push(userMessage(start.prompt, start.images));
 
       // ---- 把 SDK 的消息翻译成归一化事件 ----
       let streamId = '';
@@ -255,8 +306,14 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
 
       return {
         events: out,
-        async send(text) {
-          input.push(userMessage(text));
+        async send(text, images) {
+          input.push(userMessage(text, images));
+        },
+        async setModel(model) {
+          await q.setModel(model && model !== 'default' ? model : undefined);
+        },
+        async setPermissionMode(mode) {
+          await q.setPermissionMode((mode && SAFE_MODES.includes(mode) ? mode : 'default') as 'default');
         },
         async respond(ref, decision, opts) {
           const p = approvals.get(ref);

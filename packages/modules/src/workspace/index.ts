@@ -11,12 +11,28 @@ import type { ChangedFile, Workspace } from '@amotask/protocol';
 
 interface Row {
   task_id: string; repo_path: string; mode: string; path: string; branch: string | null;
-  base_branch: string | null; base_commit: string | null; status: string; created_at: number;
+  base_branch: string | null; base_commit: string | null; status: string; created_at: number; pr_url: string | null;
 }
 const toWorkspace = (r: Row): Workspace => ({
   taskId: r.task_id, repoPath: r.repo_path, mode: r.mode as Workspace['mode'], path: r.path, branch: r.branch,
-  baseBranch: r.base_branch, baseCommit: r.base_commit, status: r.status as Workspace['status'], createdAt: r.created_at,
+  baseBranch: r.base_branch, baseCommit: r.base_commit, status: r.status as Workspace['status'], prUrl: r.pr_url, createdAt: r.created_at,
 });
+
+// 开 PR：默认调系统的 gh。测试里换成替身。没装 gh 时抛出 code 为 ENOENT 的错误。
+export type GhRunner = (args: string[], cwd: string) => Promise<string>;
+const systemGh: GhRunner = (args, cwd) =>
+  new Promise((resolve, reject) => {
+    execFile('gh', args, { cwd, timeout: 60_000, env: { ...process.env, GH_PROMPT_DISABLED: '1' } }, (err, stdout, stderr) => {
+      if (err) reject(Object.assign(new Error((stderr || err.message).trim()), { code: (err as NodeJS.ErrnoException).code }));
+      else resolve(stdout);
+    });
+  });
+
+// GitHub 的远端地址换成网页上开 PR 的链接；不是 GitHub 的返回 null
+export function compareUrl(remote: string, base: string, branch: string): string | null {
+  const m = /github\.com[:/]([^/]+)\/(.+?)(?:\.git)?\/?$/.exec(remote.trim());
+  return m ? `https://github.com/${m[1]}/${m[2]}/compare/${encodeURIComponent(base)}...${encodeURIComponent(branch)}?expand=1` : null;
+}
 
 class GitError extends Error {
   constructor(readonly args: string[], readonly stderr: string) {
@@ -58,7 +74,7 @@ const systemOpen: Opener = (kind, path) => {
   });
 };
 
-export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): Module {
+export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?: GhRunner }): Module {
   // 必须是绝对路径：git worktree add 是在项目仓库里执行的，相对路径会被建到仓库里面去
   const worktreesDir = resolve(opts.worktreesDir);
   return {
@@ -77,6 +93,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
           created_at INTEGER NOT NULL
         )`,
         `CREATE TABLE workspace_problems (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL)`,
+        `ALTER TABLE workspaces ADD COLUMN pr_url TEXT`,
       ]);
       const get = (taskId: string) => k.db.prepare('SELECT * FROM workspaces WHERE task_id = ?').get(taskId) as Row | undefined;
       const need = (taskId: string): Row => {
@@ -87,10 +104,10 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
       const save = (w: Workspace) =>
         k.db
           .prepare(
-            `INSERT INTO workspaces (task_id, repo_path, mode, path, branch, base_branch, base_commit, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(task_id) DO UPDATE SET status = excluded.status`,
+            `INSERT INTO workspaces (task_id, repo_path, mode, path, branch, base_branch, base_commit, status, created_at, pr_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(task_id) DO UPDATE SET status = excluded.status, pr_url = excluded.pr_url`,
           )
-          .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt);
+          .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt, w.prUrl ?? null);
 
       // 对比基线看改动。用一份临时的索引把没提交、没跟踪的文件也算进来，不碰工作区真正的索引。
       const withSnapshot = async <T>(w: Row, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
@@ -125,7 +142,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
         // 直接在项目目录里干活：不建分支。是 git 仓库的话记下开始时的提交，之后可以对比着看改动。
         let w: Workspace = {
           taskId: p.taskId, repoPath: p.repoPath, mode: 'in_place', path: p.repoPath, branch: null, baseBranch, baseCommit: head,
-          status: 'active', createdAt: Date.now(),
+          status: 'active', prUrl: null, createdAt: Date.now(),
         };
         if (p.mode === 'worktree') {
           if (!top) fail('这个项目不是 git 仓库，建不了 worktree。新建任务时改选「直接在项目目录里」，或者先在项目里 git init 并提交一次。');
@@ -156,8 +173,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
           ctx.emit('workspace.finishFailed', { taskId: p.taskId, action: p.action, reason });
           throw new CommandError('finish_failed', reason);
         };
-        const done = (status: Workspace['status']) => {
-          const w = { ...toWorkspace(row), status };
+        const done = (status: Workspace['status'], prUrl: string | null = null) => {
+          const w = { ...toWorkspace(row), status, prUrl };
           save(w);
           ctx.emit('workspace.finished', { workspace: w, action: p.action });
           return {};
@@ -179,6 +196,28 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
             await git(row.path, ['commit', '-m', message], who);
           }
           if (p.action === 'keep') return done('kept');
+
+          // 推送并开 PR：推到 origin，再用 gh 开 PR。没装 gh 就只推送，给一个去网页上开 PR 的链接。
+          if (p.action === 'pr') {
+            const remote = await tryGit(row.repo_path, ['remote', 'get-url', 'origin']);
+            if (!remote) fail('这个项目没有远端 origin，推不上去。选「只保留分支」，或者先给项目加上远端。');
+            await git(row.path, ['push', '-u', 'origin', branch]);
+            const base = row.base_branch ?? 'main';
+            const [title, ...rest] = message.split('\n');
+            let url: string | null = null;
+            try {
+              const out = await (opts.gh ?? systemGh)(['pr', 'create', '--base', base, '--head', branch, '--title', title!.trim(), '--body', rest.join('\n').trim() || title!.trim()], row.path);
+              url = /https?:\/\/\S+/.exec(out)?.[0] ?? null;
+            } catch (e) {
+              const err = e as NodeJS.ErrnoException;
+              // 没装 gh：分支已经推上去了，给开 PR 的链接
+              if (err.code === 'ENOENT') url = compareUrl(remote!, base, branch);
+              // 这个分支已经有 PR 了：gh 会在报错里给出它的地址
+              else if (/already exists/i.test(err.message)) url = /https?:\/\/\S+/.exec(err.message)?.[0] ?? null;
+              else fail(`分支已经推到远端，但开 PR 失败了：${err.message.split('\n').slice(-2).join(' ')}`);
+            }
+            return done('pr', url);
+          }
 
           // 合并要在主工作区里做（基线分支在那里检出）。主工作区不干净、或不在基线分支上时不动它。
           const current = await tryGit(row.repo_path, ['symbolic-ref', '--short', '-q', 'HEAD']);
@@ -236,7 +275,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
           }
         }
         await tryGit(row.repo_path, ['worktree', 'prune']);
-        if (row.status !== 'kept' && row.branch && !p.keepBranch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
+        // 只保留分支、开了 PR 的，本地分支留着
+        if (row.status !== 'kept' && row.status !== 'pr' && row.branch && !p.keepBranch) await tryGit(row.repo_path, ['branch', '-D', row.branch]);
         return { leftover: existsSync(row.path) ? row.path : null };
       });
 
@@ -254,21 +294,23 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): 
 
       k.queries.register('workspace.changes', async (p) => {
         const r = get(p.taskId);
-        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false, commits: 0, baseAhead: 0, repoClean: null, onBase: null };
+        const empty = { files: [], additions: 0, deletions: 0, uncommitted: false, commits: 0, baseAhead: 0, repoClean: null, onBase: null, remote: null };
         if (!r || r.status !== 'active' || !r.base_commit) return empty;
         // 收尾面板要用的：任务分支上几个提交、基线又多了几个提交、项目目录干不干净、在不在基线分支上
         const count = async (cwd: string, range: string) => Number(await tryGit(cwd, ['rev-list', '--count', range])) || 0;
         const worktree = r.mode === 'worktree';
-        const [commits, baseAhead, repoStatus, current] = await Promise.all([
+        const [commits, baseAhead, repoStatus, current, remote] = await Promise.all([
           worktree ? count(r.path, `${r.base_commit}..HEAD`) : Promise.resolve(0),
           r.base_branch ? count(r.repo_path, `${r.base_commit}..refs/heads/${r.base_branch}`) : Promise.resolve(0),
           worktree ? tryGit(r.repo_path, ['status', '--porcelain']) : Promise.resolve(null),
           worktree ? tryGit(r.repo_path, ['symbolic-ref', '--short', '-q', 'HEAD']) : Promise.resolve(null),
+          worktree ? tryGit(r.repo_path, ['remote', 'get-url', 'origin']) : Promise.resolve(null),
         ]);
         const extra = {
           commits, baseAhead,
           repoClean: worktree && repoStatus !== null ? repoStatus === '' : null,
           onBase: worktree && r.base_branch ? current === r.base_branch : null,
+          remote: remote || null,
         };
         return withSnapshot(r, async (env) => {
           const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', r.base_commit!], env);

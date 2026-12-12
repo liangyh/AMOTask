@@ -85,7 +85,7 @@ test('看改动：没提交、没跟踪的文件也算在里面，而且不碰�
       { path: 'new.txt', status: 'added', additions: 2, deletions: 0 },
     ],
     additions: 3, deletions: 0, uncommitted: true,
-    commits: 0, baseAhead: 0, repoClean: true, onBase: true,
+    commits: 0, baseAhead: 0, repoClean: true, onBase: true, remote: null,
   });
   const diff = (await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff;
   expect(diff).toContain('+line 3');
@@ -346,3 +346,76 @@ test('合并后可以留着任务分支；看改动时带上提交数、项目�
   expect(git(repo, 'branch', '--list', ws.branch!)).toContain(ws.branch!);
   expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
 });
+
+test('推送并开 PR：推到 origin，用 gh 开 PR，记下地址；本地分支留着，worktree 清掉', async () => {
+  const origin = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-origin-')));
+  try {
+    git(origin, 'init', '-q', '--bare', '-b', 'main');
+    git(repo, 'remote', 'add', 'origin', origin);
+    git(repo, 'push', '-q', '-u', 'origin', 'main');
+    const calls: string[][] = [];
+    t = await createTestHost({
+      adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))],
+      gh: async (args) => {
+        calls.push(args);
+        return 'https://github.com/acme/web/pull/58\n';
+      },
+    });
+    const p = await t.client.command('project.add', { path: repo });
+    if (!p.ok) throw new Error(p.message);
+    const created = await t.client.command('task.create', { need: 'open a pr', projectId: p.data.projectId, workspaceMode: 'worktree' });
+    if (!created.ok) throw new Error(created.message);
+    const taskId = created.data.taskId;
+    await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+    const ws = (await t.client.query('workspace.get', { taskId })).data!;
+    expect((await t.client.query('workspace.changes', { taskId })).data.remote).toBe(origin);
+
+    expect((await t.client.command('run.finish', { taskId, action: 'pr', message: '登录加重试\n\n最多重试 3 次。' })).ok).toBe(true);
+    // 分支推到了 origin，里面有任务的改动
+    expect(git(origin, 'show', `${ws.branch}:new.txt`)).toBe('hello');
+    expect(calls).toEqual([['pr', 'create', '--base', 'main', '--head', ws.branch!, '--title', '登录加重试', '--body', '最多重试 3 次。']]);
+    expect((await t.client.query('workspace.get', { taskId })).data).toMatchObject({ status: 'pr', prUrl: 'https://github.com/acme/web/pull/58' });
+    expect(existsSync(ws.path)).toBe(false);
+    expect(git(repo, 'branch', '--list', ws.branch!)).toContain(ws.branch!);
+    // 项目目录（main）不变
+    expect(existsSync(join(repo, 'new.txt'))).toBe(false);
+    expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
+  } finally {
+    rmSync(origin, { recursive: true, force: true });
+  }
+});
+
+test('推送并开 PR：没装 gh 时只推送，GitHub 的远端给一个去开 PR 的链接；没有远端时不让推', async () => {
+  const { compareUrl } = await import('@amotask/modules');
+  expect(compareUrl('git@github.com:acme/web.git', 'main', 'task/1-a')).toBe('https://github.com/acme/web/compare/main...task%2F1-a?expand=1');
+  expect(compareUrl('https://github.com/acme/web', 'main', 'b')).toBe('https://github.com/acme/web/compare/main...b?expand=1');
+  expect(compareUrl('https://gitlab.com/acme/web.git', 'main', 'b')).toBeNull();
+
+  const { taskId } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  const r = await t.client.command('run.finish', { taskId, action: 'pr' });
+  expect(r).toMatchObject({ ok: false, code: 'finish_failed' });
+  expect(!r.ok && r.message).toContain('origin');
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('in_review');
+});
+
+test('终端：在任务目录里跑命令，拿得到输出和退出码；能停掉跑不完的命令', async () => {
+  const { taskId, ws } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  const win = process.platform === 'win32';
+  const r = await t.client.command('terminal.run', { taskId, cwd: ws.path, command: win ? 'type new.txt && exit 3' : 'cat new.txt; exit 3' });
+  if (!r.ok) throw new Error(r.message);
+  await t.waitFor('terminal.exited', (e) => e.payload.runId === r.data.runId, 20000);
+  const [run] = (await t.client.query('terminal.runs', { taskId })).data;
+  expect(run).toMatchObject({ id: r.data.runId, cwd: ws.path, exitCode: 3, running: false });
+  expect(run!.output).toContain('hello');
+
+  // 停掉一个跑不完的命令
+  const long = await t.client.command('terminal.run', { taskId, cwd: ws.path, command: win ? 'ping -n 30 127.0.0.1' : 'sleep 30' });
+  if (!long.ok) throw new Error(long.message);
+  expect((await t.client.query('terminal.runs', { taskId })).data.at(-1)).toMatchObject({ running: true });
+  expect((await t.client.command('terminal.kill', { runId: long.data.runId })).ok).toBe(true);
+  await t.waitFor('terminal.exited', (e) => e.payload.runId === long.data.runId, 20000);
+  expect((await t.client.query('terminal.runs', { taskId })).data.at(-1)).toMatchObject({ running: false });
+
+  // 目录不在了就不跑
+  expect(await t.client.command('terminal.run', { taskId, cwd: join(ws.path, 'nope'), command: 'ls' })).toMatchObject({ ok: false, code: 'not_a_directory' });
+}, 30000);

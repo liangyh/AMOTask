@@ -1,13 +1,20 @@
 import { z } from 'zod';
 import {
   AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema,
-  TaskSchema, TaskStatusSchema, WorkspaceModeSchema, WorkspaceSchema,
+  TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema,
 } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
 
+// 命令定义里写了 secretPayload 的，命令记录里不存它的内容（比如图片这种又大又没必要留底的）
 export const commandDefs = {
+  'attachment.add': {
+    // 上传一张要发给 agent 的图片。data 是 base64；返回的编号在发消息时带上
+    payload: z.object({ mediaType: z.enum(['image/png', 'image/jpeg', 'image/gif', 'image/webp']), data: z.string().min(1).max(8_000_000) }),
+    result: z.object({ id: z.string() }),
+    secretPayload: true,
+  },
   'project.add': {
     payload: z.object({ path: z.string().min(1), name: z.string().optional() }),
     result: z.object({ projectId: z.string() }),
@@ -63,7 +70,7 @@ export const commandDefs = {
   'run.start': {
     // 开始一个还在待办的任务（或者上次没开始成、还没有会话的失败任务）：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
-    payload: z.object({ taskId: z.string(), prompt: z.string().min(1) }),
+    payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
     result: z.object({}),
   },
   'run.draftCommit': {
@@ -101,11 +108,25 @@ export const commandDefs = {
     result: z.object({}),
   },
   'session.start': {
-    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional() }),
+    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional(), model: z.string().optional(), permissionMode: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
     result: z.object({ sessionId: z.string() }),
   },
   'session.send': {
-    payload: z.object({ sessionId: z.string(), text: z.string().min(1) }),
+    payload: z.object({ sessionId: z.string(), text: z.string().min(1), attachments: z.array(z.string()).max(5).optional() }),
+    result: z.object({}),
+  },
+  'terminal.run': {
+    // 在任务的目录里跑一条命令。cwd 是任务的工作目录（界面从 workspace.get 拿到）
+    payload: z.object({ taskId: z.string(), cwd: z.string(), command: z.string().min(1).max(4000) }),
+    result: z.object({ runId: z.string() }),
+  },
+  'terminal.kill': {
+    payload: z.object({ runId: z.string() }),
+    result: z.object({}),
+  },
+  'session.configure': {
+    // 换模型或权限模式。agent 正在跑就当场换；没在跑就记下，下次接上时用。null 是换回 agent 自己的默认。
+    payload: z.object({ sessionId: z.string(), model: z.string().nullable().optional(), permissionMode: z.string().nullable().optional() }),
     result: z.object({}),
   },
   'session.interrupt': {
@@ -140,6 +161,9 @@ export const eventDefs = {
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
   'run.commitDrafted': z.object({ taskId: z.string(), message: z.string() }),
   'workspace.ready': z.object({ workspace: WorkspaceSchema }),
+  // 终端的开始和结束；中间的输出不进事件日志，界面边跑边用 terminal.runs 取
+  'terminal.started': z.object({ run: TerminalRunSchema }),
+  'terminal.exited': z.object({ runId: z.string(), taskId: z.string(), exitCode: z.number().nullable() }),
   'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),
   'workspace.finished': z.object({ workspace: WorkspaceSchema, action: FinishActionSchema }),
   // 没收尾成：合并冲突，或主工作区不干净。reason 是给人看的说明
@@ -164,6 +188,10 @@ export const queryDefs = {
   'project.list': { params: z.object({}), result: z.array(ProjectSchema) },
   'project.get': { params: z.object({ projectId: z.string() }), result: ProjectSchema.nullable() },
   'agent.list': { params: z.object({}), result: z.array(AgentInfoSchema) },
+  'terminal.runs': { params: z.object({ taskId: z.string() }), result: z.array(TerminalRunSchema) },
+  'attachment.get': { params: z.object({ id: z.string() }), result: z.object({ mediaType: z.string(), data: z.string() }).nullable() },
+  // 最近用各个 agent 打开过的仓库，首次启动时列出来让人选
+  'agent.recentProjects': { params: z.object({}), result: z.array(z.object({ path: z.string(), name: z.string(), agent: z.string() })) },
   'project.git': { params: z.object({ projectId: z.string() }), result: ProjectGitSchema },
   'device.info': { params: z.object({}), result: DeviceInfoSchema },
   'workspace.get': { params: z.object({ taskId: z.string() }), result: WorkspaceSchema.nullable() },
@@ -179,6 +207,7 @@ export const queryDefs = {
       baseAhead: z.number(), // 任务开始之后，基线分支上又多了几个提交
       repoClean: z.boolean().nullable(), // 项目目录（主工作区）里有没有没提交的改动；不适用时是 null
       onBase: z.boolean().nullable(), // 项目目录现在是不是在基线分支上；不适用时是 null
+      remote: z.string().nullable(), // 远端 origin 的地址，推送和开 PR 要用；没有是 null
     }),
   },
   'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },

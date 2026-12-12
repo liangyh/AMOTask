@@ -1,9 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ChangedFile, FinishAction, QueryResult, Task, Workspace } from '@amotask/protocol';
-import { host, isMac } from './host';
+import { addComment, commentsMessage, markSent, removeComment, useComments, type Comment } from './comments';
+import { host, isMac, keyHint } from './host';
 import { t, tr } from './i18n';
 import { useStore } from './store';
-import { Button, Icon, Mono, Popup } from './ui';
+import { Button, Chip, Icon, Mono, Popup } from './ui';
 
 // 「改动」标签页，照设计稿的 review：左边文件列表，中间 diff，右边收尾。
 // 改动是向 Host 查出来的（Host 调 git），界面自己不碰文件系统。
@@ -64,8 +65,48 @@ const Stat = ({ add, del }: { add: number; del: number }) => (
   <span className="whitespace-nowrap text-[length:var(--fs2)]"><span className="text-green">+{add}</span> <span className="text-red">−{del}</span></span>
 );
 
-function Diff({ taskId, file, refresh }: { taskId: string; file: ChangedFile; refresh: unknown }) {
+// 一条批注的样子，照设计稿：灰底小卡片，右边是「待发回」或「已发回」
+function Note({ c, onRemove }: { c: Comment; onRemove(): void }) {
+  return (
+    <div className="my-1.5 ml-[100px] mr-3 flex max-w-[640px] items-start gap-2 rounded-[calc(var(--radius-card)-2px)] border border-line bg-raised px-2.5 py-2 font-sans text-[length:var(--fs2)] leading-[18px]">
+      <span className="mt-0.5 flex text-fg3"><Icon name="comment" size={14} /></span>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap">{c.text}</span>
+      <Chip tone={c.sent ? 'neutral' : 'accent'}>{c.sent ? t('comments.sent') : t('comments.unsent')}</Chip>
+      <button type="button" aria-label={t('comments.remove')} title={t('comments.remove')} onClick={onRemove} className="flex text-fg3 hover:text-fg"><Icon name="x" size={13} /></button>
+    </div>
+  );
+}
+
+function NoteEditor({ onSave, onCancel }: { onSave(text: string): void; onCancel(): void }) {
+  const [text, setText] = useState('');
+  return (
+    <div className="my-1.5 ml-[100px] mr-3 flex max-w-[640px] flex-col gap-2 rounded-[calc(var(--radius-card)-2px)] border border-accent-fg bg-raised p-2 font-sans">
+      <textarea
+        rows={2}
+        autoFocus
+        aria-label={t('comments.editorLabel')}
+        placeholder={t('comments.placeholder')}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) onSave(text);
+          if (e.key === 'Escape') onCancel();
+        }}
+        className="block w-full resize-none border-0 bg-transparent p-0 text-[length:var(--fs)] text-fg outline-0"
+      />
+      <div className="flex items-center gap-2">
+        <Button small kind="primary" hint={keyHint('enter')} disabled={!text.trim()} onClick={() => onSave(text)}>{t('comments.add')}</Button>
+        <Button small kind="ghost" onClick={onCancel}>{t('common.cancel')}</Button>
+      </div>
+    </div>
+  );
+}
+
+function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
+  taskId: string; file: ChangedFile; refresh: unknown; comments: Comment[]; onSend(): void; sendState: { count: number; can: boolean; busy: boolean; agent: string };
+}) {
   const [lines, setLines] = useState<DiffLine[] | null>(null);
+  const [editing, setEditing] = useState<string | null>(null); // 正在哪一行上写批注
   useEffect(() => {
     let stale = false;
     setLines(null);
@@ -78,12 +119,22 @@ function Diff({ taskId, file, refresh }: { taskId: string; file: ChangedFile; re
     };
   }, [taskId, file.path, refresh]);
 
+  const mine = comments.filter((c) => c.path === file.path);
+  // 删掉的行批在旧行号上，别的批在新行号上
+  const anchor = (l: DiffLine) => (l.kind === 'del' ? { side: 'old' as const, line: l.old! } : { side: 'new' as const, line: l.neu! });
+  const lineKey = (l: DiffLine) => { const a = anchor(l); return `${a.side}:${a.line}`; };
   const ln = (n: number | undefined) => <span className="w-[34px] shrink-0 select-none pr-2 text-right text-fg3">{n ?? ''}</span>;
   return (
     <div className="flex min-w-0 flex-[999_1_420px] flex-col">
       <div className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line px-3 py-1">
         <Mono className="min-w-0 truncate">{file.path}</Mono>
         <Stat add={file.additions} del={file.deletions} />
+        <span className="flex-1" />
+        {sendState.count > 0 && (
+          <Button small icon="comment" disabled={!sendState.can || sendState.busy} title={sendState.can ? undefined : t('comments.cannotSend', { agent: sendState.agent })} onClick={onSend}>
+            {t('comments.send', { n: sendState.count, agent: sendState.agent })}
+          </Button>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-auto py-2 font-mono text-xs leading-5">
         {!lines ? (
@@ -91,18 +142,35 @@ function Diff({ taskId, file, refresh }: { taskId: string; file: ChangedFile; re
         ) : !lines.length ? (
           <p className="m-0 px-3 font-sans text-fg3">{t('changes.noText')}</p>
         ) : (
-          lines.map((l, i) =>
-            l.kind === 'hunk' ? (
-              <div key={i} className="bg-surface px-3 py-0.5 text-fg3">{l.text}</div>
-            ) : (
-              <div key={i} className={`flex w-max min-w-full ${l.kind === 'add' ? 'bg-add-bg' : l.kind === 'del' ? 'bg-del-bg' : ''}`}>
-                {ln(l.old)}
-                {ln(l.neu)}
-                <span className={`w-4 shrink-0 select-none text-center ${l.kind === 'add' ? 'text-green' : l.kind === 'del' ? 'text-red' : ''}`}>{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
-                <span className="whitespace-pre pr-3">{l.text}</span>
+          lines.map((l, i) => {
+            if (l.kind === 'hunk') return <div key={i} className="bg-surface px-3 py-0.5 text-fg3">{l.text}</div>;
+            const k = lineKey(l);
+            const notes = mine.filter((c) => `${c.side}:${c.line}` === k);
+            return (
+              <div key={i}>
+                <div className={`group relative flex w-max min-w-full ${l.kind === 'add' ? 'bg-add-bg' : l.kind === 'del' ? 'bg-del-bg' : ''}`}>
+                  {/* 鼠标移到行上，行号左边出现「+」，点了在这一行写批注 */}
+                  <button type="button" aria-label={t('comments.addOnLine')} title={t('comments.addOnLine')} onClick={() => setEditing(k)} className="absolute left-0.5 top-0.5 hidden size-4 items-center justify-center rounded-[3px] bg-accent text-on-accent group-hover:flex focus-visible:flex">
+                    <Icon name="plus" size={11} />
+                  </button>
+                  {ln(l.old)}
+                  {ln(l.neu)}
+                  <span className={`w-4 shrink-0 select-none text-center ${l.kind === 'add' ? 'text-green' : l.kind === 'del' ? 'text-red' : ''}`}>{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
+                  <span className="whitespace-pre pr-3">{l.text}</span>
+                </div>
+                {notes.map((c) => <Note key={c.id} c={c} onRemove={() => removeComment(taskId, c.id)} />)}
+                {editing === k && (
+                  <NoteEditor
+                    onCancel={() => setEditing(null)}
+                    onSave={(text) => {
+                      addComment(taskId, { path: file.path, ...anchor(l), code: l.text, text: text.trim() });
+                      setEditing(null);
+                    }}
+                  />
+                )}
               </div>
-            ),
-          )
+            );
+          })
         )}
       </div>
     </div>
@@ -162,8 +230,10 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
     merged: t('finish.resultMerged', { base: workspace?.baseBranch ?? '' }),
     kept: workspace?.branch ? t('finish.resultKept', { branch: workspace.branch }) : t('finish.resultDone'),
     discarded: t('finish.resultDiscarded'),
+    pr: '',
     active: '',
   };
+  const device = useStore((s) => s.device);
   const closed = task.status === 'done' || task.status === 'cancelled';
   const plain = !workspace || workspace.mode === 'in_place'; // 没有分支可合并
   const base = workspace?.baseBranch ?? t('finish.baseFallback');
@@ -174,8 +244,14 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
     : changes?.repoClean === false
       ? t('finish.mergeDirty')
       : t('finish.mergeClean');
-  const options: { id: FinishAction; name: string; desc: string; warn?: boolean }[] = [
+  const options: { id: FinishAction; name: string; desc: string; warn?: boolean; disabled?: boolean }[] = [
     { id: 'merge', name: t('finish.merge', { base }), desc: mergeDesc, warn: changes?.onBase === false || changes?.repoClean === false },
+    {
+      id: 'pr',
+      name: t('finish.pr'),
+      desc: !changes?.remote ? t('finish.prNoRemote') : device?.gh.installed ? t('finish.prDesc') : t('finish.prNoGh'),
+      disabled: !changes?.remote,
+    },
     { id: 'keep', name: t('finish.keep'), desc: t('finish.keepDesc', { branch: workspace?.branch ?? '' }) },
     { id: 'discard', name: t('finish.discard'), desc: t('finish.discardDesc') },
   ];
@@ -199,7 +275,14 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
         </div>
       )}
       {finished || closed ? (
-        <p className="m-0 text-fg2">{finished ? result[workspace.status] : t('finish.closed')}</p>
+        workspace?.status === 'pr' ? (
+          <p className="m-0 break-words text-fg2">
+            {tr('finish.resultPr', { branch: <Mono>{workspace.branch}</Mono> })}
+            {workspace.prUrl && <> <a href={workspace.prUrl} target="_blank" rel="noreferrer noopener" className="text-accent-fg underline underline-offset-2">{/\/pull\/\d+/.test(workspace.prUrl) ? t('finish.openPr') : t('finish.createPr')}</a></>}
+          </p>
+        ) : (
+          <p className="m-0 text-fg2">{finished ? result[workspace.status] : t('finish.closed')}</p>
+        )
       ) : task.status !== 'in_review' ? (
         <p className="m-0 text-[length:var(--fs2)] text-fg3">{task.status === 'backlog' ? t('finish.notStarted') : t('finish.working', { agent: agentLabel })}</p>
       ) : plain ? (
@@ -211,8 +294,8 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
         <>
           <div className="overflow-hidden rounded-[calc(var(--radius-card)-2px)] border border-line">
             {options.map((o, i) => (
-              <label key={o.id} className={`flex cursor-pointer gap-2.5 px-2.5 py-2 ${i ? 'border-t border-line' : ''} ${action === o.id ? 'bg-accent-soft' : ''}`}>
-                <input type="radio" name="finish" checked={action === o.id} onChange={() => { setAction(o.id); setConfirming(false); }} className="mt-[3px] accent-accent" />
+              <label key={o.id} className={`flex gap-2.5 px-2.5 py-2 ${i ? 'border-t border-line' : ''} ${action === o.id ? 'bg-accent-soft' : ''} ${o.disabled ? 'opacity-55' : 'cursor-pointer'}`}>
+                <input type="radio" name="finish" checked={action === o.id} disabled={o.disabled} onChange={() => { setAction(o.id); setConfirming(false); }} className="mt-[3px] accent-accent" />
                 <span className="flex min-w-0 flex-col">
                   <span className={action === o.id ? 'font-semibold' : ''}>{o.name}</span>
                   <span className={`text-[length:var(--fs2)] leading-[17px] ${o.warn ? 'text-amber' : action === o.id ? 'text-fg2' : 'text-fg3'}`}>{o.desc}</span>
@@ -254,6 +337,9 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
           {action === 'merge' && (
             <Button kind="primary" icon="merge" disabled={busy || !changes?.files.length} onClick={() => void run('merge')}>{busy ? t('common.working') : t('finish.mergeButton')}</Button>
           )}
+          {action === 'pr' && (
+            <Button kind="primary" icon="pr" disabled={busy || !changes?.remote} onClick={() => void run('pr')}>{busy ? t('common.working') : t('finish.prButton')}</Button>
+          )}
           {action === 'keep' && (
             <Button kind="primary" icon="branch" disabled={busy} onClick={() => void run('keep')}>{busy ? t('common.working') : t('finish.keepButton')}</Button>
           )}
@@ -268,8 +354,23 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
   );
 }
 
-export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel }: { task: Task; workspace: Workspace | null; changes: Changes | null; refresh: unknown; onDone(): void; agentLabel: string }) {
+export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel, send }: {
+  task: Task; workspace: Workspace | null; changes: Changes | null; refresh: unknown; onDone(): void; agentLabel: string;
+  send: { can: boolean; run(text: string): Promise<{ ok: true } | { ok: false; message: string }> };
+}) {
   const [selected, setSelected] = useState<string | null>(null);
+  const comments = useComments(task.id);
+  const unsent = comments.filter((c) => !c.sent);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  // 把还没发回的批注合成一段话，发到会话里；agent 开始改，任务回到进行中
+  const sendComments = async () => {
+    setSending(true);
+    const r = await send.run(commentsMessage(unsent));
+    setSending(false);
+    setSendError(r.ok ? null : r.message);
+    if (r.ok) markSent(task.id, unsent.map((c) => c.id));
+  };
   const files = changes?.files ?? [];
   const file = files.find((f) => f.path === selected) ?? files[0];
   const mark = { added: 'changes.added', deleted: 'changes.deleted', renamed: 'changes.renamed', modified: null } as const;
@@ -286,9 +387,10 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
         {files.map((f) => {
           const m = mark[f.status];
           return (
-            <button key={f.path} type="button" title={f.path} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] ${isMac ? 'min-h-7' : 'min-h-8'} ${f === file ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}>
+            <button key={f.path} type="button" title={f.path} data-comments={comments.filter((c) => c.path === f.path && !c.sent).length || undefined} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] ${isMac ? 'min-h-7' : 'min-h-8'} ${f === file ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}>
               <span className="flex text-fg3"><Icon name="file" size={14} /></span>
               <span className="min-w-0 flex-1 truncate">{f.path}</span>
+              {comments.some((c) => c.path === f.path && !c.sent) && <span className="flex text-accent-fg" title={t('comments.hasUnsent')}><Icon name="comment" size={12} /></span>}
               {m && <span className={f.status === 'deleted' ? 'text-red' : 'text-green'}>{t(m)}</span>}
               <span className={`whitespace-nowrap ${f === file ? 'text-fg2' : 'text-fg3'}`}>+{f.additions} −{f.deletions}</span>
             </button>
@@ -296,12 +398,13 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
         })}
       </div>
       {file ? (
-        <Diff taskId={task.id} file={file} refresh={refresh} />
+        <Diff taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
       ) : (
         <div className="flex min-w-0 flex-[999_1_420px] items-start p-4 text-fg3">
           {!workspace ? t('changes.noWorkspace') : workspace.status !== 'active' ? t('changes.finished') : !workspace.baseCommit ? t('changes.notGit') : t('changes.none')}
         </div>
       )}
+      {sendError && <p role="alert" className="m-0 w-full border-t border-line px-3 py-1.5 text-[length:var(--fs2)] text-red">{sendError}</p>}
       <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} />
     </div>
   );

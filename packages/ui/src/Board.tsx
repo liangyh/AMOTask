@@ -1,9 +1,11 @@
 import type { Task, TaskStatus } from '@amotask/protocol';
 import { host, isMac, keyHint } from './host';
-import { formatElapsed, t } from './i18n';
+import { formatAgo, formatElapsed, t } from './i18n';
+import { remember } from './prefs';
 import { Header, PageTitle } from './Shell';
 import { useStore, type Pending } from './store';
-import { Button, Dot, Empty, Icon, Popup, StatusLine, useMinuteTick } from './ui';
+import { useState } from 'react';
+import { Button, Dot, Empty, Icon, Popup, Seg, StatusLine, useMinuteTick } from './ui';
 
 // 看板，照设计稿的 board.mjs：四列，卡片上有项目、agent、标题、分支、一行状态；在等人的卡片底下多一条琥珀色，写着要批准或回答什么。
 
@@ -22,15 +24,14 @@ export function pendingText(p: Pending): string {
   return '';
 }
 
-function Card({ task, now }: { task: Task; now: number }) {
-  const open = useStore((s) => s.open);
+// 卡片和列表共用：任务的项目、agent、分支，和状态那一行写什么
+function useCardInfo(task: Task, now: number) {
   const project = useStore((s) => (task.projectId ? s.projects[task.projectId]?.name : undefined));
   const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const workspace = useStore((s) => s.workspaces[task.id]);
   const pending = useStore((s) => s.pending.find((p) => p.taskId === task.id));
   const stats = useStore((s) => s.stats[task.id]);
-  const waiting = task.status === 'needs_input';
-  const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept') ? workspace.branch : null;
+  const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept' || workspace.status === 'pr') ? workspace.branch : null;
   const inPlace = workspace?.mode === 'in_place' && workspace.status === 'active';
 
   // 状态那一行写什么：进行中写已经多久，待审阅写改了多少，完成写结果
@@ -45,16 +46,27 @@ function Card({ task, now }: { task: Task; now: number }) {
       case 'done':
         if (workspace?.status === 'merged') return t('card.merged');
         if (workspace?.status === 'kept' && workspace.branch) return t('card.kept');
+        if (workspace?.status === 'pr') {
+          const n = /\/pull\/(\d+)/.exec(workspace.prUrl ?? '')?.[1];
+          return n ? t('card.prOpened', { n }) : t('card.pushed');
+        }
         return undefined;
       default:
         return undefined;
     }
   })();
+  return { project, agent, workspace, pending, branch, inPlace, status };
+}
 
+const openTask = (task: Task) => useStore.getState().open({ name: 'task', taskId: task.id, ...(task.status === 'in_review' ? { tab: 'changes' as const } : {}) });
+
+function Card({ task, now }: { task: Task; now: number }) {
+  const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
+  const waiting = task.status === 'needs_input';
   return (
     <button
       type="button"
-      onClick={() => open({ name: 'task', taskId: task.id, ...(task.status === 'in_review' ? { tab: 'changes' as const } : {}) })}
+      onClick={() => openTask(task)}
       className={`flex flex-col gap-2 rounded-card border bg-surface p-3 text-left ${waiting ? 'border-amber-line' : 'border-line'}`}
     >
       <span className="flex items-center justify-between gap-2 text-[length:var(--fs2)] text-fg3">
@@ -78,6 +90,46 @@ function Card({ task, now }: { task: Task; now: number }) {
   );
 }
 
+// 列表视图：一行一个任务，等你的排在最前面
+const ORDER: TaskStatus[] = ['needs_input', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
+function Row({ task, now }: { task: Task; now: number }) {
+  const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
+  const waiting = task.status === 'needs_input';
+  return (
+    <tr onClick={() => openTask(task)} className="cursor-pointer hover:bg-sel/40">
+      <td className="relative border-b border-line py-2 pl-3 pr-2.5 align-middle">
+        {waiting && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-[2px] bg-amber" />}
+        <button type="button" onClick={(e) => { e.stopPropagation(); openTask(task); }} className="block max-w-full truncate text-left font-semibold">{task.title}</button>
+        <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={12} /><span className="truncate">{project ?? t('card.noProject')}</span></span>
+      </td>
+      <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
+        <span className="flex min-w-0"><StatusLine status={task.status}>{status}</StatusLine></span>
+        {waiting && pending && <span className="mt-0.5 block truncate text-amber">{pendingText(pending)}</span>}
+      </td>
+      <td className="border-b border-line px-2.5 py-2 align-middle text-fg3">
+        {(branch || inPlace) && <span className={`block truncate ${branch ? 'font-mono text-[11.5px]' : 'text-[length:var(--fs2)]'}`}>{branch ?? t('card.inPlace')}</span>}
+      </td>
+      <td className="whitespace-nowrap border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)] text-fg2">{agent}</td>
+      <td className="whitespace-nowrap border-b border-line py-2 pl-2.5 pr-3 text-right align-middle text-[length:var(--fs2)] text-fg3">{formatAgo(now - task.updatedAt)}</td>
+    </tr>
+  );
+}
+
+function ListView({ tasks, now, empty }: { tasks: Task[]; now: number; empty: string }) {
+  const list = [...tasks].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updatedAt - a.updatedAt);
+  if (!list.length) return <Empty>{empty}</Empty>;
+  const th = (text: string, cls = '') => <th scope="col" className={`border-b border-line px-2.5 py-2 text-left text-[length:var(--fs2)] font-semibold text-fg3 ${cls}`}>{text}</th>;
+  return (
+    <div className="overflow-x-auto rounded-card border border-line bg-surface">
+      <table className="w-full min-w-[720px] table-fixed border-separate border-spacing-0 [&_tbody_tr:last-child_td]:border-b-0">
+        <colgroup><col className="w-[38%]" /><col className="w-[24%]" /><col className="w-[18%]" /><col className="w-[10%]" /><col className="w-[10%]" /></colgroup>
+        <thead><tr>{th(t('list.task'), 'pl-3')}{th(t('list.status'))}{th(t('list.branch'))}{th('Agent')}{th(t('list.updated'), 'pr-3 text-right')}</tr></thead>
+        <tbody>{list.map((x) => <Row key={x.id} task={x} now={now} />)}</tbody>
+      </table>
+    </div>
+  );
+}
+
 const isOver = (x: Task) => x.status === 'done' || x.status === 'cancelled';
 async function archiveAll(tasks: Task[]) {
   const h = await host();
@@ -94,6 +146,12 @@ export function BoardPage() {
   const setProjectFilter = useStore((s) => s.setProjectFilter);
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const now = useMinuteTick();
+  // 看板还是列表，记在这台设备上
+  const [mode, setMode] = useState<'board' | 'list'>(() => (remember.get('boardView') === 'list' ? 'list' : 'board'));
+  const chooseMode = (m: 'board' | 'list') => {
+    setMode(m);
+    remember.set('boardView', m);
+  };
 
   // 搜索：标题、需求、项目名、分支里有这几个字就算
   const q = query.trim().toLowerCase();
@@ -108,7 +166,7 @@ export function BoardPage() {
   return (
     <>
       <Header
-        left={<PageTitle>{t('board.title')}</PageTitle>}
+        left={<><PageTitle>{t('board.title')}</PageTitle><Seg label={t('board.viewMode')} value={mode} onChange={chooseMode} options={[{ value: 'board', label: t('board.viewBoard') }, { value: 'list', label: t('board.viewList') }]} /></>}
         right={<Button kind="primary" icon="plus" hint={keyHint('N')} onClick={() => setNewTaskOpen(true)}>{t('board.newTask')}</Button>}
       />
       <div className={`flex shrink-0 flex-wrap items-center gap-2 pt-2.5 ${pad}`}>
@@ -125,6 +183,9 @@ export function BoardPage() {
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
+        {mode === 'list' ? (
+          <div className={`pb-5 pt-3 ${pad}`}><ListView tasks={all} now={now} empty={q ? t('board.noMatch') : t('board.empty')} /></div>
+        ) : (
         <div className={`flex flex-wrap items-start gap-3 pb-5 pt-3 ${pad}`}>
           {COLUMNS.map((col) => {
             const list = all.filter((x) => col.statuses.includes(x.status)).sort((a, b) => col.statuses.indexOf(a.status) - col.statuses.indexOf(b.status));
@@ -150,6 +211,7 @@ export function BoardPage() {
             );
           })}
         </div>
+        )}
       </div>
     </>
   );

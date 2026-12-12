@@ -55,7 +55,15 @@ function Detected() {
     // Windows 的设置页里和上下的卡片一样用控件圆角
     <div className={`overflow-hidden border border-line bg-surface ${isMac ? 'rounded-card' : 'rounded-ctrl'}`}>
       {row(!!device?.git.installed, 'Git', !device ? '…' : device.git.installed ? (device.git.version ?? '') : t('settings.gitMissing'), true)}
-      {agents.map((a) => row(a.installed, a.label, a.installed ? [a.version && a.version !== '0' ? a.version : '', a.detail].filter(Boolean).join(' · ') : (a.detail ?? t('settings.agentMissing'))))}
+      {agents.map((a) =>
+        row(
+          a.installed && a.login !== 'none',
+          a.label,
+          !a.installed
+            ? (a.detail ?? t('settings.agentMissing'))
+            : [a.version && a.version !== '0' ? a.version : '', a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? t('welcome.notLoggedIn', { agent: a.label }) : a.detail].filter(Boolean).join(' · '),
+        ),
+      )}
     </div>
   );
 }
@@ -142,6 +150,7 @@ function MacPane() {
                 <div className="ml-[164px] h-px bg-line" />
                 {row(t('settings.startup'), <div className="flex flex-col gap-0.5">{tick(t('settings.openAtLogin'), prefs.openAtLogin, (v) => setPref('openAtLogin', v), !prefs.canOpenAtLogin)}{!prefs.canOpenAtLogin && <span className="text-[length:var(--fs2)] text-fg3">{t('settings.openAtLoginDev')}</span>}</div>)}
                 {row(t('settings.onClose'), tick(t('settings.keepInMenuBar'), prefs.keepInTray, (v) => setPref('keepInTray', v)))}
+                {row(t('settings.notify'), <div className="flex flex-col gap-0.5">{tick(t('settings.notifyTick'), prefs.notify, (v) => setPref('notify', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.notifyHint')}</span></div>)}
               </>
             )}
             {row(
@@ -222,6 +231,7 @@ function WinPage() {
           <>
             {group(t('settings.general'))}
             {card('up', t('settings.openAtLoginWin'), prefs.canOpenAtLogin ? t('settings.openAtLoginWinHint') : t('settings.openAtLoginDev'), toggle(prefs.openAtLogin, (v) => setPref('openAtLogin', v), t('settings.openAtLoginWin'), !prefs.canOpenAtLogin))}
+            {card('bell', t('settings.notify'), t('settings.notifyHint'), toggle(prefs.notify, (v) => setPref('notify', v), t('settings.notify')))}
             {card('x', t('settings.onCloseWin'), t('settings.onCloseWinHint'), (
               <Popup
                 label={t('settings.onCloseWin')}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { host, inShell, isMac, keyHint } from './host';
 import { t } from './i18n';
+import { useInbox } from './Inbox';
 import { useStore } from './store';
 import { Dot, Icon, deviceIcon, type IconName } from './ui';
 
@@ -96,7 +97,7 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
   const device = useStore((s) => s.device);
   const connected = useStore((s) => s.connected);
   const archived = useStore((s) => s.archived);
-  const waiting = Object.values(tasks).filter((t) => t.status === 'needs_input').length;
+  const inbox = useInbox().length;
   const openTask = view.name === 'task' ? (tasks[view.taskId] ? 'board' : archived[view.taskId] ? 'archived' : 'board') : null;
   const onBoard = (view.name === 'board' || openTask === 'board') && !projectFilter;
   const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
@@ -109,7 +110,8 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
         <span aria-hidden="true" className="inline-flex size-5 items-center justify-center rounded-[5px] bg-bubble text-fg2"><Icon name={deviceIcon} size={13} /></span>
         <span className="min-w-0 flex-1 truncate">{t('nav.local')}</span>
       </div>
-      <NavItem icon="board" label={t('nav.board')} active={onBoard} badge={waiting} onClick={() => setProjectFilter('')} />
+      <NavItem icon="bell" label={t('nav.inbox')} active={view.name === 'inbox'} badge={inbox} onClick={() => open({ name: 'inbox' })} />
+      <NavItem icon="board" label={t('nav.board')} active={onBoard} onClick={() => setProjectFilter('')} />
       <div className={`mt-3 flex h-6 shrink-0 items-center justify-between text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>
         <span>{t('nav.projects')}</span>
         <button type="button" aria-label={t('nav.addProject')} title={t('nav.addProject')} onClick={onAddProject} className="inline-flex size-5 items-center justify-center rounded-[4px] text-fg3 hover:text-fg">

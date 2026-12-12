@@ -49,7 +49,8 @@ export async function startLocalServer(opts: LocalServerOptions): Promise<LocalS
       let size = 0;
       req.on('data', (c: Buffer) => {
         size += c.length;
-        if (size > 1_000_000) {
+        // 图片要传上来，放宽到 12MB（只听本机，要令牌）
+        if (size > 12_000_000) {
           bad(new Error('请求体太大'));
           req.destroy();
         } else chunks.push(c);

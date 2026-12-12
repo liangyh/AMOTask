@@ -61,7 +61,8 @@ export const WorkspaceSchema = z.object({
   branch: z.string().nullable(),
   baseBranch: z.string().nullable(),
   baseCommit: z.string().nullable(),
-  status: z.enum(['active', 'merged', 'kept', 'discarded']),
+  status: z.enum(['active', 'merged', 'kept', 'pr', 'discarded']), // pr：推到远端并开了 PR
+  prUrl: z.string().nullable().default(null), // 开好的 PR 的地址；没装 gh 时是去开 PR 的链接；都没有是 null
   createdAt: z.number(),
 });
 export type Workspace = z.infer<typeof WorkspaceSchema>;
@@ -74,7 +75,7 @@ export const ChangedFileSchema = z.object({
 });
 export type ChangedFile = z.infer<typeof ChangedFileSchema>;
 
-export const FinishActionSchema = z.enum(['merge', 'keep', 'discard']);
+export const FinishActionSchema = z.enum(['merge', 'pr', 'keep', 'discard']);
 export type FinishAction = z.infer<typeof FinishActionSchema>;
 
 // 这台设备上能用的 agent
@@ -86,6 +87,10 @@ export const AgentInfoSchema = z.object({
   detail: z.string().optional(),
   needsProject: z.boolean(), // 要在一个项目目录里才能干活
   steer: z.boolean().default(false), // 干活途中能插话
+  models: z.array(z.string()).default([]), // 能选的模型（id）；空的就不显示这个选项
+  login: z.enum(['subscription', 'apiKey', 'none']).nullable().default(null), // 登录了没有；看不出来是 null
+  permissionModes: z.array(z.string()).default([]), // 能选的权限模式（id）；空的就不显示
+  images: z.boolean().default(false), // 能不能附上图片
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;
 
@@ -101,6 +106,20 @@ export const ProjectGitSchema = z.object({
 });
 export type ProjectGit = z.infer<typeof ProjectGitSchema>;
 
+// 在任务目录里跑的一次命令（终端标签页）
+export const TerminalRunSchema = z.object({
+  id: z.string(),
+  taskId: z.string(),
+  command: z.string(),
+  cwd: z.string(),
+  output: z.string(),
+  exitCode: z.number().nullable(),
+  running: z.boolean(),
+  startedAt: z.number(),
+  endedAt: z.number().nullable(),
+});
+export type TerminalRun = z.infer<typeof TerminalRunSchema>;
+
 // 这台设备自己的情况
 export const DeviceInfoSchema = z.object({
   name: z.string(), // 主机名
@@ -109,6 +128,7 @@ export const DeviceInfoSchema = z.object({
   dataDir: z.string(),
   version: z.string(), // AMOTask 的版本
   git: z.object({ installed: z.boolean(), version: z.string().optional() }),
+  gh: z.object({ installed: z.boolean(), version: z.string().optional() }).default({ installed: false }), // GitHub 的命令行，开 PR 用
 });
 export type DeviceInfo = z.infer<typeof DeviceInfoSchema>;
 
@@ -122,6 +142,8 @@ export const SessionSchema = z.object({
   status: SessionStatusSchema,
   cwd: z.string().nullable(),
   agentRef: z.string().nullable(), // agent 自己的会话 id，恢复会话时用
+  model: z.string().nullable().default(null), // 用哪个模型；null 是跟随 agent 自己的设置
+  permissionMode: z.string().nullable().default(null), // 权限模式；null 是 agent 的默认（每次询问）
   createdAt: z.number(),
 });
 export type Session = z.infer<typeof SessionSchema>;
@@ -142,7 +164,8 @@ export type Answer = z.infer<typeof AnswerSchema>;
 const itemBase = { id: z.string(), sessionId: z.string(), seq: z.number(), at: z.number() };
 
 export const ItemSchema = z.discriminatedUnion('kind', [
-  z.object({ ...itemBase, kind: z.literal('user'), text: z.string() }),
+  // attachments：附上的图片（只记编号和类型，图片本身用 attachment.get 取）
+  z.object({ ...itemBase, kind: z.literal('user'), text: z.string(), attachments: z.array(z.object({ id: z.string(), mediaType: z.string() })).optional() }),
   z.object({ ...itemBase, kind: z.literal('agent'), text: z.string(), done: z.boolean() }),
   z.object({
     ...itemBase, kind: z.literal('tool'), verb: z.string(), target: z.string(), meta: z.string().optional(),
