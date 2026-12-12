@@ -1,4 +1,4 @@
-// 托盘图标，由脚本生成后内嵌在这里：桌面壳打成一个文件，不用另带图片资源。
+// 托盘图标，由 scripts/gen-tray-icon.py 生成后内嵌在这里：桌面壳打成一个文件，不用另带图片资源。
 // mac 是黑色的模板图（1x 和 2x），系统按菜单栏的深浅自己着色；Windows 是 32 像素带底色的。
 export const TRAY_MAC_1X = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAASUlEQVR42mNgGGwgAIgbgLgAyi+A8kHiAlA2CBvgMuA/EnZA4zcgsfePGkBHA95D2efJNQAZUGxAAJJcPy4DzkMVgJyuwDAyAAAEFlUzDAzomAAAAABJRU5ErkJggg==';
 export const TRAY_MAC_2X = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAcklEQVR42mNgGAWjYBCDBCB+D8T/kfB+IBaA4v1ocu+hegjpJRqgGwDDIMMLcMjdJ0Iv0eA/DtwAxbjkCekddcCoA0YdMOqAUQdQxQGE6gKaO4BQbUhzB9BS7/BwAM3bA5S0pqjSIhrwNuEoGAWjgGoAALHGWuxZy4zaAAAAAElFTkSuQmCC';

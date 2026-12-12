@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>双平台规则</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#8FB0FF}a:hover{color:#ECEDEF}
+input::placeholder,textarea::placeholder{color:#979DA8;opacity:1}
+.t{border-collapse:separate;border-spacing:0;overflow:clip}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; padding: 40px; background: #1C1D20; color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif; font-size: 13px; line-height: 20px; color-scheme: dark">
+<div style="max-width: 1200px; margin: 0 auto; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-direction: column; gap: 6px"><h1 style="margin: 0; font-size: 28px; line-height: 36px; font-weight: 600">双平台规则</h1><p style="margin: 0; color: #B4B8C1">同一个界面在两个系统上哪里不一样。没列出来的地方两边相同。</p></div>
+<div style="overflow-x: auto"><table class="t" style="width: 100%; min-width: 640px; border: 1px solid #34363C; border-radius: 10px">
+<thead><tr><th scope="col" style="width: 16%; padding: 10px 14px; border-bottom: 1px solid #34363C; background: #26272B; text-align: left; font-size: 13px; font-weight: 600">项目</th><th scope="col" style="width: 42%; padding: 10px 14px; border-bottom: 1px solid #34363C; background: #26272B; text-align: left; font-size: 13px; font-weight: 600">macOS</th><th scope="col" style="width: 42%; padding: 10px 14px; border-bottom: 1px solid #34363C; background: #26272B; text-align: left; font-size: 13px; font-weight: 600">Windows</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">窗口控制</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">红绿灯在左上，嵌在整高的侧栏里</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">最小化、最大化、关闭在右上；标题栏高 44</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">标题栏内容</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">不显示应用名，工具栏和标题栏合一</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">应用图标和名称在左，搜索居中，子页面有返回箭头</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">侧栏</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">半透明材质，从窗口顶到底；选中项是灰底</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">Mica 底；选中项左侧有强调色短条；内容区是左上圆角的浮层</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">搜索</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">工具栏右侧，⌘K</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">标题栏中间，Ctrl+K</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">设置入口</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">应用菜单里的「设置…」，⌘,，独立窗口</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">侧栏底部的「设置」，Ctrl+,，在主窗口里打开</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">常用快捷键</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">⌘N 新任务，⌘↩ 批准或发送，esc 取消</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">Ctrl+N 新任务，Ctrl+Enter 批准或发送，Esc 取消</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">对话框按钮</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">主按钮在最右，取消在它左边</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">主按钮在左，取消在最右；按钮区有底色</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">下拉控件</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">弹出按钮，上下双箭头</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">组合框，向下单箭头</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">关闭窗口</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">应用留在程序坞和菜单栏，Host 继续运行</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">应用留在托盘，Host 继续运行</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">常驻入口</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">菜单栏图标，点开是弹出面板</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">托盘图标，点开是浮出面板</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">系统通知</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">通知中心，带「批准」「打开」两个操作</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">Windows 通知，带同样的两个操作</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">字体</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">SF Pro 加苹方，正文 13</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">Segoe UI Variable 加微软雅黑，正文 14</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">等宽字体</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">SF Mono</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">Cascadia Mono</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">控件高度</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">按钮和输入框 28，导航行 28</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">按钮和输入框 32，导航行 36</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">圆角</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">控件 6，卡片 10，对话框 12</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">控件 4，卡片 8，对话框 8</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">路径写法</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">~/.amotask/worktrees/web-app/142</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">%LOCALAPPDATA%\AMOTask\worktrees\web-app\142</td></tr>
+<tr><th scope="row" style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top; color: #B4B8C1; font-weight: 600">外观</th><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">设置里三选一：跟随系统（默认）、浅色、深色。系统切换外观时立即跟着变</td><td style="padding: 10px 14px; border-bottom: 1px solid #34363C; text-align: left; vertical-align: top">同样三选一，默认跟随系统。跟随的是 Windows 的应用模式</td></tr>
+</tbody>
+</table></div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":904}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

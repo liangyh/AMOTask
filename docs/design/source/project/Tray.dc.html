@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>菜单栏和托盘</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#8FB0FF}a:hover{color:#ECEDEF}
+input::placeholder,textarea::placeholder{color:#979DA8;opacity:1}
+</style>
+</helmet>
+<div style="width: 1040px; height: 500px; box-sizing: border-box; display: flex; gap: 40px; padding: 36px 40px; background: #141518">
+<div style="flex: 1; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; color: #B4B8C1; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif; font-size: 13px; font-weight: 600">macOS：菜单栏图标，点开是弹出面板</h2>
+<div style="display: flex; align-items: center; justify-content: flex-end; height: 28px; padding: 0 12px; border-radius: 8px; background: #25262A"><span style="position: relative; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 26px; border-radius: 5px; background: #34363C; color: #ECEDEF"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M8 2.5 9.3 6.7 13.5 8l-4.2 1.3L8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z"/></svg><span aria-hidden="true" style="position: absolute; right: 2px; top: 1px; width: 7px; height: 7px; border-radius: 50%; background: #F5B94A"></span></span></div>
+<div style="display: flex; justify-content: flex-end"><div style="width: 340px; border-radius: 12px; background: #26272B; border: 1px solid #34363C; box-shadow: 0 16px 40px rgba(0,0,0,0.5); color: #ECEDEF; font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif; font-size: 13px; line-height: 20px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: #979DA8; font-size: 11px; font-weight: 600">需要你<span style="color: #F5B94A">2</span></div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px"><div style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">登录失败时增加重试与退避</span><span style="color: #F5B94A; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">想运行 npm test -- auth</span></div><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #3A69D9; color: #FFFFFF; border: 1px solid #3A69D9"><span>批准</span></button></div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px"><div style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">修复图片上传在 Windows 上的路径问题</span><span style="color: #F5B94A; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">上传目录要不要统一存成正斜杠？</span></div><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #3A69D9; color: #FFFFFF; border: 1px solid #3A69D9"><span>回答</span></button></div>
+<div style="height: 1px; margin-top: 6px; background: #34363C"></div>
+<div style="display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: #979DA8; font-size: 11px; font-weight: 600">进行中<span style="color: #979DA8">1</span></div>
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #8FB0FF; flex: none"></span><span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">把设置页迁移到新的表单组件</span><span style="color: #979DA8; font-size: 12px; white-space: nowrap">工位 PC · 12 分钟</span></div>
+<div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 8px; border-top: 1px solid #34363C; background: transparent"><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: transparent; color: #B4B8C1; border: 1px solid transparent"><span>打开 AMOTask</span><span style="font-size: 11px; font-weight: 400">⌘O</span></button><span style="flex: 1"></span><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 24px; padding: 0 8px; border-radius: 6px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #2F3136; color: #ECEDEF; border: 1px solid #34363C"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M8 3v10M3 8h10"/></svg><span>新任务</span></button></div>
+</div></div>
+</div>
+<div style="flex: 1; display: flex; flex-direction: column; gap: 14px">
+<h2 style="margin: 0; color: #B4B8C1; font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; font-size: 13px; font-weight: 600">Windows：托盘图标，点开是浮出面板</h2>
+<div style="flex: 1; display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end; gap: 10px">
+<div style="width: 340px; border-radius: 8px; background: #2D2D2D; border: 1px solid #3D3D3D; box-shadow: 0 16px 40px rgba(0,0,0,0.5); color: #F3F3F3; font-family: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif; font-size: 14px; line-height: 20px; overflow: hidden">
+<div style="display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: #A3A3A3; font-size: 12px; font-weight: 600">需要你<span style="color: #F5B94A">2</span></div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px"><div style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">登录失败时增加重试与退避</span><span style="color: #F5B94A; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">想运行 npm test -- auth</span></div><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 4px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #3A69D9; color: #FFFFFF; border: 1px solid #3A69D9"><span>批准</span></button></div>
+<div style="display: flex; align-items: center; gap: 10px; padding: 6px 12px"><div style="flex: 1; min-width: 0; display: flex; flex-direction: column"><span style="font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">修复图片上传在 Windows 上的路径问题</span><span style="color: #F5B94A; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">上传目录要不要统一存成正斜杠？</span></div><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 4px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #3A69D9; color: #FFFFFF; border: 1px solid #3A69D9"><span>回答</span></button></div>
+<div style="height: 1px; margin-top: 6px; background: #3D3D3D"></div>
+<div style="display: flex; align-items: center; gap: 6px; padding: 10px 12px 4px; color: #A3A3A3; font-size: 12px; font-weight: 600">进行中<span style="color: #A3A3A3">1</span></div>
+<div style="display: flex; align-items: center; gap: 8px; padding: 6px 12px"><span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #8FB0FF; flex: none"></span><span style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">把设置页迁移到新的表单组件</span><span style="color: #A3A3A3; font-size: 12px; white-space: nowrap">MacBook Pro · 12 分钟</span></div>
+<div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 8px; border-top: 1px solid #3D3D3D; background: #202020"><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 4px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: transparent; color: #C8C8C8; border: 1px solid transparent"><span>打开 AMOTask</span><span style="font-size: 12px; font-weight: 400">Ctrl+O</span></button><span style="flex: 1"></span><button type="button" style="display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 4px; font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1; white-space: nowrap; cursor: pointer; box-sizing: border-box; text-decoration: none; background: #353535; color: #F3F3F3; border: 1px solid #3D3D3D"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M8 3v10M3 8h10"/></svg><span>新任务</span></button></div>
+</div>
+<div style="align-self: stretch; display: flex; align-items: center; justify-content: flex-end; height: 44px; padding: 0 12px; border-radius: 8px; background: #202020"><span style="position: relative; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 28px; border-radius: 5px; background: #333333; color: #F3F3F3"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="flex: none"><path d="M8 2.5 9.3 6.7 13.5 8l-4.2 1.3L8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z"/></svg><span aria-hidden="true" style="position: absolute; right: 2px; top: 1px; width: 7px; height: 7px; border-radius: 50%; background: #F5B94A"></span></span></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1040,"height":500}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

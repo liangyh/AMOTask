@@ -2,13 +2,20 @@
 
 跨 Windows 和 macOS 的多任务编排平台：在应用里提任务，交给本机的 AI agent 处理，对话和审批都在任务里完成。
 
-设计文档：[docs/architecture.md](docs/architecture.md)。
+文档：
+
+- [docs/architecture.md](docs/architecture.md)：技术架构
+- [docs/roadmap.md](docs/roadmap.md)：里程碑和开发进度
+- [docs/decisions.md](docs/decisions.md)：产品决策记录
+- [docs/backlog.md](docs/backlog.md)：待办和技术债
+- [docs/design/README.md](docs/design/README.md)：界面设计（源文件和截图）
+- [AGENTS.md](AGENTS.md)：给 AI 的协作规则
 
 ## 现在到哪了
 
 M0（地基）做完了：命令总线、事件日志、功能模块、本机接口、界面和桌面壳已经连通。
 
-M1 进行中：
+M1（单机闭环）的功能做完了，Windows 真机还没验证。完整的进度见 [docs/roadmap.md](docs/roadmap.md)。现在能做的：
 
 - 已接入真的 Claude Code。用本机装好的 Claude Code 和你现有的登录，流式输出、审批、提问都在任务里完成。
 - 新建任务时只起一个标题，不会发给 agent。任务建好后停在「待办」；进了任务页，写下具体需求发出去，agent 才开始干活。

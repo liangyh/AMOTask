@@ -1,0 +1,560 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-12T08:00:00Z"
+ },
+ "title": "AMOTask 界面设计（macOS 与 Windows）",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Welcome.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "首次启动 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Main.dc.html": {
+   "x": 1360,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "看板 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "NewTask.dc.html": {
+   "x": 2720,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "新任务 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "NewTaskMore.dc.html": {
+   "x": 4080,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "新任务 · 更多选项 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Task.dc.html": {
+   "x": 5440,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "任务 · 对话 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Review.dc.html": {
+   "x": 6800,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "任务 · 改动与收尾 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Inbox.dc.html": {
+   "x": 8160,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "需要你 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Devices.dc.html": {
+   "x": 9520,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "设备与成员 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "OrgNew.dc.html": {
+   "x": 10880,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "创建组织 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "OrgJoin.dc.html": {
+   "x": 12240,
+   "y": 0,
+   "w": 1280,
+   "h": 832,
+   "title": "加入组织 · macOS 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "Settings.dc.html": {
+   "x": 13600,
+   "y": 0,
+   "w": 760,
+   "h": 480,
+   "title": "设置 · macOS 深色",
+   "radius": 10
+  },
+  "WelcomeLight.dc.html": {
+   "x": 0,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "首次启动 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "MainLight.dc.html": {
+   "x": 1360,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "看板 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "NewTaskLight.dc.html": {
+   "x": 2720,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "新任务 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "NewTaskMoreLight.dc.html": {
+   "x": 4080,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "新任务 · 更多选项 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "TaskLight.dc.html": {
+   "x": 5440,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "任务 · 对话 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "ReviewLight.dc.html": {
+   "x": 6800,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "任务 · 改动与收尾 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "InboxLight.dc.html": {
+   "x": 8160,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "需要你 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "DevicesLight.dc.html": {
+   "x": 9520,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "设备与成员 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "OrgNewLight.dc.html": {
+   "x": 10880,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "创建组织 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "OrgJoinLight.dc.html": {
+   "x": 12240,
+   "y": 1252,
+   "w": 1280,
+   "h": 832,
+   "title": "加入组织 · macOS 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 10
+  },
+  "SettingsLight.dc.html": {
+   "x": 13600,
+   "y": 1252,
+   "w": 760,
+   "h": 480,
+   "title": "设置 · macOS 浅色",
+   "radius": 10
+  },
+  "WinWelcome.dc.html": {
+   "x": 0,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "首次启动 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinBoard.dc.html": {
+   "x": 1360,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "看板 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinNewTask.dc.html": {
+   "x": 2720,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "新任务 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinNewTaskMore.dc.html": {
+   "x": 4080,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "新任务 · 更多选项 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinTask.dc.html": {
+   "x": 5440,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "任务 · 对话 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinReview.dc.html": {
+   "x": 6800,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "任务 · 改动与收尾 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinInbox.dc.html": {
+   "x": 8160,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "需要你 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinDevices.dc.html": {
+   "x": 9520,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "设备与成员 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinOrgNew.dc.html": {
+   "x": 10880,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "创建组织 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinOrgJoin.dc.html": {
+   "x": 12240,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "加入组织 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinSettings.dc.html": {
+   "x": 13600,
+   "y": 2504,
+   "w": 1280,
+   "h": 880,
+   "title": "设置 · Windows 深色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinWelcomeLight.dc.html": {
+   "x": 0,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "首次启动 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinBoardLight.dc.html": {
+   "x": 1360,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "看板 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinNewTaskLight.dc.html": {
+   "x": 2720,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "新任务 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinNewTaskMoreLight.dc.html": {
+   "x": 4080,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "新任务 · 更多选项 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinTaskLight.dc.html": {
+   "x": 5440,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "任务 · 对话 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinReviewLight.dc.html": {
+   "x": 6800,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "任务 · 改动与收尾 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinInboxLight.dc.html": {
+   "x": 8160,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "需要你 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinDevicesLight.dc.html": {
+   "x": 9520,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "设备与成员 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinOrgNewLight.dc.html": {
+   "x": 10880,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "创建组织 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinOrgJoinLight.dc.html": {
+   "x": 12240,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "加入组织 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "WinSettingsLight.dc.html": {
+   "x": 13600,
+   "y": 3804,
+   "w": 1280,
+   "h": 880,
+   "title": "设置 · Windows 浅色",
+   "expand": "fill",
+   "is_interactive": true,
+   "radius": 8
+  },
+  "Foundations.dc.html": {
+   "x": 0,
+   "y": 5104,
+   "w": 1280,
+   "h": 2000,
+   "title": "设计基础",
+   "expand": "fill"
+  },
+  "Platform.dc.html": {
+   "x": 1360,
+   "y": 5104,
+   "w": 1280,
+   "h": 904,
+   "title": "双平台规则",
+   "expand": "fill"
+  },
+  "Tray.dc.html": {
+   "x": 2720,
+   "y": 5104,
+   "w": 1040,
+   "h": 500,
+   "title": "菜单栏和托盘"
+  }
+ },
+ "order": [
+  "Welcome.dc.html",
+  "Main.dc.html",
+  "NewTask.dc.html",
+  "NewTaskMore.dc.html",
+  "Task.dc.html",
+  "Review.dc.html",
+  "Inbox.dc.html",
+  "Devices.dc.html",
+  "OrgNew.dc.html",
+  "OrgJoin.dc.html",
+  "Settings.dc.html",
+  "WelcomeLight.dc.html",
+  "MainLight.dc.html",
+  "NewTaskLight.dc.html",
+  "NewTaskMoreLight.dc.html",
+  "TaskLight.dc.html",
+  "ReviewLight.dc.html",
+  "InboxLight.dc.html",
+  "DevicesLight.dc.html",
+  "OrgNewLight.dc.html",
+  "OrgJoinLight.dc.html",
+  "SettingsLight.dc.html",
+  "WinWelcome.dc.html",
+  "WinBoard.dc.html",
+  "WinNewTask.dc.html",
+  "WinNewTaskMore.dc.html",
+  "WinTask.dc.html",
+  "WinReview.dc.html",
+  "WinInbox.dc.html",
+  "WinDevices.dc.html",
+  "WinOrgNew.dc.html",
+  "WinOrgJoin.dc.html",
+  "WinSettings.dc.html",
+  "WinWelcomeLight.dc.html",
+  "WinBoardLight.dc.html",
+  "WinNewTaskLight.dc.html",
+  "WinNewTaskMoreLight.dc.html",
+  "WinTaskLight.dc.html",
+  "WinReviewLight.dc.html",
+  "WinInboxLight.dc.html",
+  "WinDevicesLight.dc.html",
+  "WinOrgNewLight.dc.html",
+  "WinOrgJoinLight.dc.html",
+  "WinSettingsLight.dc.html",
+  "Foundations.dc.html",
+  "Platform.dc.html",
+  "Tray.dc.html"
+ ],
+ "notes": {
+  "row-mac-dark": {
+   "x": 0,
+   "y": -300,
+   "text": "macOS · 深色",
+   "kind": "title1",
+   "maxW": 14880
+  },
+  "row-mac-light": {
+   "x": 0,
+   "y": 952,
+   "text": "macOS · 浅色",
+   "kind": "title1",
+   "maxW": 14880
+  },
+  "row-win-dark": {
+   "x": 0,
+   "y": 2204,
+   "text": "Windows · 深色",
+   "kind": "title1",
+   "maxW": 14880
+  },
+  "row-win-light": {
+   "x": 0,
+   "y": 3504,
+   "text": "Windows · 浅色",
+   "kind": "title1",
+   "maxW": 14880
+  },
+  "row-base": {
+   "x": 0,
+   "y": 4804,
+   "text": "设计基础与双平台规则",
+   "kind": "title1",
+   "maxW": 14880
+  }
+ },
+ "designSystems": []
+}
