@@ -250,3 +250,78 @@ test('放弃直接在项目目录里干活的任务：已经改过的文件留�
   expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
   expect((await t.client.query('task.get', { taskId })).data?.status).toBe('cancelled');
 });
+
+test('项目的 git 情况是现查的：分支、当前分支、有没有提交；不是 git 仓库也说得清', async () => {
+  git(repo, 'branch', 'dev');
+  t = await createTestHost({ adapters: [editor(() => {})] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  expect((await t.client.query('project.git', { projectId: p.data.projectId })).data).toEqual({
+    isGit: true, hasCommits: true, current: 'main', defaultBranch: 'main', branches: ['dev', 'main'], remote: null,
+  });
+  // 之后把 .git 删了，再查就是「不是 git 仓库」，不用重新添加项目
+  rmSync(join(repo, '.git'), { recursive: true, force: true });
+  expect((await t.client.query('project.git', { projectId: p.data.projectId })).data).toMatchObject({ isGit: false, branches: [] });
+});
+
+test('指定基线分支：worktree 从那个分支开始；项目目录不在那个分支上时不合并', async () => {
+  // dev 分支上比 main 多一个文件
+  git(repo, 'checkout', '-q', '-b', 'dev');
+  writeFileSync(join(repo, 'dev-only.txt'), 'dev\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'dev work');
+  git(repo, 'checkout', '-q', 'main');
+
+  let seen = false;
+  t = await createTestHost({ adapters: [editor((cwd) => { seen = existsSync(join(cwd, 'dev-only.txt')); writeFileSync(join(cwd, 'new.txt'), 'hello\n'); })] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: 'start from dev', projectId: p.data.projectId, workspaceMode: 'worktree', baseBranch: 'dev' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+
+  expect(seen).toBe(true);
+  expect((await t.client.query('workspace.get', { taskId })).data).toMatchObject({ baseBranch: 'dev', baseCommit: git(repo, 'rev-parse', 'dev') });
+  expect((await t.client.query('workspace.list', {})).data).toHaveLength(1);
+  // 项目目录在 main 上，基线是 dev：不合并，也不替人切分支
+  const r = await t.client.command('run.finish', { taskId, action: 'merge' });
+  expect(r).toMatchObject({ ok: false, code: 'finish_failed' });
+  expect(!r.ok && r.message).toContain('dev');
+  expect(git(repo, 'symbolic-ref', '--short', 'HEAD')).toBe('main');
+  // 切到 dev 之后就能合并了
+  git(repo, 'checkout', '-q', 'dev');
+  expect((await t.client.command('run.finish', { taskId, action: 'merge' })).ok).toBe(true);
+  expect(readFileSync(join(repo, 'new.txt'), 'utf8')).toBe('hello\n');
+  expect(git(repo, 'log', '--format=%s', 'main')).not.toContain('start from dev');
+});
+
+test('指定的基线分支不存在：任务失败并说明原因', async () => {
+  t = await createTestHost({ adapters: [editor(() => {})] });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: 'no such base', projectId: p.data.projectId, workspaceMode: 'worktree', baseBranch: 'nope' });
+  if (!created.ok) throw new Error(created.message);
+  await t.waitFor('task.statusChanged', (e) => e.payload.to === 'failed');
+  expect((await t.client.query('workspace.problem', { taskId: created.data.taskId })).data.reason).toContain('没有分支 nope');
+});
+
+test('打开任务的目录和终端：工作区还在时开 worktree，收尾之后开项目目录', async () => {
+  const opened: [string, string][] = [];
+  t = await createTestHost({ adapters: [editor((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'))], open: async (kind, path) => void opened.push([kind, path]) });
+  const p = await t.client.command('project.add', { path: repo });
+  if (!p.ok) throw new Error(p.message);
+  const created = await t.client.command('task.create', { need: 'open it', projectId: p.data.projectId, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  const ws = (await t.client.query('workspace.get', { taskId })).data!;
+
+  expect((await t.client.command('workspace.open', { taskId, in: 'folder' })).ok).toBe(true);
+  expect((await t.client.command('workspace.open', { taskId, in: 'terminal' })).ok).toBe(true);
+  expect(opened).toEqual([['folder', ws.path], ['terminal', ws.path]]);
+
+  await t.client.command('run.finish', { taskId, action: 'keep' });
+  expect((await t.client.command('workspace.open', { taskId, in: 'folder' })).ok).toBe(true);
+  expect(opened.at(-1)).toEqual(['folder', repo]);
+});

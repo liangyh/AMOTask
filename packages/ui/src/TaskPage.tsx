@@ -3,7 +3,7 @@ import type { Answer, Item, ItemOf, Session } from '@amotask/protocol';
 import { ChangesTab, useChanges } from './Changes';
 import { host, keyHint } from './host';
 import { Markdown } from './Markdown';
-import { sortItems, useStore } from './store';
+import { sortItems, useStore, useTask } from './store';
 import { Button, Icon } from './ui';
 
 // 任务页：对话占满。审批和提问直接出现在对话里，点了就发一条命令。
@@ -142,6 +142,38 @@ function ItemView({ item }: { item: Item }) {
   );
 }
 
+// 连着的工具调用算一段。一段太长时只留最后几步，前面的折起来，免得把对话冲走。
+type Block = { kind: 'item'; item: Item } | { kind: 'tools'; id: string; items: ItemOf<'tool'>[] };
+function group(items: Item[]): Block[] {
+  const out: Block[] = [];
+  for (const item of items) {
+    const last = out.at(-1);
+    if (item.kind !== 'tool') out.push({ kind: 'item', item });
+    else if (last?.kind === 'tools') last.items.push(item);
+    else out.push({ kind: 'tools', id: item.id, items: [item] });
+  }
+  return out;
+}
+
+const KEEP = 2; // 折叠时留在外面的步数
+function ToolRun({ items }: { items: ItemOf<'tool'>[] }) {
+  const [open, setOpen] = useState(false);
+  // 只多出一步就不折了，折起来反而多一行
+  if (items.length <= KEEP + 1) return <>{items.map((i) => <ItemView key={i.id} item={i} />)}</>;
+  const hidden = items.slice(0, -KEEP);
+  const errors = hidden.filter((i) => i.state === 'error').length;
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="inline-flex min-h-6 items-center gap-1 self-start rounded-ctrl text-xs text-fg3 hover:text-fg2">
+        <Icon name={open ? 'down' : 'right'} size={12} />
+        {open ? `收起前面的 ${hidden.length} 步` : `前面还有 ${hidden.length} 步操作`}
+        {!open && errors > 0 && <span className="text-red">，其中 {errors} 步没成功</span>}
+      </button>
+      {(open ? items : items.slice(-KEEP)).map((i) => <ItemView key={i.id} item={i} />)}
+    </>
+  );
+}
+
 type Result = { ok: true } | { ok: false; message: string };
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
@@ -214,7 +246,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
 }
 
 export function TaskPage({ taskId }: { taskId: string }) {
-  const task = useStore((s) => s.tasks[taskId]);
+  const task = useTask(taskId);
   const [tab, setTab] = useState<'chat' | 'changes'>('chat');
   const sessions = useStore((s) => s.sessions[taskId]);
   const agents = useStore((s) => s.agents);
@@ -242,6 +274,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const toolsDone = items.filter((i) => i.kind === 'tool' && i.state !== 'running').length;
   const refresh = `${toolsDone}:${task?.status}`;
   const { workspace, changes, problem, reload } = useChanges(taskId, refresh);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const openIn = async (where: 'folder' | 'terminal') => {
+    const r = await (await host()).command('workspace.open', { taskId, in: where });
+    setOpenError(r.ok ? null : r.message);
+  };
   const tabClass = (on: boolean) => `inline-flex h-9 items-center gap-1.5 border-b-2 [[data-platform=win]_&]:h-10 ${on ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2'}`;
 
   return (
@@ -259,6 +296,17 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </span>
         )}
         {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="text-xs text-fg3">直接在项目目录里</span>}
+        {workspace && (
+          <span className="inline-flex items-center gap-0.5">
+            {openError && <span role="alert" className="mr-1 text-xs text-red">{openError}</span>}
+            <button type="button" aria-label="打开任务的目录" title={`打开目录 ${workspace.path}`} onClick={() => void openIn('folder')} className="inline-flex size-7 items-center justify-center rounded-ctrl text-fg3 hover:text-fg">
+              <Icon name="folder" size={15} />
+            </button>
+            <button type="button" aria-label="在终端打开任务的目录" title="开一个终端窗口，停在任务的目录里" onClick={() => void openIn('terminal')} className="inline-flex size-7 items-center justify-center rounded-ctrl text-fg3 hover:text-fg">
+              <Icon name="terminal" size={15} />
+            </button>
+          </span>
+        )}
       </div>
       {tab === 'changes' && task ? (
         <ChangesTab task={task} workspace={workspace} changes={changes} refresh={refresh} onDone={reload} />
@@ -273,7 +321,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               {session.cwd && <span className="min-w-0 truncate font-mono">· {session.cwd}</span>}
             </span>
           )}
-          {items.map((item) => <ItemView key={item.id} item={item} />)}
+          {group(items).map((b) => (b.kind === 'tools' ? <ToolRun key={b.id} items={b.items} /> : <ItemView key={b.item.id} item={b.item} />))}
           {!items.length && problem && <p role="alert" className="m-0 text-red">工作区没准备成，任务没有开始。{problem}</p>}
           {!items.length && !problem && notStarted && task?.status === 'failed' && <p role="alert" className="m-0 text-red">上次没开始成。可以在下面改一改需求再试一次。</p>}
           {!items.length && !problem && notStarted && task?.status === 'backlog' && (

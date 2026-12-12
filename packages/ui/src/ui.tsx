@@ -13,6 +13,13 @@ const PATHS = {
   spark: <path d="M8 2.5 9.3 6.7 13.5 8l-4.2 1.3L8 13.5 6.7 9.3 2.5 8l4.2-1.3L8 2.5Z" />,
   up: <path d="M8 13V3M4 7l4-4 4 4" />,
   folder: <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h2.6l1.4 1.5h5A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5v-7Z" />,
+  sliders: <><path d="M3 5h5M11.5 5H13M3 11h1M7 11h6" /><circle cx="9.75" cy="5" r="1.75" /><circle cx="5.5" cy="11" r="1.75" /></>,
+  archive: <><rect x="2.5" y="3" width="11" height="3" rx="1" /><path d="M3.5 6v6.5h9V6M6.5 9h3" /></>,
+  branch: <><circle cx="5" cy="4" r="1.5" /><circle cx="5" cy="12" r="1.5" /><circle cx="11" cy="6" r="1.5" /><path d="M5 5.5v5M11 7.5c0 2-2 2.6-6 3" /></>,
+  terminal: <><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="m5 6.5 2 1.5-2 1.5M8.5 10H11" /></>,
+  down: <path d="m4 6 4 4 4-4" />,
+  right: <path d="m6 4 4 4-4 4" />,
+  pencil: <path d="m3 13 .6-2.6 7.2-7.2a1 1 0 0 1 1.4 0l.6.6a1 1 0 0 1 0 1.4L5.6 12.4 3 13Z" />,
   question: <><circle cx="8" cy="8" r="5.75" /><path d="M6.2 6.4a1.9 1.9 0 0 1 3.7.5c0 1.3-1.9 1.6-1.9 2.8M8 11.7h.01" /></>,
 };
 

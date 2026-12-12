@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import {
-  AgentInfoSchema, AnswerSchema, ChangedFileSchema, FinishActionSchema, ItemSchema, ProjectSchema, SessionSchema, SessionStatusSchema,
+  AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema,
   TaskSchema, TaskStatusSchema, WorkspaceModeSchema, WorkspaceSchema,
 } from './entities';
 
@@ -26,6 +26,8 @@ export const commandDefs = {
       projectId: z.string().optional(),
       // 选了项目就必须给：在独立的 worktree 里干活，还是直接在项目目录里改。不给就建不成。
       workspaceMode: WorkspaceModeSchema.optional(),
+      // 用 worktree 时从哪个本地分支开始。不给就用项目目录当前所在的分支。
+      baseBranch: z.string().min(1).optional(),
       autoStart: z.boolean().optional(),
     }).refine((p) => !!(p.title?.trim() || p.need?.trim()), { message: '标题和需求至少给一个' }),
     result: z.object({ taskId: z.string() }),
@@ -39,13 +41,17 @@ export const commandDefs = {
     payload: z.object({ taskId: z.string() }),
     result: z.object({}),
   },
+  'task.unarchive': {
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
+  },
   'task.move': {
     payload: z.object({ taskId: z.string(), status: TaskStatusSchema }),
     result: z.object({}),
   },
   'workspace.prepare': {
     // 给任务准备工作区。按 mode 来，不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交）就失败
-    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema }),
+    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional() }),
     result: z.object({ path: z.string() }),
   },
   'workspace.finish': {
@@ -60,6 +66,11 @@ export const commandDefs = {
     payload: z.object({ taskId: z.string(), prompt: z.string().min(1) }),
     result: z.object({}),
   },
+  'run.draftCommit': {
+    // 让任务的 agent 根据改动起草一条提交信息。它是在会话里问 agent 的，起草好之后发 run.commitDrafted
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
+  },
   'run.cancel': {
     // 放弃一个还没结束的任务：结束 agent 进程 → 丢弃工作区（worktree 和任务分支删掉，改动不保留）→ 任务标为已取消。
     // 直接在项目目录里干活的任务，已经改过的文件不会被撤销。
@@ -71,6 +82,11 @@ export const commandDefs = {
     // 第二步失败（比如合并冲突）时任务回到待审阅，agent 还在，可以接着让它解决。
     payload: z.object({ taskId: z.string(), action: FinishActionSchema, method: z.enum(['squash', 'merge']).optional(), message: z.string().optional() }),
     result: z.object({ leftover: z.string().nullable() }),
+  },
+  'workspace.open': {
+    // 在这台设备上打开任务干活的目录：用文件管理器，或者开一个终端窗口停在那里
+    payload: z.object({ taskId: z.string(), in: z.enum(['folder', 'terminal']) }),
+    result: z.object({}),
   },
   'workspace.cleanup': {
     // 收尾的第二步：删掉 worktree，合并或丢弃时连任务分支一起删。可以重复执行。
@@ -119,7 +135,9 @@ export const eventDefs = {
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),
   'task.updated': z.object({ task: TaskSchema }),
   'task.archived': z.object({ taskId: z.string() }),
+  'task.unarchived': z.object({ task: TaskSchema }),
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
+  'run.commitDrafted': z.object({ taskId: z.string(), message: z.string() }),
   'workspace.ready': z.object({ workspace: WorkspaceSchema }),
   'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),
   'workspace.finished': z.object({ workspace: WorkspaceSchema, action: FinishActionSchema }),
@@ -145,7 +163,11 @@ export const queryDefs = {
   'project.list': { params: z.object({}), result: z.array(ProjectSchema) },
   'project.get': { params: z.object({ projectId: z.string() }), result: ProjectSchema.nullable() },
   'agent.list': { params: z.object({}), result: z.array(AgentInfoSchema) },
+  'project.git': { params: z.object({ projectId: z.string() }), result: ProjectGitSchema },
+  'device.info': { params: z.object({}), result: DeviceInfoSchema },
   'workspace.get': { params: z.object({ taskId: z.string() }), result: WorkspaceSchema.nullable() },
+  // 所有任务的工作区，看板卡片上显示分支用
+  'workspace.list': { params: z.object({}), result: z.array(WorkspaceSchema) },
   // 工作区没准备成的原因，给任务页显示；没出过问题就是 null
   'workspace.problem': { params: z.object({ taskId: z.string() }), result: z.object({ reason: z.string().nullable() }) },
   'workspace.changes': {

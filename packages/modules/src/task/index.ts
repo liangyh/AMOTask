@@ -4,12 +4,12 @@ import { TASK_TRANSITIONS, newId, type Task, type TaskStatus, type WorkspaceMode
 // task 模块：任务和看板的状态机。它不知道 agent，也不知道 git。
 
 interface Row {
-  id: string; title: string; need: string; status: string; agent: string; project_id: string | null; workspace_mode: string | null; archived: number;
+  id: string; title: string; need: string; status: string; agent: string; project_id: string | null; workspace_mode: string | null; base_branch: string | null; archived: number;
   created_at: number; updated_at: number;
 }
 const toTask = (r: Row): Task => ({
   id: r.id, title: r.title, need: r.need, status: r.status as TaskStatus, agent: r.agent, projectId: r.project_id,
-  workspaceMode: r.workspace_mode as WorkspaceMode | null, archived: !!r.archived, createdAt: r.created_at, updatedAt: r.updated_at,
+  workspaceMode: r.workspace_mode as WorkspaceMode | null, baseBranch: r.base_branch, archived: !!r.archived, createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
 // 没给标题时，取需求的第一句
@@ -35,6 +35,7 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         `ALTER TABLE tasks ADD COLUMN project_id TEXT`,
         `ALTER TABLE tasks ADD COLUMN workspace_mode TEXT`,
         `ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0`,
+        `ALTER TABLE tasks ADD COLUMN base_branch TEXT`,
       ]);
       const get = (id: string) => k.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Row | undefined;
 
@@ -49,11 +50,12 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         const task: Task = {
           id: newId('task'), title: p.title?.trim() || titleOf(need), need, status: 'backlog',
           agent: p.agent ?? opts.defaultAgent, projectId: p.projectId ?? null,
-          workspaceMode: p.projectId ? p.workspaceMode! : null, archived: false, createdAt: now, updatedAt: now,
+          workspaceMode: p.projectId ? p.workspaceMode! : null,
+          baseBranch: p.projectId && p.workspaceMode === 'worktree' ? (p.baseBranch ?? null) : null, archived: false, createdAt: now, updatedAt: now,
         };
         k.db
-          .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, workspace_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, task.workspaceMode, now, now);
+          .prepare('INSERT INTO tasks (id, title, need, status, agent, project_id, workspace_mode, base_branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(task.id, task.title, task.need, task.status, task.agent, task.projectId, task.workspaceMode, task.baseBranch, now, now);
         // 给了需求的默认立刻开始；只有标题的不开始，也不会发给 agent
         ctx.emit('task.created', { task, autoStart: (p.autoStart ?? true) && !!need });
         return { taskId: task.id };
@@ -79,6 +81,16 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         if (row.status !== 'done' && row.status !== 'cancelled') throw new CommandError('not_finished', '只有已完成或已取消的任务可以归档。还没结束的任务先放弃它');
         k.db.prepare('UPDATE tasks SET archived = 1, updated_at = ? WHERE id = ?').run(Date.now(), p.taskId);
         ctx.emit('task.archived', { taskId: p.taskId });
+        return {};
+      });
+
+      k.commands.register('task.unarchive', 'task', (p, ctx) => {
+        const row = get(p.taskId);
+        if (!row) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+        if (!row.archived) return {};
+        const now = Date.now();
+        k.db.prepare('UPDATE tasks SET archived = 0, updated_at = ? WHERE id = ?').run(now, p.taskId);
+        ctx.emit('task.unarchived', { task: toTask({ ...row, archived: 0, updated_at: now }) });
         return {};
       });
 

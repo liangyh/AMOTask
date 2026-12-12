@@ -35,6 +35,7 @@ export const TaskSchema = z.object({
   agent: z.string(),
   projectId: z.string().nullable(), // 在哪个项目里干活；演示用的假 agent 可以没有
   workspaceMode: WorkspaceModeSchema.nullable().default(null), // 选了项目的任务一定有；没选项目的是 null
+  baseBranch: z.string().nullable().default(null), // 用 worktree 时从哪个分支开始；null 表示用项目目录当前所在的分支
   archived: z.boolean().default(false), // 归档了的任务不在看板上显示
   createdAt: z.number(),
   updatedAt: z.number(),
@@ -89,6 +90,28 @@ export const AgentInfoSchema = z.object({
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;
 
 // failed：会话断开了（出错、Host 重启），发一条消息可以重新接上；closed：任务收尾时结束的，不能再聊
+// 项目目录现在的 git 情况。每次都是现查的，不存。
+export const ProjectGitSchema = z.object({
+  isGit: z.boolean(),
+  hasCommits: z.boolean(), // 还没有任何提交的仓库建不了 worktree
+  current: z.string().nullable(), // 项目目录现在所在的分支；游离状态是 null
+  defaultBranch: z.string().nullable(), // 远端的默认分支，没有远端时猜 main 或 master
+  branches: z.array(z.string()), // 本地分支
+  remote: z.string().nullable(), // origin 的地址
+});
+export type ProjectGit = z.infer<typeof ProjectGitSchema>;
+
+// 这台设备自己的情况
+export const DeviceInfoSchema = z.object({
+  name: z.string(), // 主机名
+  platform: z.string(), // darwin、win32、linux
+  arch: z.string(),
+  dataDir: z.string(),
+  version: z.string(), // AMOTask 的版本
+  git: z.object({ installed: z.boolean(), version: z.string().optional() }),
+});
+export type DeviceInfo = z.infer<typeof DeviceInfoSchema>;
+
 export const SessionStatusSchema = z.enum(['running', 'waiting_approval', 'waiting_answer', 'idle', 'failed', 'closed']);
 export type SessionStatus = z.infer<typeof SessionStatusSchema>;
 

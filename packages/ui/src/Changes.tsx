@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ChangedFile, FinishAction, QueryResult, Task, Workspace } from '@amotask/protocol';
 import { host } from './host';
+import { useStore } from './store';
 import { Button, Icon } from './ui';
 
 // 「改动」标签页：左边文件列表，中间 diff，右边收尾。
@@ -113,6 +114,16 @@ function Finish({ task, workspace, changes, onDone }: { task: Task; workspace: W
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leftover, setLeftover] = useState<string | null>(null);
+  // agent 起草好了，就填进提交说明里（人还可以再改）
+  const draft = useStore((s) => s.drafts[task.id]);
+  useEffect(() => {
+    if (draft) setMessage(draft);
+  }, [draft]);
+  const askDraft = async () => {
+    setError(null);
+    const r = await (await host()).command('run.draftCommit', { taskId: task.id });
+    if (!r.ok) setError(r.message);
+  };
 
   const run = async (a: FinishAction) => {
     if (a === 'discard' && !confirming) return setConfirming(true);
@@ -180,10 +191,13 @@ function Finish({ task, workspace, changes, onDone }: { task: Task; workspace: W
             </label>
           )}
           {action !== 'discard' && (
-            <label className="flex flex-col gap-1.5">
-              <span className="text-xs font-semibold text-fg2">提交说明</span>
-              <input type="text" value={message} onChange={(e) => setMessage(e.target.value)} className="h-7 rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0 [[data-platform=win]_&]:h-8" />
-            </label>
+            <div className="flex flex-col gap-1.5">
+              <div className="flex items-center gap-2">
+                <label htmlFor="commit-message" className="flex-1 text-xs font-semibold text-fg2">提交说明</label>
+                <button type="button" title="在对话里请 agent 根据改动写一条，写好后填到这里" onClick={() => void askDraft()} className="rounded-ctrl text-xs text-accent-fg hover:underline">让 agent 起草</button>
+              </div>
+              <textarea id="commit-message" rows={3} value={message} onChange={(e) => setMessage(e.target.value)} className="block w-full resize-y rounded-ctrl border border-line bg-field px-2.5 py-1.5 text-fg outline-0" />
+            </div>
           )}
           {action === 'merge' && changes && !changes.files.length && <p className="m-0 text-xs text-fg3">任务没有改动任何文件，没有东西可以合并。</p>}
           <Button kind={action === 'discard' ? 'secondary' : 'primary'} disabled={busy || (action === 'merge' && !changes?.files.length)} onClick={() => void run(action)} className={action === 'discard' ? 'text-red' : ''}>

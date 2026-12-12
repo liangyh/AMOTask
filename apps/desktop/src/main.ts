@@ -1,19 +1,108 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
-import type { HostAddress } from '@amotask/protocol';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { HostClient, type HostAddress } from '@amotask/protocol';
 import { defaultDataDir, locateHost } from '@amotask/protocol/node';
+import { TRAY_MAC_1X, TRAY_MAC_2X, TRAY_WIN } from './trayIcon';
 
-// 桌面壳：只负责窗口，和找到（或拉起）Host。业务逻辑都在 Host 里。
+// 桌面壳：只负责窗口、托盘，和找到（或拉起）Host。业务逻辑都在 Host 里。
 // Host 是独立进程，所以关掉窗口、退出应用，正在跑的会话都不受影响。
 
 const here = import.meta.dirname;
 const mac = process.platform === 'darwin';
 // 开发时数据放在仓库的 .data 里，不碰正式的数据目录
-const dataDir = process.env.AMOTASK_DATA_DIR ?? (app.isPackaged ? defaultDataDir() : join(here, '..', '..', '..', '.data'));
+const dataDir = resolve(process.env.AMOTASK_DATA_DIR ?? (app.isPackaged ? defaultDataDir() : join(here, '..', '..', '..', '.data')));
+// 特意指定了数据目录（开发、测试）时，桌面壳自己的数据也跟着分开，这样它和正常打开的那个互不干扰，可以同时开着
+if (process.env.AMOTASK_DATA_DIR) app.setPath('userData', join(dataDir, 'shell'));
+
+// 外观的选择记在桌面壳这边一份，下次启动时窗口一出来就是对的颜色
+const themeFile = () => join(app.getPath('userData'), 'appearance.json');
+const THEMES = ['system', 'light', 'dark'] as const;
+function loadTheme() {
+  try {
+    const source = (JSON.parse(readFileSync(themeFile(), 'utf8')) as { source?: string }).source;
+    if (THEMES.includes(source as (typeof THEMES)[number])) nativeTheme.themeSource = source as (typeof THEMES)[number];
+  } catch {
+    // 没存过就跟随系统
+  }
+}
 
 let win: BrowserWindow | null = null;
 let hostAddr: HostAddress | null = null;
+let tray: Tray | null = null;
+let waiting = 0; // 有几个任务在等人处理
+
+// 把窗口叫到前面；窗口关掉了就重新开一个
+function showWindow(): BrowserWindow | null {
+  if (!win && hostAddr) createWindow(hostAddr);
+  if (win?.isMinimized()) win.restore();
+  win?.show();
+  win?.focus();
+  return win;
+}
+
+// 托盘：窗口关了应用还在这里。菜单里能打开窗口、新建任务、看有几个任务在等你。
+function trayImage() {
+  if (!mac) return nativeImage.createFromBuffer(Buffer.from(TRAY_WIN, 'base64'));
+  // mac 用模板图：系统按菜单栏的深浅自己着色
+  const img = nativeImage.createEmpty();
+  img.addRepresentation({ scaleFactor: 1, buffer: Buffer.from(TRAY_MAC_1X, 'base64') });
+  img.addRepresentation({ scaleFactor: 2, buffer: Buffer.from(TRAY_MAC_2X, 'base64') });
+  img.setTemplateImage(true);
+  return img;
+}
+function refreshTray() {
+  if (!tray) return;
+  tray.setToolTip(waiting ? `AMOTask：${waiting} 个任务在等你处理` : 'AMOTask');
+  if (mac) tray.setTitle(waiting ? ` ${waiting}` : '');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '打开 AMOTask', click: () => void showWindow() },
+      {
+        label: '新任务',
+        click: () => {
+          const w = showWindow();
+          if (!w) return;
+          // 窗口是刚开的话，等界面加载完再让它弹出新建任务
+          const ask = () => w.webContents.send('amotask:newTask');
+          if (w.webContents.isLoading()) w.webContents.once('did-finish-load', ask);
+          else ask();
+        },
+      },
+      { type: 'separator' },
+      { label: waiting ? `${waiting} 个任务在等你处理` : '没有任务在等你', enabled: false },
+      { type: 'separator' },
+      // 退出的只是窗口和托盘。Host 是独立进程，正在跑的任务不受影响。
+      { label: '退出 AMOTask', click: () => app.quit() },
+    ]),
+  );
+}
+function createTray(addr: HostAddress) {
+  tray = new Tray(trayImage());
+  // Windows 上单击托盘图标直接打开窗口；mac 上单击是弹菜单
+  if (!mac) tray.on('click', () => void showWindow());
+  refreshTray();
+  // 等你处理的任务数：以托盘的身份连上 Host，任务一有变化就重新数一遍
+  const client = new HostClient(addr, 'tray');
+  const count = async (): Promise<number | null> => {
+    try {
+      const r = await client.query('task.list', {});
+      waiting = r.data.filter((t) => t.status === 'needs_input').length;
+      refreshTray();
+      return r.seq;
+    } catch {
+      return null; // Host 暂时连不上
+    }
+  };
+  // 先数一遍，再从那个时刻开始听事件；第一次没连上就过一会儿再试，不从头重放
+  const watch = async () => {
+    const seq = await count();
+    if (seq === null) return void setTimeout(() => void watch(), 3000);
+    client.subscribe(seq, (e) => void (e.type.startsWith('task.') && count()));
+  };
+  void watch();
+}
 
 async function ensureHost(): Promise<HostAddress> {
   const running = await locateHost(dataDir);
@@ -63,15 +152,21 @@ function createWindow(addr: HostAddress) {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-  });
+  app.on('second-instance', () => void showWindow());
   ipcMain.handle('amotask:host', () => hostAddr);
   ipcMain.handle('amotask:pickFolder', async () => {
     if (!win) return null;
     const r = await dialog.showOpenDialog(win, { title: '选择项目文件夹', properties: ['openDirectory'] });
     return r.canceled ? null : (r.filePaths[0] ?? null);
+  });
+  ipcMain.handle('amotask:setTheme', (_e, source: unknown) => {
+    if (!THEMES.includes(source as (typeof THEMES)[number])) return;
+    nativeTheme.themeSource = source as (typeof THEMES)[number];
+    try {
+      writeFileSync(themeFile(), JSON.stringify({ source }));
+    } catch {
+      // 存不下来不影响这一次
+    }
   });
   // 系统切换深浅色时，Windows 上窗口按钮的颜色跟着换；界面本身靠 CSS 自动跟随
   nativeTheme.on('updated', () => {
@@ -79,9 +174,17 @@ else {
   });
 
   void app.whenReady().then(async () => {
+    loadTheme();
     try {
       hostAddr = await ensureHost();
       createWindow(hostAddr);
+      // 托盘建不起来（比如有的 Linux 桌面没有托盘）不该挡住应用
+      try {
+        createTray(hostAddr);
+        console.log('[tray] 托盘已建好');
+      } catch (e) {
+        console.error('[tray] 托盘没建起来', e);
+      }
     } catch (e) {
       console.error(e);
       app.quit();
@@ -91,8 +194,9 @@ else {
     });
   });
 
-  // 关掉所有窗口：mac 上应用留着，其他平台退出应用。两种情况 Host 都继续运行。
+  // 关掉所有窗口：应用留在托盘里（mac 上还留在程序坞），从托盘菜单里可以重新打开窗口或退出。
+  // 托盘没建起来时，除 mac 外直接退出，免得留下一个没有入口的进程。不管哪种情况 Host 都继续运行。
   app.on('window-all-closed', () => {
-    if (!mac) app.quit();
+    if (!mac && !tray) app.quit();
   });
 }

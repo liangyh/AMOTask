@@ -1,5 +1,5 @@
 import { CommandError, type Kernel, type Module } from '@amotask/kernel';
-import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
+import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Item, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
 // 它不直接调 task、project、workspace 和 session，只做三件事：听事件、查公开的查询、发命令。
@@ -7,7 +7,11 @@ import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnve
 
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
 
+const DRAFT_PROMPT =
+  '请根据这个任务到目前为止的全部改动，起草一条 git 提交信息。第一行是不超过 50 个字的摘要；需要的话空一行再写正文，说明改了什么、为什么。只输出提交信息本身，不要用代码块包起来，不要加任何解释，也不要执行提交。';
+
 export function runModule(): Module {
+  const drafting = new Set<string>(); // 正在等 agent 起草提交信息的任务
   let off: (() => void) | null = null;
   let chain: Promise<void> = Promise.resolve();
 
@@ -38,7 +42,7 @@ export function runModule(): Module {
         let cwd: string | undefined;
         const project = t.projectId ? await query<Project>('project.get', { projectId: t.projectId }) : null;
         if (project) {
-          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place' });
+          const prepared = await step('prepare', 'workspace.prepare', { taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place', ...(t.baseBranch ? { base: t.baseBranch } : {}) });
           if (!prepared.ok) {
             await move('failed');
             return { ok: false, message: prepared.message };
@@ -65,6 +69,14 @@ export function runModule(): Module {
           // 断开的会话重新接上了（失败的任务里再发一条消息）→ 也回到进行中
           else if (status === 'running' && (now === 'needs_input' || now === 'in_review' || now === 'failed')) await move(taskId, 'running');
         } else if (is(e, 'session.turnCompleted')) {
+          // 这一轮是在起草提交信息：把 agent 最后说的那段话当成草稿发出去
+          if (drafting.delete(e.payload.taskId) && e.payload.outcome === 'done') {
+            const items = (await query<Item[]>('session.items', { sessionId: e.payload.sessionId })) ?? [];
+            const said = items.filter((i) => i.kind === 'agent').at(-1);
+            // 有的 agent 还是会包一层代码块，去掉
+            const message = said?.kind === 'agent' ? said.text.trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '').trim() : '';
+            if (message) k.events.append('run.commitDrafted', { taskId: e.payload.taskId, message });
+          }
           const now = (await taskOf(e.payload.taskId))?.status;
           if (now !== 'running' && now !== 'needs_input') return;
           // 做完了，或者人让它停下了：都交给人来看。只有出错才算失败。
@@ -97,6 +109,25 @@ export function runModule(): Module {
           await step('need', 'task.update', { taskId: task.id, need: prompt });
           const r = await begin(task, prompt, step);
           if (!r.ok) throw new CommandError('start_failed', r.message);
+          return {};
+        }),
+      );
+
+      // 让 agent 起草提交信息：就是在任务的会话里问它一句，等这一轮结束时取它的回答（见上面 turnCompleted 的处理）。
+      // 问的话和它的回答都留在对话里，看得见。
+      k.commands.register('run.draftCommit', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (task.status !== 'in_review') throw new CommandError('not_in_review', '只有待审阅的任务可以起草提交信息');
+          const session = ((await query<Session[]>('session.byTask', { taskId: task.id })) ?? []).at(-1);
+          if (!session) throw new CommandError('no_session', '这个任务还没有会话');
+          drafting.add(task.id);
+          const sent = await send(`${ctx.commandId}:ask`, 'session.send', { sessionId: session.id, text: DRAFT_PROMPT });
+          if (!sent.ok) {
+            drafting.delete(task.id);
+            throw new CommandError(sent.code, sent.message);
+          }
           return {};
         }),
       );

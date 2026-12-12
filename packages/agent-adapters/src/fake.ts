@@ -94,7 +94,9 @@ export function createFakeAdapter(opts: { delayMs?: number } = {}): AgentAdapter
       return {
         events: q,
         async send(text) {
-          await say(`收到补充要求：${text}。这是演示 agent，不会真的改代码。`);
+          // 被要求起草提交信息时，给一条像样的，演示「让 agent 起草」这一步
+          if (text.includes('提交信息')) await say('给登录请求加上失败重试\n\n登录接口偶发 502 时最多重试 3 次，间隔逐次加倍。补了对应的单元测试。');
+          else await say(`收到补充要求：${text}。这是演示 agent，不会真的改代码。`);
           q.push({ type: 'turn', outcome: 'done' });
         },
         async respond(r, decision) {

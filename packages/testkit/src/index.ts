@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
-import { startHost, type HostHandle } from '@amotask/host';
+import { startHost, type HostHandle, type HostOptions } from '@amotask/host';
 import { HostClient, type EventEnvelope, type EventType } from '@amotask/protocol';
 
 // 测试用：起一个真的 Host（临时数据目录、随机端口、不带延迟的假 agent），
@@ -19,14 +19,17 @@ export interface TestHost {
   stop(): Promise<void>;
 }
 
-export async function createTestHost(opts: { dataDir?: string; keepData?: boolean; adapters?: AgentAdapter[] } = {}): Promise<TestHost> {
+export async function createTestHost(opts: { dataDir?: string; keepData?: boolean; adapters?: AgentAdapter[]; open?: HostOptions['open'] } = {}): Promise<TestHost> {
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'amotask-test-'));
   const events: EventEnvelope[] = [];
   const waiters = new Set<() => void>();
   let off: () => void = () => {};
 
   const boot = async () => {
-    const host = await startHost({ dataDir, port: 0, adapters: opts.adapters ?? [createFakeAdapter({ delayMs: 0 })] });
+    const host = await startHost({ dataDir, port: 0, adapters: opts.adapters ?? [createFakeAdapter({ delayMs: 0 })],
+      // 测试里不真的去开文件管理器和终端
+      open: opts.open ?? (async () => {}),
+    });
     const client = new HostClient({ url: host.url, token: host.token }, 'cli');
     off = client.subscribe(events.at(-1)?.seq ?? 0, (e) => {
       events.push(e);

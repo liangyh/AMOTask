@@ -1,11 +1,11 @@
 import { create } from 'zustand';
-import type { AgentInfo, EventEnvelope, EventType, Item, Project, Session, Task } from '@amotask/protocol';
+import type { AgentInfo, DeviceInfo, EventEnvelope, EventType, Item, Project, Session, Task, Workspace } from '@amotask/protocol';
 import { host } from './host';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
-type View = { name: 'board' } | { name: 'task'; taskId: string };
+type View = { name: 'board' } | { name: 'task'; taskId: string } | { name: 'archived' } | { name: 'settings' };
 
 // v 是「这份数据反映到了哪个事件序号」。查询结果晚到时，不会盖掉比它新的事件。
 interface Versioned<T> { value: T; v: number }
@@ -16,14 +16,19 @@ interface State {
   error: string | null;
   view: View;
   newTaskOpen: boolean;
-  tasks: Record<string, Task>;
+  tasks: Record<string, Task>; // 看板上的任务
+  archived: Record<string, Task>; // 归档了的任务：打开「已归档」时才去取
   projects: Record<string, Project>;
   agents: AgentInfo[];
+  device: DeviceInfo | null;
+  workspaces: Record<string, Workspace>; // 按任务
+  drafts: Record<string, string>; // agent 起草的提交信息，按任务
   sessions: Record<string, Session[]>; // 按任务
   items: Record<string, Record<string, Versioned<Item>>>; // 按会话
   open(view: View): void;
   setNewTaskOpen(open: boolean): void;
   loadTask(taskId: string): Promise<void>;
+  loadArchived(): Promise<void>;
 }
 
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
@@ -35,8 +40,12 @@ export const useStore = create<State>((set, get) => ({
   view: { name: 'board' },
   newTaskOpen: false,
   tasks: {},
+  archived: {},
   projects: {},
   agents: [],
+  device: null,
+  workspaces: {},
+  drafts: {},
   sessions: {},
   items: {},
 
@@ -45,6 +54,11 @@ export const useStore = create<State>((set, get) => ({
     if (view.name === 'task') void get().loadTask(view.taskId);
   },
   setNewTaskOpen: (newTaskOpen) => set({ newTaskOpen }),
+
+  async loadArchived() {
+    const r = await (await host()).query('task.list', { includeArchived: true });
+    set({ archived: Object.fromEntries(r.data.filter((t) => t.archived).map((t) => [t.id, t])) });
+  },
 
   // 打开任务页时取一次会话和内容，之后靠事件更新
   async loadTask(taskId) {
@@ -76,10 +90,20 @@ function apply(e: EventEnvelope) {
       return { tasks: { ...s.tasks, [e.payload.task.id]: { ...e.payload.task, status: t?.status ?? e.payload.task.status } } };
     }
     if (is(e, 'task.archived')) {
-      // 归档了的任务从看板上拿掉；正开着它的话回到看板
-      const { [e.payload.taskId]: _gone, ...tasks } = s.tasks;
-      return { tasks, ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}) };
+      // 归档了的任务从看板上拿掉，挪到归档那一份里；正开着它的话回到看板
+      const { [e.payload.taskId]: gone, ...tasks } = s.tasks;
+      return {
+        tasks,
+        ...(gone ? { archived: { ...s.archived, [gone.id]: { ...gone, archived: true, updatedAt: e.at } } } : {}),
+        ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}),
+      };
     }
+    if (is(e, 'task.unarchived')) {
+      const { [e.payload.task.id]: _back, ...archived } = s.archived;
+      return { archived, tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };
+    }
+    if (is(e, 'run.commitDrafted')) return { drafts: { ...s.drafts, [e.payload.taskId]: e.payload.message } };
+    if (is(e, 'workspace.ready') || is(e, 'workspace.finished')) return { workspaces: { ...s.workspaces, [e.payload.workspace.taskId]: e.payload.workspace } };
     if (is(e, 'task.statusChanged')) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};
@@ -109,11 +133,19 @@ export async function start(): Promise<void> {
   try {
     const h = await host();
     const tasks = await h.query('task.list', {});
-    const [projects, agents] = await Promise.all([h.query('project.list', {}), h.query('agent.list', {})]);
+    // 本机信息和工作区列表是后来加的查询。Host 是独立进程，可能比界面旧（界面更新了、Host 还没重启），这两样取不到时界面照样能用。
+    const [projects, agents, device, workspaces] = await Promise.all([
+      h.query('project.list', {}),
+      h.query('agent.list', {}),
+      h.query('device.info', {}).then((r) => r.data, () => null),
+      h.query('workspace.list', {}).then((r) => r.data, () => []),
+    ]);
     useStore.setState({
       tasks: Object.fromEntries(tasks.data.map((t) => [t.id, t])),
       projects: Object.fromEntries(projects.data.map((p) => [p.id, p])),
       agents: agents.data,
+      device,
+      workspaces: Object.fromEntries(workspaces.map((w) => [w.taskId, w])),
       loaded: true,
       error: null,
     });
@@ -127,3 +159,6 @@ export const sortItems = (map: Record<string, Versioned<Item>> | undefined): Ite
   Object.values(map ?? {})
     .map((x) => x.value)
     .sort((a, b) => a.seq - b.seq);
+
+// 一个任务，不管它在看板上还是已经归档
+export const useTask = (taskId: string): Task | undefined => useStore((s) => s.tasks[taskId] ?? s.archived[taskId]);

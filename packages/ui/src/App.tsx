@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import { Archived } from './Archived';
 import { Board } from './Board';
-import type { Task, Workspace, WorkspaceMode } from '@amotask/protocol';
+import type { ProjectGit, Task, Workspace, WorkspaceMode } from '@amotask/protocol';
 import { host, inShell, isMac, keyHint } from './host';
+import { remember } from './prefs';
+import { Settings } from './Settings';
 import { start, useStore } from './store';
 import { TaskPage } from './TaskPage';
+import { Welcome } from './Welcome';
 import { Button, Dot, Icon, StatusLine } from './ui';
 
-// 上次选的项目和 agent 记在本机，新建任务时直接沿用
-const remember = {
-  get: (k: string) => localStorage.getItem(`amotask.${k}`) ?? '',
-  set: (k: string, v: string) => localStorage.setItem(`amotask.${k}`, v),
-};
 const selectClass = 'h-7 min-w-0 rounded-ctrl border border-line bg-raised px-2 text-fg outline-0 [[data-platform=win]_&]:h-8';
 
 // 新任务：只写一句需求。项目和 agent 沿用上次的选择。
@@ -50,6 +49,26 @@ function NewTask() {
     setModeMissing(false);
     setError(null);
   };
+  // 项目目录现在的 git 情况：能不能用 worktree、有哪些分支。每次选了项目都现查
+  const [gitInfo, setGitInfo] = useState<ProjectGit | null>(null);
+  const [base, setBase] = useState('');
+  useEffect(() => {
+    setGitInfo(null);
+    setBase('');
+    if (!projectId) return;
+    let stale = false;
+    void (async () => {
+      // 查不到（比如 Host 比界面旧）就按添加项目时记下的「是不是 git 仓库」来
+      const info = await (await host()).query('project.git', { projectId }).then((r) => r.data, () => null);
+      if (stale || !info) return;
+      setGitInfo(info);
+      setBase(info.current ?? info.defaultBranch ?? info.branches[0] ?? '');
+    })();
+    return () => {
+      stale = true;
+    };
+  }, [projectId]);
+  const canWorktree = gitInfo ? gitInfo.isGit && gitInfo.hasCommits : !!project?.isGit;
   const chooseMode = (m: WorkspaceMode) => {
     setMode(m);
     setModeMissing(false);
@@ -79,7 +98,10 @@ function NewTask() {
       setModeMissing(true);
       return setError('创建失败：还没选在哪里干活。请先在上面选「独立的 worktree」或「直接在项目目录里」。');
     }
-    const r = await (await host()).command('task.create', { title: title.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}) });
+    const r = await (await host()).command('task.create', { title: title.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}),
+      // 选的就是项目目录当前所在的分支时不用特意指定
+      ...(mode === 'worktree' && base && base !== gitInfo?.current ? { baseBranch: base } : {}),
+    });
     if (!r.ok) return setError(r.message);
     remember.set('agent', agent);
     remember.set('project', projectId);
@@ -154,17 +176,26 @@ function NewTask() {
                 </p>
               )}
               {MODES.map((m) => {
-                const blocked = m.id === 'worktree' && !project.isGit;
+                const blocked = m.id === 'worktree' && !canWorktree;
                 return (
                   <label key={m.id} className={`flex gap-2.5 rounded-ctrl border px-2.5 py-2 ${mode === m.id ? 'border-accent-fg bg-accent-soft' : 'border-line bg-surface'} ${blocked ? 'opacity-55' : 'cursor-pointer'}`}>
                     <input type="radio" name="workspace-mode" value={m.id} checked={mode === m.id} disabled={blocked} onChange={() => chooseMode(m.id)} className="mt-1 accent-accent" />
                     <span className="flex min-w-0 flex-col">
                       <span className="font-semibold">{m.name}</span>
-                      <span className="break-words text-xs leading-[17px] text-fg2">{blocked ? '这个项目不是 git 仓库，用不了这种方式。' : m.desc(project.path)}</span>
+                      <span className="break-words text-xs leading-[17px] text-fg2">{blocked ? (gitInfo?.isGit ? '这个仓库还没有任何提交，先提交一次才能用这种方式。' : '这个项目不是 git 仓库，用不了这种方式。') : m.desc(project.path)}</span>
                     </span>
                   </label>
                 );
               })}
+              {mode === 'worktree' && !!gitInfo?.branches.length && (
+                <label className="flex flex-wrap items-center gap-2 pl-1 text-xs text-fg2">
+                  从哪个分支开始
+                  <select aria-label="从哪个分支开始" value={base} onChange={(e) => setBase(e.target.value)} className={`${selectClass} max-w-[240px] font-mono text-xs`}>
+                    {gitInfo.branches.map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  {base !== gitInfo.current && <span className="text-fg3">合并时要先把项目目录切到 {base}</span>}
+                </label>
+              )}
             </fieldset>
           )}
           {missingProject && <span className="text-xs text-amber">{chosenAgent?.label} 需要先选一个项目。</span>}
@@ -226,8 +257,53 @@ function CancelTask({ task, onClose }: { task: Task; onClose(): void }) {
   );
 }
 
+// 任务页头部的标题：点铅笔可以改
+function Title({ task }: { task: Task }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(task.title);
+  const save = async () => {
+    const title = text.trim();
+    setEditing(false);
+    if (title && title !== task.title) await (await host()).command('task.update', { taskId: task.id, title });
+  };
+  if (!editing) {
+    return (
+      <>
+        <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold">{task.title}</h1>
+        <button
+          type="button"
+          aria-label="改标题"
+          onClick={() => {
+            setText(task.title);
+            setEditing(true);
+          }}
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-ctrl text-fg3 hover:text-fg"
+        >
+          <Icon name="pencil" size={13} />
+        </button>
+      </>
+    );
+  }
+  return (
+    <input
+      type="text"
+      aria-label="任务标题"
+      autoFocus
+      value={text}
+      maxLength={80}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => void save()}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && !e.nativeEvent.isComposing) void save();
+        if (e.key === 'Escape') setEditing(false);
+      }}
+      className="no-drag h-7 min-w-0 flex-1 rounded-ctrl border border-accent-fg bg-field px-2 text-[15px] font-semibold text-fg outline-0"
+    />
+  );
+}
+
 export function App() {
-  const { view, open, tasks, projects, agents, connected, loaded, error, newTaskOpen, setNewTaskOpen } = useStore();
+  const { view, open, tasks, archived, projects, agents, connected, loaded, error, newTaskOpen, setNewTaskOpen } = useStore();
   useEffect(() => {
     void start();
   }, []);
@@ -241,12 +317,18 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [setNewTaskOpen]);
+  // 托盘菜单里点了「新任务」
+  useEffect(() => {
+    window.amotask?.onNewTask?.(() => useStore.getState().setNewTaskOpen(true));
+  }, []);
 
-  const task = view.name === 'task' ? tasks[view.taskId] : undefined;
+  const task = view.name === 'task' ? (tasks[view.taskId] ?? archived[view.taskId]) : undefined;
+  // 第一次打开：还没有项目也没有任务
+  const firstRun = loaded && !Object.keys(projects).length && !Object.keys(tasks).length;
   const [cancelling, setCancelling] = useState<string | null>(null); // 正在确认要不要放弃的任务
   // 还没结束、也不在准备或收尾中的任务可以放弃；已经结束的可以归档
   const canCancel = !!task && ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
-  const canArchive = !!task && (task.status === 'done' || task.status === 'cancelled');
+  const canArchive = !!task && !task.archived && (task.status === 'done' || task.status === 'cancelled');
   const waiting = Object.values(tasks).filter((t) => t.status === 'needs_input').length;
   // 在 mac 的桌面壳里，红绿灯压在侧栏左上角，要给它让出位置
   const lights = inShell && isMac;
@@ -271,6 +353,14 @@ export function App() {
         ))}
         {!Object.keys(projects).length && <div className="px-2 text-xs text-fg3">新建任务时可以添加项目</div>}
         <div className="flex-1" />
+        <button type="button" onClick={() => open({ name: 'archived' })} aria-current={view.name === 'archived' ? 'page' : undefined} className={`${navRow} ${view.name === 'archived' ? 'bg-sel text-fg' : 'text-fg2'}`}>
+          <span className={`flex ${view.name === 'archived' ? 'text-accent-fg' : 'text-fg3'}`}><Icon name="archive" /></span>
+          <span className="flex-1">已归档</span>
+        </button>
+        <button type="button" onClick={() => open({ name: 'settings' })} aria-current={view.name === 'settings' ? 'page' : undefined} className={`${navRow} mb-2 ${view.name === 'settings' ? 'bg-sel text-fg' : 'text-fg2'}`}>
+          <span className={`flex ${view.name === 'settings' ? 'text-accent-fg' : 'text-fg3'}`}><Icon name="sliders" /></span>
+          <span className="flex-1">设置</span>
+        </button>
         <div className="flex flex-col gap-0.5 px-2 pb-1 text-xs text-fg3">
           {agents.map((a) => (
             <span key={a.id} title={a.detail} className="inline-flex items-center gap-2">
@@ -289,18 +379,20 @@ export function App() {
         <header className="drag flex min-h-[52px] shrink-0 items-center gap-2.5 border-b border-line px-4 py-2">
           {task ? (
             <>
-              <button type="button" aria-label="回到看板" onClick={() => open({ name: 'board' })} className="inline-flex size-7 shrink-0 items-center justify-center rounded-ctrl text-fg2">
+              <button type="button" aria-label={task.archived ? '回到已归档' : '回到看板'} onClick={() => open({ name: task.archived ? 'archived' : 'board' })} className="inline-flex size-7 shrink-0 items-center justify-center rounded-ctrl text-fg2">
                 <Icon name="left" />
               </button>
-              <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold">{task.title}</h1>
+              <Title key={task.id} task={task} />
               <StatusLine status={task.status} />
+              {task.archived && <span className="whitespace-nowrap text-xs text-fg3">已归档</span>}
             </>
           ) : (
-            <h1 className="m-0 text-[15px] font-semibold">看板</h1>
+            <h1 className="m-0 text-[15px] font-semibold">{view.name === 'settings' ? '设置' : view.name === 'archived' ? '已归档' : '看板'}</h1>
           )}
           <span className="flex-1" />
           {canCancel && <Button kind="ghost" onClick={() => setCancelling(task!.id)}>放弃任务</Button>}
           {canArchive && <Button kind="ghost" title="从看板上收起来，记录留着" onClick={async () => void (await host()).command('task.archive', { taskId: task!.id })}>归档</Button>}
+          {task?.archived && <Button kind="ghost" onClick={async () => void (await host()).command('task.unarchive', { taskId: task.id })}>放回看板</Button>}
           {/* Windows 的桌面壳里，右上角是系统画的窗口按钮，要让开 */}
           <div className={inShell && !isMac ? 'mr-[140px]' : ''}>
             <Button kind="primary" hint={keyHint('N')} onClick={() => setNewTaskOpen(true)}>
@@ -315,6 +407,12 @@ export function App() {
           <p className="m-4 text-fg3">正在加载…</p>
         ) : task ? (
           <TaskPage key={task.id} taskId={task.id} />
+        ) : view.name === 'settings' ? (
+          <Settings />
+        ) : view.name === 'archived' ? (
+          <Archived />
+        ) : firstRun ? (
+          <Welcome />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto"><Board /></div>
         )}

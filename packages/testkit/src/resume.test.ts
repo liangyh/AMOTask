@@ -12,7 +12,7 @@ afterEach(async () => {
 interface Start { prompt: string; cwd?: string; resume?: string }
 
 // 记下每次启动和每次审批答复的 agent。behave 决定第 n 次启动后吐什么事件。
-function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => void) => void, steer = false) {
+function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => void) => void, steer = false, onSend?: (text: string, push: (e: AgentEvent) => void) => void) {
   const starts: Start[] = [];
   const sends: string[] = [];
   const responds: { decision: string; note?: string; always?: boolean }[] = [];
@@ -30,6 +30,7 @@ function recorder(resume: boolean, behave: (n: number, push: (e: AgentEvent) => 
         events: q,
         send: async (text) => {
           sends.push(text);
+          onSend?.(text, (e) => q.push(e));
         },
         respond: async (_ref, decision, opts) => {
           responds.push({ decision, ...opts });
@@ -235,4 +236,55 @@ test('放弃还在待办的任务；已取消的任务可以归档，归档后�
   expect((await t.client.query('task.list', {})).data).toEqual([]);
   expect((await t.client.query('task.list', { includeArchived: true })).data).toHaveLength(1);
   expect((await t.client.query('task.get', { taskId })).data).toMatchObject({ archived: true });
+});
+
+test('让 agent 起草提交信息：在会话里问它，这一轮结束时把它的回答作为草稿发出来', async () => {
+  // 被问到时用代码块包着回答，草稿里应该去掉这层
+  const agent = recorder(true, (_n, push) => done(push), false, (_text, push) => {
+    push({ type: 'message', ref: 'draft', text: '```\n给登录加重试\n\n失败时最多重试 3 次。\n```', done: true });
+    push({ type: 'turn', outcome: 'done' });
+  });
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('登录加重试');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+
+  const mark = lastSeq();
+  expect((await t.client.command('run.draftCommit', { taskId })).ok).toBe(true);
+  const drafted = await t.waitFor('run.commitDrafted', (e) => e.payload.taskId === taskId);
+  expect(drafted.payload.message).toBe('给登录加重试\n\n失败时最多重试 3 次。');
+  expect(agent.sends[0]).toContain('提交信息');
+  // 问的那句话留在对话里；任务先回到进行中，再回到待审阅
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  const [s] = await sessionOf(taskId);
+  expect((await t.client.query('session.items', { sessionId: s!.id })).data.filter((i) => i.kind === 'user')).toHaveLength(2);
+});
+
+test('还没到待审阅的任务不能起草提交信息', async () => {
+  t = await createTestHost({ adapters: [recorder(true, (_n, push) => push({ type: 'tool', ref: 't', verb: '读取', target: 'a.ts', state: 'running' }))] });
+  const taskId = await create('还在干活');
+  await t.waitFor('session.itemAppended', (e) => e.payload.item.kind === 'tool');
+  expect(await t.client.command('run.draftCommit', { taskId })).toMatchObject({ ok: false, code: 'not_in_review' });
+});
+
+test('归档的任务可以放回看板', async () => {
+  t = await createTestHost({ adapters: [recorder(true, () => {})] });
+  const created = await t.client.command('task.create', { title: '归档再放回' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  await t.client.command('run.cancel', { taskId });
+  await t.client.command('task.archive', { taskId });
+  expect((await t.client.query('task.list', {})).data).toEqual([]);
+  expect((await t.client.command('task.unarchive', { taskId })).ok).toBe(true);
+  expect((await t.client.query('task.list', {})).data).toMatchObject([{ id: taskId, archived: false, status: 'cancelled' }]);
+  expect((await t.waitFor('task.unarchived')).payload.task).toMatchObject({ id: taskId, archived: false });
+});
+
+test('本机信息：数据目录、版本、有没有 git', async () => {
+  t = await createTestHost({ adapters: [recorder(true, () => {})] });
+  const info = (await t.client.query('device.info', {})).data;
+  expect(info.dataDir).toBe(t.dataDir);
+  expect(info.version).toMatch(/^\d+\.\d+\.\d+/);
+  expect(info.git.installed).toBe(true);
+  expect(info.git.version).toMatch(/^\d+\.\d+/);
+  expect(info.platform).toBe(process.platform);
 });

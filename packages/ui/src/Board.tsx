@@ -1,7 +1,7 @@
 import type { Task, TaskStatus } from '@amotask/protocol';
 import { host } from './host';
 import { useStore } from './store';
-import { Empty, StatusLine } from './ui';
+import { Empty, Icon, StatusLine } from './ui';
 
 // 看板四列。「等你」的任务排在进行中那一列的最前面，带琥珀色描边。
 const COLUMNS: { name: string; statuses: TaskStatus[] }[] = [
@@ -16,6 +16,10 @@ function Card({ task }: { task: Task }) {
   const project = useStore((s) => (task.projectId ? s.projects[task.projectId]?.name : undefined));
   const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const waiting = task.status === 'needs_input';
+  // 任务在哪干活：有分支就显示分支；直接在项目目录里干活的也标出来
+  const workspace = useStore((s) => s.workspaces[task.id]);
+  const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept') ? workspace.branch : null;
+  const inPlace = workspace?.mode === 'in_place' && workspace.status === 'active';
   return (
     <button
       type="button"
@@ -27,6 +31,12 @@ function Card({ task }: { task: Task }) {
         <span className="whitespace-nowrap">{agent}</span>
       </span>
       <span className="font-semibold leading-[19px]">{task.title}</span>
+      {(branch || inPlace) && (
+        <span className="flex min-w-0 items-center gap-1.5 text-xs text-fg3">
+          <span className="flex shrink-0"><Icon name={branch ? 'branch' : 'folder'} size={13} /></span>
+          <span className={`min-w-0 truncate ${branch ? 'font-mono' : ''}`}>{branch ?? '直接在项目目录里'}</span>
+        </span>
+      )}
       <StatusLine status={task.status} />
     </button>
   );

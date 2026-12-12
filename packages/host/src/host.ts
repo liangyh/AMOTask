@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from 'node:path';
 import { createClaudeAdapter, createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
 import { createKernel, type KernelHandle } from '@amotask/kernel';
-import { projectModule, runModule, sessionModule, taskModule, workspaceModule } from '@amotask/modules';
+import { deviceModule, projectModule, runModule, sessionModule, taskModule, workspaceModule, type Opener } from '@amotask/modules';
 import { defaultDataDir, hostFilePath, readHostFile, tokenFilePath, type HostFile } from '@amotask/protocol/node';
 import { startLocalServer } from '@amotask/transports';
+import pkg from '../../../package.json' with { type: 'json' };
 
 // Host：每台设备一个的常驻进程。这里只做装配：内核 + 功能模块 + 入口适配。
 
@@ -38,6 +39,7 @@ export interface HostOptions {
   uiDir?: string;
   corsOrigins?: string[];
   adapters?: AgentAdapter[];
+  open?: Opener; // 怎么在这台设备上打开目录和终端；不给就用系统自带的程序
   onShutdownRequest?: () => void;
 }
 
@@ -72,7 +74,7 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
   const kernel = await createKernel({
     dataDir,
     // 任务的 worktree 放在数据目录下面，不放进项目仓库里
-    modules: [projectModule(), taskModule({ defaultAgent }), sessionModule({ adapters }), workspaceModule({ worktreesDir: join(dataDir, 'worktrees') }), runModule()],
+    modules: [deviceModule({ dataDir, version: pkg.version }), projectModule(), taskModule({ defaultAgent }), sessionModule({ adapters }), workspaceModule({ worktreesDir: join(dataDir, 'worktrees'), open: opts.open }), runModule()],
   });
 
   const listen = (port: number) =>

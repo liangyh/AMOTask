@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
@@ -38,7 +38,27 @@ const tryGit = (cwd: string, args: string[]) => git(cwd, args).then((s) => s.tri
 // 分支名里只留英文、数字和连字符；标题是中文时就只用任务编号
 const slug = (title: string) => title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
 
-export function workspaceModule(opts: { worktreesDir: string }): Module {
+// 在这台设备上打开一个目录：用文件管理器，或者开一个终端窗口停在那里。
+// 起的是系统自带的程序，和 Host 脱开，不等它结束。
+export type Opener = (kind: 'folder' | 'terminal', path: string) => Promise<void>;
+const systemOpen: Opener = (kind, path) => {
+  const win = process.platform === 'win32';
+  const mac = process.platform === 'darwin';
+  const [cmd, args]: [string, string[]] =
+    kind === 'folder'
+      ? mac ? ['open', [path]] : win ? ['explorer.exe', [path]] : ['xdg-open', [path]]
+      : mac ? ['open', ['-a', 'Terminal', path]] : win ? ['cmd.exe', ['/c', 'start', 'AMOTask', '/D', path, 'cmd.exe']] : ['x-terminal-emulator', [`--working-directory=${path}`]];
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore', windowsHide: false });
+    child.once('error', (e) => reject(new Error(`打不开：${e.message}`)));
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+};
+
+export function workspaceModule(opts: { worktreesDir: string; open?: Opener }): Module {
   // 必须是绝对路径：git worktree add 是在项目仓库里执行的，相对路径会被建到仓库里面去
   const worktreesDir = resolve(opts.worktreesDir);
   return {
@@ -97,8 +117,11 @@ export function workspaceModule(opts: { worktreesDir: string }): Module {
           throw new CommandError('prepare_failed', reason);
         };
         const top = await tryGit(p.repoPath, ['rev-parse', '--show-toplevel']);
-        const head = top ? await tryGit(p.repoPath, ['rev-parse', 'HEAD']) : null;
-        const baseBranch = head ? await tryGit(p.repoPath, ['symbolic-ref', '--short', '-q', 'HEAD']) : null;
+        // 从哪开始：指定了基线分支就用它，没指定就用项目目录现在所在的位置
+        const wanted = p.mode === 'worktree' && p.base ? p.base : null;
+        if (top && wanted && (await tryGit(p.repoPath, ['rev-parse', '--verify', '-q', `refs/heads/${wanted}`])) === null) fail(`项目里没有分支 ${wanted}，建不了 worktree。`);
+        const head = top ? await tryGit(p.repoPath, ['rev-parse', wanted ? `refs/heads/${wanted}` : 'HEAD']) : null;
+        const baseBranch = wanted ?? (head ? await tryGit(p.repoPath, ['symbolic-ref', '--short', '-q', 'HEAD']) : null);
         // 直接在项目目录里干活：不建分支。是 git 仓库的话记下开始时的提交，之后可以对比着看改动。
         let w: Workspace = {
           taskId: p.taskId, repoPath: p.repoPath, mode: 'in_place', path: p.repoPath, branch: null, baseBranch, baseCommit: head,
@@ -182,6 +205,19 @@ export function workspaceModule(opts: { worktreesDir: string }): Module {
         }
       });
 
+      k.commands.register('workspace.open', 'workspace', async (p) => {
+        const row = need(p.taskId);
+        // 工作区收尾之后 worktree 已经删了，这时打开项目目录
+        const path = existsSync(row.path) ? row.path : row.repo_path;
+        if (!existsSync(path)) throw new CommandError('not_found', `目录不在了：${path}`);
+        try {
+          await (opts.open ?? systemOpen)(p.in, path);
+        } catch (e) {
+          throw new CommandError('open_failed', e instanceof Error ? e.message : String(e));
+        }
+        return {};
+      });
+
       // 收尾的第二步：删掉 worktree 和不再需要的分支。到这一步改动已经有了去向，所以可以强制删。
       // 可以重复执行；删不掉的目录（比如被别的程序占着）不算失败，告诉调用方就行。
       k.commands.register('workspace.cleanup', 'workspace', async (p) => {
@@ -208,6 +244,8 @@ export function workspaceModule(opts: { worktreesDir: string }): Module {
         const r = get(p.taskId);
         return r ? toWorkspace(r) : null;
       });
+
+      k.queries.register('workspace.list', () => (k.db.prepare('SELECT * FROM workspaces ORDER BY created_at').all() as unknown as Row[]).map(toWorkspace));
 
       k.queries.register('workspace.problem', (p) => {
         const r = k.db.prepare('SELECT reason FROM workspace_problems WHERE task_id = ?').get(p.taskId) as { reason: string } | undefined;
