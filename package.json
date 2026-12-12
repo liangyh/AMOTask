@@ -1,0 +1,35 @@
+{
+  "name": "amotask",
+  "private": true,
+  "version": "0.0.1",
+  "description": "跨 Windows 和 macOS 的多任务编排平台",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "check:deps": "node scripts/check-deps.mjs",
+    "build:host": "node scripts/build-node.mjs host",
+    "build:cli": "node scripts/build-node.mjs cli",
+    "build:ui": "npm run build -w @amotask/ui",
+    "build": "npm run build:host && npm run build:cli && npm run build:ui",
+    "host": "npm run build:host && npm run build:ui && node packages/host/dist/bin.mjs --data .data --ui packages/ui/dist",
+    "cli": "node packages/cli/dist/bin.mjs",
+    "desktop": "npm run build:ui && npm run start -w @amotask/desktop",
+    "package": "npm run build:ui && npm run electron:install && npm run package -w @amotask/desktop",
+    "verify": "npm run typecheck && npm run check:deps && npm test && npm run build",
+    "electron:install": "node node_modules/electron/install.js"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}

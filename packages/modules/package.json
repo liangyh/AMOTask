@@ -1,0 +1,14 @@
+{
+  "name": "@amotask/modules",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@amotask/protocol": "*",
+    "@amotask/kernel": "*",
+    "@amotask/agent-adapters": "*"
+  }
+}

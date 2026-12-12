@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "amotask-host",
+      "runtimeExecutable": "node",
+      "runtimeArgs": ["packages/host/dist/bin.mjs", "--data", ".data", "--ui", "packages/ui/dist", "--port", "47600"],
+      "port": 47600
+    }
+  ]
+}

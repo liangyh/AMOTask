@@ -1,0 +1,57 @@
+@import 'tailwindcss';
+
+/*
+  颜色跟随系统外观：默认是深色，系统切到浅色时换成浅色那一套。
+  数值来自设计稿的「设计基础」。两个平台的语义色相同，中性色各自贴近系统。
+*/
+:root {
+  color-scheme: dark light;
+  --window: #1c1d20; --chrome: #25262a; --surface: #26272b; --raised: #2f3136; --line: #34363c; --field: #17181b;
+  --fg: #ecedef; --fg2: #b4b8c1; --fg3: #979da8; --sel: #34363c; --bubble: #2f3136;
+  --accent: #3a69d9; --on-accent: #ffffff; --accent-fg: #8fb0ff; --accent-soft: #22304f;
+  --amber: #f5b94a; --amber-soft: #3a2e14; --amber-line: #7a5e22;
+  --green: #5fcf94; --green-dot: #3fb97a; --red: #f2867b;
+  --radius-ctrl: 6px; --radius-card: 10px;
+  --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --font-code: 'SF Mono', ui-monospace, Menlo, monospace;
+}
+:root[data-platform='win'] {
+  --window: #272727; --chrome: #202020; --surface: #2d2d2d; --raised: #353535; --line: #3d3d3d; --field: #1f1f1f;
+  --fg: #f3f3f3; --fg2: #c8c8c8; --fg3: #a3a3a3; --sel: #333333; --bubble: #353535;
+  --radius-ctrl: 4px; --radius-card: 8px;
+  --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --font-code: 'Cascadia Mono', Consolas, 'Courier New', monospace;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --window: #ffffff; --chrome: #f0f1f3; --surface: #f6f7f9; --raised: #ffffff; --line: #dfe1e6; --field: #ffffff;
+    --fg: #1b1d21; --fg2: #4e5460; --fg3: #666d7a; --sel: #e1e3e8; --bubble: #eceef2;
+    --accent: #2f5bd0; --accent-fg: #2f5bd0; --accent-soft: #e8eeff;
+    --amber: #8a5200; --amber-soft: #fff3d6; --amber-line: #e3c06b;
+    --green: #1f7a4d; --green-dot: #2e9e63; --red: #c0362c;
+  }
+  :root[data-platform='win'] {
+    --window: #f9f9f9; --chrome: #f3f3f3; --surface: #ffffff; --raised: #ffffff; --line: #e0e0e0; --field: #ffffff;
+    --fg: #1a1a1a; --fg2: #4a4a4a; --fg3: #666666; --sel: #e6e6e6; --bubble: #ebebeb;
+  }
+}
+
+@theme inline {
+  --color-window: var(--window); --color-chrome: var(--chrome); --color-surface: var(--surface);
+  --color-raised: var(--raised); --color-line: var(--line); --color-field: var(--field);
+  --color-fg: var(--fg); --color-fg2: var(--fg2); --color-fg3: var(--fg3); --color-sel: var(--sel); --color-bubble: var(--bubble);
+  --color-accent: var(--accent); --color-on-accent: var(--on-accent); --color-accent-fg: var(--accent-fg); --color-accent-soft: var(--accent-soft);
+  --color-amber: var(--amber); --color-amber-soft: var(--amber-soft); --color-amber-line: var(--amber-line);
+  --color-green: var(--green); --color-green-dot: var(--green-dot); --color-red: var(--red);
+  --radius-ctrl: var(--radius-ctrl); --radius-card: var(--radius-card);
+  --font-sans: var(--font-ui); --font-mono: var(--font-code);
+}
+
+html, body, #root { height: 100%; }
+body { margin: 0; background: var(--window); color: var(--fg); font-family: var(--font-ui); font-size: 13px; line-height: 20px; }
+:root[data-platform='win'] body { font-size: 14px; }
+textarea::placeholder { color: var(--fg3); }
+
+/* 在桌面壳里：标题栏区域可以拖动窗口，里面的控件不可拖 */
+.drag { -webkit-app-region: drag; }
+.drag button, .drag a, .drag input, .no-drag { -webkit-app-region: no-drag; }

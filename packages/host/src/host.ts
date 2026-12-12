@@ -1,0 +1,103 @@
+import { randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
+import { createKernel, type KernelHandle } from '@amotask/kernel';
+import { runModule, sessionModule, taskModule } from '@amotask/modules';
+import { defaultDataDir, hostFilePath, readHostFile, tokenFilePath, type HostFile } from '@amotask/protocol/node';
+import { startLocalServer } from '@amotask/transports';
+
+// Host：每台设备一个的常驻进程。这里只做装配：内核 + 功能模块 + 入口适配。
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+export class HostAlreadyRunning extends Error {
+  constructor(readonly file: HostFile) {
+    super(`这个数据目录已经有一个 Host 在运行（进程 ${file.pid}，${file.url}）`);
+  }
+}
+
+export interface HostHandle {
+  url: string;
+  token: string;
+  dataDir: string;
+  kernel: KernelHandle;
+  stop(): Promise<void>;
+}
+
+export interface HostOptions {
+  dataDir?: string;
+  port?: number;
+  uiDir?: string;
+  corsOrigins?: string[];
+  adapters?: AgentAdapter[];
+  onShutdownRequest?: () => void;
+}
+
+export const DEFAULT_PORT = 47600;
+
+export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
+  const dataDir = opts.dataDir ?? defaultDataDir();
+  mkdirSync(dataDir, { recursive: true });
+  const hostFile = hostFilePath(dataDir);
+  const tokenFile = tokenFilePath(dataDir);
+
+  // 每个数据目录只能有一个 Host
+  // host.json 坏了或里面的进程已经不在，就当成没有，接着启动
+  const old = readHostFile(dataDir);
+  if (old && old.pid !== process.pid && alive(old.pid)) throw new HostAlreadyRunning(old);
+
+  // 本机令牌：保留已有的，窗口和命令行重启后还能连上
+  let token: string;
+  if (existsSync(tokenFile)) token = readFileSync(tokenFile, 'utf8').trim();
+  else {
+    token = randomBytes(32).toString('hex');
+    writeFileSync(tokenFile, token, { mode: 0o600 });
+  }
+  if (process.platform !== 'win32') chmodSync(tokenFile, 0o600);
+
+  // M0 只有假 agent。真的适配器（Claude、Codex）从 M1 开始加进来。
+  const adapters = opts.adapters ?? [createFakeAdapter()];
+  const kernel = await createKernel({
+    dataDir,
+    modules: [taskModule({ defaultAgent: adapters[0]!.id }), sessionModule({ adapters }), runModule()],
+  });
+
+  const listen = (port: number) =>
+    startLocalServer({
+      kernel, token, port, uiDir: opts.uiDir, corsOrigins: opts.corsOrigins, onShutdown: opts.onShutdownRequest,
+      info: { agents: adapters.map((a) => ({ id: a.id, label: a.label })) },
+    });
+  let server;
+  try {
+    server = await listen(opts.port ?? DEFAULT_PORT);
+  } catch (e) {
+    // 默认端口被占用时换一个空闲的；明确指定了端口就照实报错
+    if (opts.port !== undefined || (e as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
+      await kernel.close();
+      throw e;
+    }
+    server = await listen(0);
+  }
+
+  const file: HostFile = { url: server.url, port: server.port, pid: process.pid, startedAt: Date.now() };
+  writeFileSync(hostFile, JSON.stringify(file, null, 2));
+
+  return {
+    url: server.url,
+    token,
+    dataDir,
+    kernel,
+    async stop() {
+      await server.close();
+      await kernel.close();
+      rmSync(hostFile, { force: true });
+    },
+  };
+}

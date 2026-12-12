@@ -1,0 +1,50 @@
+import type { Task, TaskStatus } from '@amotask/protocol';
+import { useStore } from './store';
+import { Empty, StatusLine } from './ui';
+
+// 看板四列。「等你」的任务排在进行中那一列的最前面，带琥珀色描边。
+const COLUMNS: { name: string; statuses: TaskStatus[] }[] = [
+  { name: '待办', statuses: ['backlog', 'queued'] },
+  { name: '进行中', statuses: ['needs_input', 'preparing', 'running'] },
+  { name: '待审阅', statuses: ['in_review', 'finishing'] },
+  { name: '完成', statuses: ['done', 'failed', 'cancelled'] },
+];
+
+function Card({ task }: { task: Task }) {
+  const open = useStore((s) => s.open);
+  const waiting = task.status === 'needs_input';
+  return (
+    <button
+      type="button"
+      onClick={() => open({ name: 'task', taskId: task.id })}
+      className={`flex flex-col gap-2 rounded-card border bg-surface p-3 text-left ${waiting ? 'border-amber-line' : 'border-line'}`}
+    >
+      <span className="text-xs text-fg3">{task.agent}</span>
+      <span className="font-semibold leading-[19px]">{task.title}</span>
+      <StatusLine status={task.status} />
+    </button>
+  );
+}
+
+export function Board() {
+  const tasks = useStore((s) => s.tasks);
+  const all = Object.values(tasks).sort((a, b) => b.createdAt - a.createdAt);
+  return (
+    <div className="flex flex-wrap items-start gap-3 p-4">
+      {COLUMNS.map((col) => {
+        const list = all
+          .filter((t) => col.statuses.includes(t.status))
+          .sort((a, b) => col.statuses.indexOf(a.status) - col.statuses.indexOf(b.status));
+        return (
+          <section key={col.name} className="flex min-w-0 flex-[1_1_220px] flex-col gap-2">
+            <div className="flex h-7 items-center gap-2 px-1">
+              <h2 className="m-0 text-[13px] font-semibold">{col.name}</h2>
+              <span className="text-xs text-fg3">{list.length}</span>
+            </div>
+            {list.length ? list.map((t) => <Card key={t.id} task={t} />) : <Empty>没有任务</Empty>}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
