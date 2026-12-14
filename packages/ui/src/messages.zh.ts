@@ -74,6 +74,7 @@ export const zh = {
   'tray.nothing': '没有等你处理的事',
   'tray.noneRunning': '没有在跑的任务',
   'tray.answer': '回答',
+  'tray.openTask': '打开',
   'tray.open': '打开 AMOTask',
 
   // ---------- 看板 ----------
@@ -102,6 +103,7 @@ export const zh = {
   'board.empty': '没有任务',
   'board.noMatch': '没有找到',
   'card.noProject': '没有项目',
+  'card.projectRemoved': '项目已移除',
   'card.inPlace': '直接在项目目录里',
   'card.waitingApproval': '等你批准',
   'card.waitingAnswer': '等你回答',
@@ -293,7 +295,8 @@ export const zh = {
 
   // ---------- 改动 ----------
   'changes.files': '{n} 个文件',
-  'changes.inPlaceNote': '直接在项目目录里改的：这里是项目目录相对任务开始时那次提交的全部改动，开始前就有的未提交改动也算在内。',
+  'changes.inPlaceNote': '直接在项目目录里改的：这里是项目目录相对任务开始那一刻的改动，开始前就有的未提交改动不算在内。',
+  'changes.inPlaceEarlier': '直接在项目目录里改的：这个任务开始时没记下项目目录的样子，这里是相对开始时那次提交的全部改动，开始前就有的未提交改动也算在内。',
   'changes.added': '新',
   'changes.deleted': '删',
   'changes.renamed': '改名',

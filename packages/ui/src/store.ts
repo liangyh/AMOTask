@@ -43,6 +43,7 @@ interface State {
   setProjectFilter(id: string): void;
   loadTask(taskId: string): Promise<void>;
   loadArchived(): Promise<void>;
+  loadDraft(taskId: string): Promise<void>; // 取回 agent 之前起草的提交信息（刷新页面后）
   loadModels(agent: string): Promise<void>;
 }
 
@@ -100,6 +101,13 @@ export const useStore = create<State>((set, get) => ({
   async loadArchived() {
     const r = await (await host()).query('task.list', { includeArchived: true });
     set({ archived: Object.fromEntries(r.data.filter((t) => t.archived).map((t) => [t.id, t])) });
+  },
+
+  async loadDraft(taskId) {
+    const r = await (await host()).query('run.draft', { taskId }).catch(() => null);
+    const message = r?.data?.message;
+    // 这期间收到了新起草的，就用新的
+    if (message) set((s) => (s.drafts[taskId] ? {} : { drafts: { ...s.drafts, [taskId]: message } }));
   },
 
   // 打开任务页时取一次会话和内容，之后靠事件更新

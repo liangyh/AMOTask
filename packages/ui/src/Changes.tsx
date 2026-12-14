@@ -214,6 +214,10 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
   // agent 起草好了，就填进提交说明里（人还可以再改）
   const draft = useStore((s) => s.drafts[task.id]);
   const [drafting, setDrafting] = useState(false);
+  // 刷新过页面的话，之前起草的在 Host 那里还有一份
+  useEffect(() => {
+    void useStore.getState().loadDraft(task.id);
+  }, [task.id]);
   useEffect(() => {
     if (draft) {
       setMessage(draft);
@@ -430,7 +434,7 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
           {t('changes.files', { n: files.length })}　<Stat add={changes?.additions ?? 0} del={changes?.deletions ?? 0} />
         </div>
         {workspace?.mode === 'in_place' && workspace.status === 'active' && workspace.baseCommit && (
-          <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{t('changes.inPlaceNote')}</p>
+          <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{changes?.includesEarlier ? t('changes.inPlaceEarlier') : t('changes.inPlaceNote')}</p>
         )}
         {files.map((f) => {
           const m = mark[f.status];

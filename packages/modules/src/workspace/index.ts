@@ -13,6 +13,7 @@ import type { ChangedFile, PrepStep, Workspace } from '@amotask/protocol';
 interface Row {
   task_id: string; repo_path: string; mode: string; path: string; branch: string | null;
   base_branch: string | null; base_commit: string | null; status: string; created_at: number; pr_url: string | null;
+  base_tree: string | null; // 直接在项目目录里干活时，开始那一刻项目目录的样子（含没提交、没跟踪的文件）
 }
 const toWorkspace = (r: Row): Workspace => ({
   taskId: r.task_id, repoPath: r.repo_path, mode: r.mode as Workspace['mode'], path: r.path, branch: r.branch,
@@ -209,6 +210,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         `ALTER TABLE workspace_prep ADD COLUMN repo_path TEXT`,
         `ALTER TABLE workspace_prep ADD COLUMN path TEXT`,
         `ALTER TABLE workspace_prep ADD COLUMN branch TEXT`,
+        `ALTER TABLE workspaces ADD COLUMN base_tree TEXT`,
       ]);
       const savePrep = (taskId: string, steps: PrepStep[], log: string) =>
         k.db
@@ -229,18 +231,27 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt, w.prUrl ?? null);
 
       // 对比基线看改动。用一份临时的索引把没提交、没跟踪的文件也算进来，不碰工作区真正的索引。
-      const withSnapshot = async <T>(w: Row, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
+      const withSnapshot = async <T>(path: string, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
         const dir = mkdtempSync(join(tmpdir(), 'amotask-index-'));
         try {
-          const real = await git(w.path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+          const real = await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
           const tmp = join(dir, 'index');
           if (existsSync(real.trim())) copyFileSync(real.trim(), tmp);
           const env = { GIT_INDEX_FILE: tmp };
-          await git(w.path, ['add', '-A'], env);
+          await git(path, ['add', '-A'], env);
           return await fn(env);
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
+      };
+      // 项目目录这一刻的样子，记成一个 git 树对象（只往对象库里写，不动索引、分支和工作区）。
+      // 直接在项目目录里干活的任务拿它当基线，开始前就有的未提交改动不会算成任务的改动
+      const snapshotTree = (path: string) => withSnapshot(path, async (env) => (await git(path, ['write-tree'], env)).trim()).catch(() => null);
+      // 直接在项目目录里干活的任务对比谁：开始时记下的样子；没记下（之前建的任务）或者已经被 git 清理掉了，就退回开始时的提交
+      const baselineOf = async (r: Row): Promise<{ base: string; includesEarlier: boolean }> => {
+        if (r.mode !== 'in_place') return { base: r.base_commit!, includesEarlier: false };
+        if (r.base_tree && (await tryGit(r.path, ['cat-file', '-e', `${r.base_tree}^{tree}`])) !== null) return { base: r.base_tree, includesEarlier: false };
+        return { base: r.base_commit!, includesEarlier: true };
       };
 
       k.commands.register('workspace.prepare', 'workspace', async (p, ctx) => {
@@ -369,6 +380,10 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           w = { ...w, mode: 'worktree', path, branch };
         }
         save(w);
+        if (w.mode === 'in_place' && head) {
+          const tree = await snapshotTree(p.repoPath);
+          if (tree) k.db.prepare('UPDATE workspaces SET base_tree = ? WHERE task_id = ?').run(tree, p.taskId);
+        }
         // 这次准备成了，上次失败留下的原因作废
         k.db.prepare('DELETE FROM workspace_problems WHERE task_id = ?').run(p.taskId);
         ctx.emit('workspace.ready', { workspace: w });
@@ -558,9 +573,10 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           remote: remote || null,
           remoteBranch: !!remoteBranch,
         };
-        return withSnapshot(r, async (env) => {
-          const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', r.base_commit!], env);
-          const names = await git(r.path, ['diff', '--cached', '--name-status', '-M', r.base_commit!], env);
+        const { base, includesEarlier } = await baselineOf(r);
+        return withSnapshot(r.path, async (env) => {
+          const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', base], env);
+          const names = await git(r.path, ['diff', '--cached', '--name-status', '-M', base], env);
           const kind = new Map(names.split('\n').filter(Boolean).map((l) => {
             const parts = l.split('\t');
             return [parts.at(-1)!, parts[0]![0]] as const;
@@ -578,6 +594,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
             deletions: files.reduce((n, f) => n + f.deletions, 0),
             uncommitted: !!(await git(r.path, ['status', '--porcelain'])).trim(),
             ...extra,
+            ...(includesEarlier ? { includesEarlier } : {}),
           };
         });
       });
@@ -585,7 +602,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
       k.queries.register('workspace.diff', async (p) => {
         const r = get(p.taskId);
         if (!r || r.status !== 'active' || !r.base_commit) return { diff: '' };
-        return withSnapshot(r, async (env) => ({ diff: await git(r.path, ['diff', '--cached', '-M', r.base_commit!, '--', p.path], env) }));
+        const { base } = await baselineOf(r);
+        return withSnapshot(r.path, async (env) => ({ diff: await git(r.path, ['diff', '--cached', '-M', base, '--', p.path], env) }));
       });
     },
   };

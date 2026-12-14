@@ -166,6 +166,30 @@ test('不是 git 仓库的项目，选「直接在项目目录里」：在项目
   expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
 });
 
+test('直接在项目目录里干活：改动只算任务开始之后的，开始前就有的未提交改动不算；之前建的任务没记下开始时的样子，就照旧都算并说明', async () => {
+  // 开始前项目目录里已经有改了没提交的文件，和一个没跟踪的文件
+  appendFileSync(join(repo, 'app.txt'), 'line 2（开始前改的）\n');
+  writeFileSync(join(repo, 'earlier.txt'), '开始前就有\n');
+  const index = git(repo, 'diff', '--cached', '--name-only');
+  const { taskId } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'), 'in_place');
+
+  const changes = (await t.client.query('workspace.changes', { taskId })).data;
+  expect(changes.files.map((f) => f.path)).toEqual(['new.txt']);
+  expect(changes.includesEarlier).toBeUndefined();
+  expect((await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff).toBe('');
+  // 拍快照不碰项目目录真正的索引
+  expect(git(repo, 'diff', '--cached', '--name-only')).toBe(index);
+
+  // 这个功能之前建的任务没有记下开始时的样子：退回对比开始时的提交，并告诉界面里面混着之前的改动
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(join(t.dataDir, 'amotask.db'));
+  db.prepare('UPDATE workspaces SET base_tree = NULL WHERE task_id = ?').run(taskId);
+  db.close();
+  const old = (await t.client.query('workspace.changes', { taskId })).data;
+  expect(old.files.map((f) => f.path).sort()).toEqual(['app.txt', 'earlier.txt', 'new.txt']);
+  expect(old.includesEarlier).toBe(true);
+});
+
 test('数据目录给的是相对路径时，worktree 也建在数据目录下，不会建到项目仓库里', async () => {
   const { relative } = await import('node:path');
   const abs = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-rel-')));

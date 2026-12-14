@@ -1,4 +1,4 @@
-import { CommandError, type Kernel, type Module } from '@amotask/kernel';
+import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
 import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Item, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
@@ -19,6 +19,10 @@ export function runModule(): Module {
   return {
     name: 'run',
     setup(k: Kernel) {
+      // agent 起草的提交信息记一份，界面刷新后还能找回来
+      migrate(k.db, 'run', [`CREATE TABLE run_drafts (task_id TEXT PRIMARY KEY, message TEXT NOT NULL, at INTEGER NOT NULL)`]);
+      k.queries.register('run.draft', (p) => (k.db.prepare('SELECT message, at FROM run_drafts WHERE task_id = ?').get(p.taskId) as { message: string; at: number } | undefined) ?? null);
+
       // 以系统的身份发命令。id 由调用方给：同一个事件、同一条命令重放时不会重复执行。
       const send = async <T extends CommandType>(id: string, type: T, payload: CommandPayload<T>): Promise<CommandResult<T>> => {
         const r = await k.commands.dispatch({ id, type, payload, actor: { kind: 'system', id: 'run' }, origin: 'system' });
@@ -69,7 +73,8 @@ export function runModule(): Module {
         const on: Step = (step, type, payload) => send(`run:${e.seq}:${step}`, type, payload);
         const move = (taskId: string, status: TaskStatus) => on(`move-${status}`, 'task.move', { taskId, status });
 
-        if (is(e, 'task.created') && e.payload.autoStart) {
+        if (is(e, 'task.deleted')) k.db.prepare('DELETE FROM run_drafts WHERE task_id = ?').run(e.payload.taskId);
+        else if (is(e, 'task.created') && e.payload.autoStart) {
           // 建任务时就给了需求的（命令行、以后的派发）：直接开始。准备工作区不占着队列，所以这里不等它
           const task = e.payload.task;
           await queueUp(task, on);
@@ -88,7 +93,10 @@ export function runModule(): Module {
             const said = items.filter((i) => i.kind === 'agent').at(-1);
             // 有的 agent 还是会包一层代码块，去掉
             const message = said?.kind === 'agent' ? said.text.trim().replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/, '').trim() : '';
-            if (message) k.events.append('run.commitDrafted', { taskId: e.payload.taskId, message });
+            if (message) {
+              k.db.prepare('INSERT INTO run_drafts (task_id, message, at) VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET message = excluded.message, at = excluded.at').run(e.payload.taskId, message, Date.now());
+              k.events.append('run.commitDrafted', { taskId: e.payload.taskId, message });
+            }
           }
           const now = (await taskOf(e.payload.taskId))?.status;
           if (now !== 'running' && now !== 'needs_input') return;

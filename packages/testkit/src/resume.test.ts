@@ -277,6 +277,11 @@ test('让 agent 起草提交信息：在会话里问它，这一轮结束时把�
   await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
   const [s] = await sessionOf(taskId);
   expect((await t.client.query('session.items', { sessionId: s!.id })).data.filter((i) => i.kind === 'user')).toHaveLength(2);
+  // 草稿在 Host 那里也记了一份：界面刷新、Host 重启之后还能取回来
+  expect((await t.client.query('run.draft', { taskId })).data?.message).toBe('给登录加重试\n\n失败时最多重试 3 次。');
+  await t.restart();
+  expect((await t.client.query('run.draft', { taskId })).data?.message).toBe('给登录加重试\n\n失败时最多重试 3 次。');
+  expect((await t.client.query('run.draft', { taskId: 'task_没有' })).data).toBeNull();
 });
 
 test('还没到待审阅的任务不能起草提交信息', async () => {

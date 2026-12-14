@@ -33,7 +33,7 @@ export function ArchivedPage() {
                 <span className="min-w-0 truncate font-semibold">{x.title}</span>
                 <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--fs2)] text-fg3">
                   <StatusLine status={x.status} />
-                  <span className="inline-flex items-center gap-[5px]"><Icon name="folder" size={13} />{(x.projectId && projects[x.projectId]?.name) || t('card.noProject')}</span>
+                  <span className="inline-flex items-center gap-[5px]"><Icon name="folder" size={13} />{x.projectId ? (projects[x.projectId]?.name ?? t('card.projectRemoved')) : t('card.noProject')}</span>
                   <span>{t('archived.at', { date: formatDate(x.updatedAt) })}</span>
                 </span>
               </button>

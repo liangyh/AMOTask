@@ -248,6 +248,8 @@ export const queryDefs = {
   'project.git': { params: z.object({ projectId: z.string() }), result: ProjectGitSchema },
   'device.info': { params: z.object({}), result: DeviceInfoSchema },
   'workspace.get': { params: z.object({ taskId: z.string() }), result: WorkspaceSchema.nullable() },
+  // agent 最近一次起草的提交信息（run.commitDrafted 发出的那条），界面刷新后用它找回来；没起草过是 null
+  'run.draft': { params: z.object({ taskId: z.string() }), result: z.object({ message: z.string(), at: z.number() }).nullable() },
   // 所有任务的工作区，看板卡片上显示分支用
   'workspace.list': { params: z.object({}), result: z.array(WorkspaceSchema) },
   // 工作区没准备成的原因，给任务页显示；没出过问题就是 null
@@ -264,6 +266,8 @@ export const queryDefs = {
       onBase: z.boolean().nullable(), // 项目目录现在是不是在基线分支上；不适用时是 null
       remote: z.string().nullable(), // 远端 origin 的地址，推送和开 PR 要用；没有是 null
       remoteBranch: z.boolean(), // 远端 origin 上有没有这个任务分支（看本地记下的远端引用，不联网）
+      // 直接在项目目录里干活、又没记下开始时项目目录的样子（这个功能之前建的任务）：开始前就有的未提交改动也混在里面
+      includesEarlier: z.boolean().optional(),
     }),
   },
   'workspace.diff': { params: z.object({ taskId: z.string(), path: z.string() }), result: z.object({ diff: z.string() }) },

@@ -26,7 +26,8 @@ export function pendingText(p: Pending): string {
 
 // 卡片和列表共用：任务的项目、agent、分支，和状态那一行写什么
 function useCardInfo(task: Task, now: number) {
-  const project = useStore((s) => (task.projectId ? s.projects[task.projectId]?.name : undefined));
+  // 项目被移除了的任务还记着项目编号，写明「项目已移除」，不和没选项目的混在一起
+  const project = useStore((s) => (task.projectId ? (s.projects[task.projectId]?.name ?? t('card.projectRemoved')) : undefined));
   const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const workspace = useStore((s) => s.workspaces[task.id]);
   const pending = useStore((s) => s.pending.find((p) => p.taskId === task.id));
