@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -8,7 +8,9 @@ import { defaultDataDir, locateHost, readHostFile } from '@amotask/protocol/node
 import { TRAY_MAC_1X, TRAY_MAC_2X, TRAY_WIN } from './trayIcon';
 
 // 桌面壳：只负责窗口、托盘，和找到（或拉起）Host。业务逻辑都在 Host 里。
-// Host 是独立进程，所以关掉窗口、退出应用，正在跑的会话都不受影响。
+// Host 是独立进程，跟随应用、不跟随窗口：关掉窗口（应用还在托盘里）任务照常进行；
+// 退出应用时把自己拉起的 Host 一起停掉，有任务在进行时先问（见 docs/decisions.md D20）。
+// 应用崩溃时 Host 不跟着崩，正在跑的任务不受影响。
 
 const here = import.meta.dirname;
 const mac = process.platform === 'darwin';
@@ -171,7 +173,7 @@ function trayMenu() {
       { type: 'separator' },
       { label: waiting ? `${waiting} 个任务在等你处理` : '没有任务在等你', enabled: false },
       { type: 'separator' },
-      // 退出的只是窗口和托盘。Host 是独立进程，正在跑的任务不受影响。
+      // 退出应用会把 Host 一起停掉；有任务在进行时先问（before-quit 里）
       { label: '退出 AMOTask', click: () => app.quit() },
   ]);
 }
@@ -257,7 +259,8 @@ async function ensureHost(): Promise<HostAddress> {
   if (running) return running;
   // 用 Electron 自带的 Node 跑 Host，不用另带一份 Node
   spawn(process.execPath, [join(here, 'host.mjs'), '--data', dataDir, '--ui', join(here, 'ui')], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AMOTASK_BUILD: build },
+    // AMOTASK_LAUNCHED_BY：写进 host.json，退出应用时只停自己拉起的 Host，在终端里起的不管
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AMOTASK_BUILD: build, AMOTASK_LAUNCHED_BY: 'desktop' },
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -270,10 +273,8 @@ async function ensureHost(): Promise<HostAddress> {
   throw new Error(`Host 没能在 10 秒内启动（数据目录 ${dataDir}）`);
 }
 
-// Windows 的标题栏高 44（见设计稿的「双平台规则」），系统在右上角画最小化、最大化、关闭
-// 换成这个应用自带的 Host：请旧的停下（和命令行的 stop 一样），等它退出，再拉起新的，窗口都重新连。
-// 正在跑的 agent 会被打断；Host 起来后，会话标成中断，在任务里发一条消息就能接着聊。只在人点了「重启 Host」时做
-async function restartHost() {
+// 请 Host 停下（和命令行的 stop 一样），等它退出；10 秒还没退出，就结束它的进程
+async function stopHost() {
   const old = readHostFile(dataDir);
   if (hostAddr) await fetch(`${hostAddr.url}/api/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${hostAddr.token}` } }).catch(() => {});
   const gone = async () => {
@@ -283,7 +284,6 @@ async function restartHost() {
     }
     return false;
   };
-  // 10 秒还没退出，就结束它的进程
   if (!(await gone()) && old) {
     try {
       process.kill(old.pid);
@@ -292,6 +292,12 @@ async function restartHost() {
     }
     await gone();
   }
+}
+
+// 换成这个应用自带的 Host：停掉旧的，再拉起新的，窗口都重新连。
+// 正在跑的 agent 会被打断；Host 起来后，会话标成中断，在任务里发一条消息就能接着聊。只在人点了「重启 Host」时做
+async function restartHost() {
+  await stopHost();
   stopWatching?.();
   hostAddr = await ensureHost();
   stopWatching = watchWaiting(hostAddr);
@@ -301,6 +307,36 @@ async function restartHost() {
   trayWin = null;
 }
 
+// 退出应用：把自己拉起的 Host 一起停掉。有任务在进行时先问，说清楚会打断什么。
+// 在终端里起的 Host 不是这个应用拉起的，照旧留着；关机、注销时不弹框，系统会结束所有进程
+const ACTIVE = ['queued', 'preparing', 'running', 'needs_input', 'finishing'];
+let quitReady = false; // 问过了、Host 也停了：接下来真的退出
+let quitAsking = false; // 正在问或正在停 Host，再按一次退出不重复来
+let systemShutdown = false;
+async function quitWithHost() {
+  const addr = hostAddr;
+  if (!addr) return;
+  const active = await new HostClient(addr, 'tray').query('task.list', {}).then((r) => r.data.filter((t) => ACTIVE.includes(t.status)), () => []);
+  if (active.length) {
+    const r = await dialog.showMessageBox({
+      type: 'warning',
+      message: `有 ${active.length} 个任务在进行，确定退出吗？`,
+      detail: '退出 AMOTask 会把后台的 Host 一起停掉：这些任务会停在现在这一步，等你批准或回答的也会取消。下次打开后，在任务里发一条消息就能接着聊。',
+      buttons: ['退出', '取消'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (r.response !== 0) return;
+  }
+  // 先收起窗口，免得停 Host 的这一两秒里界面显示「连不上 Host」
+  for (const w of [win, settingsWin, trayWin]) w?.hide();
+  stopWatching?.();
+  await stopHost();
+  quitReady = true;
+  app.quit();
+}
+
+// Windows 的标题栏高 44（见设计稿的「双平台规则」），系统在右上角画最小化、最大化、关闭
 const windowButtons = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#F3F3F3' : '#1A1A1A', height: 44 });
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? (mac ? '#1C1D20' : '#202020') : mac ? '#FFFFFF' : '#F3F3F3');
 
@@ -470,7 +506,17 @@ else {
     if (!mac) win?.setTitleBarOverlay(windowButtons());
   });
 
+  app.on('before-quit', (e) => {
+    if (quitReady || systemShutdown) return;
+    if (quitAsking) return e.preventDefault();
+    if (!hostAddr || readHostFile(dataDir)?.launchedBy !== 'desktop') return;
+    e.preventDefault();
+    quitAsking = true;
+    void quitWithHost().finally(() => (quitAsking = false));
+  });
+
   void app.whenReady().then(async () => {
+    powerMonitor.on('shutdown', () => (systemShutdown = true));
     loadTheme();
     loadPrefs();
     setMenu();
@@ -498,8 +544,8 @@ else {
     });
   });
 
-  // 关掉所有窗口：应用留在托盘里（mac 上还留在程序坞），从托盘菜单里可以重新打开窗口或退出。
-  // 设置里选了不留在托盘、或者托盘没建起来时，除 mac 外直接退出，免得留下一个没有入口的进程。不管哪种情况 Host 都继续运行。
+  // 关掉所有窗口：应用留在托盘里（mac 上还留在程序坞），从托盘菜单里可以重新打开窗口或退出，Host 照常运行。
+  // 设置里选了不留在托盘、或者托盘没建起来时，除 mac 外直接退出，免得留下一个没有入口的进程；退出就会走上面停 Host 的流程。
   app.on('window-all-closed', () => {
     if (!mac && !tray) app.quit();
   });

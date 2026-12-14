@@ -630,10 +630,16 @@ test('Host 重启后收拾残局：准备到一半的删掉建了一半的 workt
   expect((await t.client.command('run.start', { taskId, prompt: 'again' })).ok).toBe(true);
 });
 
-test('Host 把构建号写进 host.json：桌面应用靠它看正在跑的 Host 是不是旧版本', async () => {
+test('Host 把构建号和谁拉起的写进 host.json：桌面应用靠它看 Host 是不是旧版本、退出时该不该停掉它', async () => {
   const { readHostFile } = await import('@amotask/protocol/node');
-  t = await createTestHost({ build: 'abc123', adapters: [editor(() => {})] });
-  expect(readHostFile(t.dataDir)?.build).toBe('abc123');
+  t = await createTestHost({ build: 'abc123', launchedBy: 'desktop', adapters: [editor(() => {})] });
+  expect(readHostFile(t.dataDir)).toMatchObject({ build: 'abc123', launchedBy: 'desktop' });
+  await t.stop();
+  // 在终端里起的 Host 两样都没有：桌面应用退出时不会停它
+  t = await createTestHost({ adapters: [editor(() => {})] });
+  const file = readHostFile(t.dataDir);
+  expect(file?.build).toBeUndefined();
+  expect(file?.launchedBy).toBeUndefined();
 });
 
 test('Host 的日志：写进数据目录的 logs/host.log，满了就滚动，最多留三份', async () => {

@@ -158,7 +158,7 @@ function MacPane() {
               <>
                 <div className="ml-[164px] h-px bg-line" />
                 {row(t('settings.startup'), <div className="flex flex-col gap-0.5">{tick(t('settings.openAtLogin'), prefs.openAtLogin, (v) => setPref('openAtLogin', v), !prefs.canOpenAtLogin)}{!prefs.canOpenAtLogin && <span className="text-[length:var(--fs2)] text-fg3">{t('settings.openAtLoginDev')}</span>}</div>)}
-                {row(t('settings.onClose'), tick(t('settings.keepInMenuBar'), prefs.keepInTray, (v) => setPref('keepInTray', v)))}
+                {row(t('settings.onClose'), <div className="flex flex-col gap-0.5">{tick(t('settings.keepInMenuBar'), prefs.keepInTray, (v) => setPref('keepInTray', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.quitHint')}</span></div>)}
                 {row(t('settings.notify'), <div className="flex flex-col gap-0.5">{tick(t('settings.notifyTick'), prefs.notify, (v) => setPref('notify', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.notifyHint')}</span></div>)}
               </>
             )}

@@ -13,6 +13,7 @@ export interface HostFile {
   pid: number;
   startedAt: number;
   build?: string; // 桌面应用拉起时带上的构建号，用来看正在跑的 Host 和应用是不是同一个版本；在终端里起的没有
+  launchedBy?: 'desktop'; // 桌面应用拉起的：退出应用时一起停掉。在终端里起的没有这个，退出应用不管它
 }
 
 // 数据不放在程序文件夹里。可以用 AMOTASK_DATA_DIR 改位置。
