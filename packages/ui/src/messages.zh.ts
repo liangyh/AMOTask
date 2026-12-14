@@ -338,8 +338,7 @@ export const zh = {
 
   // ---------- 改动 ----------
   'changes.files': '{n} 个文件',
-  'changes.inPlaceNote': '直接在项目目录里改的：这里是项目目录相对任务开始那一刻的改动，开始前就有的未提交改动不算在内。',
-  'changes.inPlaceEarlier': '直接在项目目录里改的：这个任务开始时没记下项目目录的样子，这里是相对开始时那次提交的全部改动，开始前就有的未提交改动也算在内。',
+  'changes.inPlaceNote': '直接在项目目录里改的：这里是项目目录里还没提交的改动，和 git status 看到的一样。任务开始前就有的未提交改动也在里面，已经提交的不在。',
   'changes.added': '新',
   'changes.deleted': '删',
   'changes.renamed': '改名',

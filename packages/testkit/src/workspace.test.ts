@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -166,28 +166,55 @@ test('不是 git 仓库的项目，选「直接在项目目录里」：在项目
   expect((await t.client.query('task.get', { taskId })).data?.status).toBe('done');
 });
 
-test('直接在项目目录里干活：改动只算任务开始之后的，开始前就有的未提交改动不算；之前建的任务没记下开始时的样子，就照旧都算并说明', async () => {
+// .git/objects 里现在有哪些文件：用来确认看改动没往项目的对象库里写东西
+const objectFiles = (dir: string) => readdirSync(join(dir, '.git', 'objects'), { recursive: true, encoding: 'utf8' }).sort();
+
+test('直接在项目目录里干活：改动只看还没提交的，和 git status 一致；开始前就有的未提交改动也在里面，提交了的不在', async () => {
   // 开始前项目目录里已经有改了没提交的文件，和一个没跟踪的文件
-  appendFileSync(join(repo, 'app.txt'), 'line 2（开始前改的）\n');
+  appendFileSync(join(repo, 'app.txt'), 'line 3（开始前改的）\n');
   writeFileSync(join(repo, 'earlier.txt'), '开始前就有\n');
-  const index = git(repo, 'diff', '--cached', '--name-only');
   const { taskId } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'), 'in_place');
 
   const changes = (await t.client.query('workspace.changes', { taskId })).data;
-  expect(changes.files.map((f) => f.path)).toEqual(['new.txt']);
-  expect(changes.includesEarlier).toBeUndefined();
-  expect((await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff).toBe('');
-  // 拍快照不碰项目目录真正的索引
-  expect(git(repo, 'diff', '--cached', '--name-only')).toBe(index);
+  expect(changes.files.map((f) => f.path).sort()).toEqual(['app.txt', 'earlier.txt', 'new.txt']);
+  expect((await t.client.query('workspace.diff', { taskId, path: 'app.txt' })).data.diff).toContain('+line 3（开始前改的）');
 
-  // 这个功能之前建的任务没有记下开始时的样子：退回对比开始时的提交，并告诉界面里面混着之前的改动
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(join(t.dataDir, 'amotask.db'));
-  db.prepare('UPDATE workspaces SET base_tree = NULL WHERE task_id = ?').run(taskId);
-  db.close();
-  const old = (await t.client.query('workspace.changes', { taskId })).data;
-  expect(old.files.map((f) => f.path).sort()).toEqual(['app.txt', 'earlier.txt', 'new.txt']);
-  expect(old.includesEarlier).toBe(true);
+  // 提交了的就不在里面了，哪怕是任务开始之后才提交的
+  git(repo, 'add', 'new.txt', 'app.txt');
+  git(repo, 'commit', '-q', '-m', '提交一部分');
+  const after = (await t.client.query('workspace.changes', { taskId })).data;
+  expect(after.files).toEqual([{ path: 'earlier.txt', additions: 1, deletions: 0, status: 'added' }]);
+  expect((await t.client.query('workspace.diff', { taskId, path: 'new.txt' })).data.diff).toBe('');
+});
+
+test.each(['worktree', 'in_place'] as const)('看改动不往项目的 .git 里写东西，也不碰索引（%s）', async (mode) => {
+  mkdirSync(join(repo, 'src', 'old'), { recursive: true });
+  writeFileSync(join(repo, 'src', 'old', 'keep.txt'), 'a\nb\nc\nd\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'more');
+  const { taskId, ws } = await setup((cwd) => {
+    appendFileSync(join(cwd, 'app.txt'), 'line 3\n');
+    writeFileSync(join(cwd, '新 文件.txt'), '你好\n世界\n');
+    writeFileSync(join(cwd, 'data.bin'), Buffer.from([0, 1, 2, 0, 255]));
+    // 整个目录改名：路径要给完整的新路径
+    mkdirSync(join(cwd, 'src', 'new'));
+    renameSync(join(cwd, 'src', 'old', 'keep.txt'), join(cwd, 'src', 'new', 'keep.txt'));
+  }, mode);
+  const objects = objectFiles(repo);
+  const status = git(ws.path, 'status', '--porcelain');
+
+  const changes = (await t.client.query('workspace.changes', { taskId })).data;
+  expect(changes.files).toEqual([
+    { path: 'app.txt', additions: 1, deletions: 0, status: 'modified' },
+    { path: 'data.bin', additions: 0, deletions: 0, status: 'added' },
+    { path: 'src/new/keep.txt', additions: 0, deletions: 0, status: 'renamed' },
+    { path: '新 文件.txt', additions: 2, deletions: 0, status: 'added' },
+  ]);
+  // 名字里有中文和空格的文件也点得开
+  expect((await t.client.query('workspace.diff', { taskId, path: '新 文件.txt' })).data.diff).toContain('+你好\n+世界');
+
+  expect(objectFiles(repo)).toEqual(objects);
+  expect(git(ws.path, 'status', '--porcelain')).toBe(status);
 });
 
 test('数据目录给的是相对路径时，worktree 也建在数据目录下，不会建到项目仓库里', async () => {

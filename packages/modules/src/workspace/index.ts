@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, join, resolve, sep } from 'node:path';
 import { CommandError, cleanOutput, killTree, migrate, outputDecoder, spawnShell, type Kernel, type Module } from '@amotask/kernel';
 import type { ChangedFile, PrepStep, Workspace } from '@amotask/protocol';
 
@@ -13,7 +13,6 @@ import type { ChangedFile, PrepStep, Workspace } from '@amotask/protocol';
 interface Row {
   task_id: string; repo_path: string; mode: string; path: string; branch: string | null;
   base_branch: string | null; base_commit: string | null; status: string; created_at: number; pr_url: string | null;
-  base_tree: string | null; // 直接在项目目录里干活时，开始那一刻项目目录的样子（含没提交、没跟踪的文件）
 }
 const toWorkspace = (r: Row): Workspace => ({
   taskId: r.task_id, repoPath: r.repo_path, mode: r.mode as Workspace['mode'], path: r.path, branch: r.branch,
@@ -52,6 +51,8 @@ function git(cwd: string, args: string[], env: Record<string, string> = {}): Pro
   });
 }
 const tryGit = (cwd: string, args: string[]) => git(cwd, args).then((s) => s.trim(), () => null);
+// GIT_ALTERNATE_OBJECT_DIRECTORIES 里的一项：路径里有分隔符或以引号开头时，按 git 的规矩加引号
+const alternate = (path: string) => (path.includes(delimiter) || path.startsWith('"') ? `"${path.replace(/[\\"]/g, '\\$&')}"` : path);
 
 // 能取消的 git：git fetch 可能要等网络，取消时把它停掉
 function gitAbortable(cwd: string, args: string[], signal: AbortSignal, timeout: number): Promise<string> {
@@ -216,6 +217,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         `ALTER TABLE workspace_prep ADD COLUMN repo_path TEXT`,
         `ALTER TABLE workspace_prep ADD COLUMN path TEXT`,
         `ALTER TABLE workspace_prep ADD COLUMN branch TEXT`,
+        // 这一列不再用了：曾经记过任务开始时项目目录的快照，现在直接在项目目录里干活的任务只看没提交的改动（D33）
         `ALTER TABLE workspaces ADD COLUMN base_tree TEXT`,
       ]);
       const savePrep = (taskId: string, steps: PrepStep[], log: string) =>
@@ -236,29 +238,30 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           )
           .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt, w.prUrl ?? null);
 
-      // 对比基线看改动。用一份临时的索引把没提交、没跟踪的文件也算进来，不碰工作区真正的索引。
-      const withSnapshot = async <T>(path: string, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
+      // 看改动时不往项目的 .git 里写任何东西，也不碰工作区真正的索引。
+      // 索引复制一份到临时目录，没跟踪的文件只在这份索引里登记一下（git add -N，不存内容）；
+      // 这一步 git 要写的对象也写进临时目录（GIT_OBJECT_DIRECTORY），项目自己的对象库只读。算完整个临时目录删掉。
+      const withScratch = async <T>(path: string, fn: (env: Record<string, string>) => Promise<T>): Promise<T> => {
         const dir = mkdtempSync(join(tmpdir(), 'amotask-index-'));
         try {
-          const real = await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
+          const [real, objects] = (await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'index', '--git-path', 'objects'])).split(/\r?\n/);
           const tmp = join(dir, 'index');
-          if (existsSync(real.trim())) copyFileSync(real.trim(), tmp);
-          const env = { GIT_INDEX_FILE: tmp };
-          await git(path, ['add', '-A'], env);
+          if (existsSync(real!)) copyFileSync(real!, tmp);
+          mkdirSync(join(dir, 'objects'));
+          const env = {
+            GIT_INDEX_FILE: tmp,
+            GIT_OBJECT_DIRECTORY: join(dir, 'objects'),
+            GIT_ALTERNATE_OBJECT_DIRECTORIES: [alternate(objects!), process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter),
+          };
+          await git(path, ['add', '-N', '--', ':/'], env);
           return await fn(env);
         } finally {
           rmSync(dir, { recursive: true, force: true });
         }
       };
-      // 项目目录这一刻的样子，记成一个 git 树对象（只往对象库里写，不动索引、分支和工作区）。
-      // 直接在项目目录里干活的任务拿它当基线，开始前就有的未提交改动不会算成任务的改动
-      const snapshotTree = (path: string) => withSnapshot(path, async (env) => (await git(path, ['write-tree'], env)).trim()).catch(() => null);
-      // 直接在项目目录里干活的任务对比谁：开始时记下的样子；没记下（之前建的任务）或者已经被 git 清理掉了，就退回开始时的提交
-      const baselineOf = async (r: Row): Promise<{ base: string; includesEarlier: boolean }> => {
-        if (r.mode !== 'in_place') return { base: r.base_commit!, includesEarlier: false };
-        if (r.base_tree && (await tryGit(r.path, ['cat-file', '-e', `${r.base_tree}^{tree}`])) !== null) return { base: r.base_tree, includesEarlier: false };
-        return { base: r.base_commit!, includesEarlier: true };
-      };
+      // 改动对比谁。用 worktree 的任务对比开始时的提交：任务分支上的提交也是任务的成果，合并前要能看到。
+      // 直接在项目目录里干活的任务只看还没提交的（对比现在的 HEAD），和在终端里 git status 看到的一致
+      const baseOf = (r: Row) => (r.mode === 'in_place' ? 'HEAD' : r.base_commit!);
 
       k.commands.register('workspace.prepare', 'workspace', async (p, ctx) => {
         const had = get(p.taskId);
@@ -386,10 +389,6 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           w = { ...w, mode: 'worktree', path, branch };
         }
         save(w);
-        if (w.mode === 'in_place' && head) {
-          const tree = await snapshotTree(p.repoPath);
-          if (tree) k.db.prepare('UPDATE workspaces SET base_tree = ? WHERE task_id = ?').run(tree, p.taskId);
-        }
         // 这次准备成了，上次失败留下的原因作废
         k.db.prepare('DELETE FROM workspace_problems WHERE task_id = ?').run(p.taskId);
         ctx.emit('workspace.ready', { workspace: w });
@@ -579,28 +578,33 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           remote: remote || null,
           remoteBranch: !!remoteBranch,
         };
-        const { base, includesEarlier } = await baselineOf(r);
-        return withSnapshot(r.path, async (env) => {
-          const stat = await git(r.path, ['diff', '--cached', '--numstat', '-M', base], env);
-          const names = await git(r.path, ['diff', '--cached', '--name-status', '-M', base], env);
-          const kind = new Map(names.split('\n').filter(Boolean).map((l) => {
-            const parts = l.split('\t');
-            return [parts.at(-1)!, parts[0]![0]] as const;
-          }));
-          const files: ChangedFile[] = stat.split('\n').filter(Boolean).map((l) => {
-            const [a, d, ...rest] = l.split('\t');
-            // 改名的行是「旧名 => 新名」，取新名
-            const path = rest.join('\t').replace(/^.* => /, '').replace(/[{}]/g, '');
+        const base = baseOf(r);
+        return withScratch(r.path, async (env) => {
+          // -z：路径原样给出（中文、空格都不转义），改名的旧名和新名分开给
+          const stat = (await git(r.path, ['diff', '--numstat', '-M', '-z', base], env)).split('\0');
+          const names = (await git(r.path, ['diff', '--name-status', '-M', '-z', base], env)).split('\0');
+          const kind = new Map<string, string>();
+          for (let i = 0; i + 1 < names.length; ) {
+            const status = names[i++]!;
+            const first = names[i++]!;
+            // 改名和复制后面跟两个路径，取新的
+            kind.set(status[0] === 'R' || status[0] === 'C' ? names[i++]! : first, status[0]!);
+          }
+          const files: ChangedFile[] = [];
+          for (let i = 0; i < stat.length; i++) {
+            const m = /^([^\t]*)\t([^\t]*)\t([\s\S]*)$/.exec(stat[i]!);
+            if (!m) continue;
+            // 改名的这一条路径是空的，旧名和新名在后面两条里
+            const path = m[3] || stat[(i += 2)]!;
             const k2 = kind.get(path);
-            return { path, additions: Number(a) || 0, deletions: Number(d) || 0, status: k2 === 'A' ? 'added' : k2 === 'D' ? 'deleted' : k2 === 'R' ? 'renamed' : 'modified' };
-          });
+            files.push({ path, additions: Number(m[1]) || 0, deletions: Number(m[2]) || 0, status: k2 === 'A' ? 'added' : k2 === 'D' ? 'deleted' : k2 === 'R' ? 'renamed' : 'modified' });
+          }
           return {
             files,
             additions: files.reduce((n, f) => n + f.additions, 0),
             deletions: files.reduce((n, f) => n + f.deletions, 0),
             uncommitted: !!(await git(r.path, ['status', '--porcelain'])).trim(),
             ...extra,
-            ...(includesEarlier ? { includesEarlier } : {}),
           };
         });
       });
@@ -608,8 +612,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
       k.queries.register('workspace.diff', async (p) => {
         const r = get(p.taskId);
         if (!r || r.status !== 'active' || !r.base_commit) return { diff: '' };
-        const { base } = await baselineOf(r);
-        return withSnapshot(r.path, async (env) => ({ diff: await git(r.path, ['diff', '--cached', '-M', base, '--', p.path], env) }));
+        return withScratch(r.path, async (env) => ({ diff: await git(r.path, ['diff', '-M', baseOf(r), '--', p.path], env) }));
       });
     },
   };

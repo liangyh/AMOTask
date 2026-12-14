@@ -437,7 +437,7 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
             {t('changes.files', { n: files.length })}　<Stat add={changes?.additions ?? 0} del={changes?.deletions ?? 0} />
           </div>
           {workspace?.mode === 'in_place' && workspace.status === 'active' && workspace.baseCommit && (
-            <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{changes?.includesEarlier ? t('changes.inPlaceEarlier') : t('changes.inPlaceNote')}</p>
+            <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{t('changes.inPlaceNote')}</p>
           )}
           {files.map((f) => {
             const m = mark[f.status];
