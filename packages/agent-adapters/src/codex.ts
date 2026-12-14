@@ -22,26 +22,58 @@ export function findCodex(explicit?: string): string | null {
   return findProgram(win ? ['codex.exe', 'codex.cmd'] : ['codex'], win && appData ? [join(appData, 'npm')] : [], [process.env.CODEX_EXECUTABLE]);
 }
 
-// 用 npm 装的 codex 是一个 node 脚本。从桌面应用拉起的 Host 找不到系统的 node，就用 Host 自己的运行时去跑它
-function launchSpec(exe: string): { command: string; args: string[] } {
+// 用 npm 装的 codex 是一个 node 脚本（bin/codex.js），它做的事只是按平台找到包里自带的原生程序，再把参数原样交过去。
+// 适配器照同样的规则直接找到原生程序启动：不需要系统的 node（从桌面应用拉起的 Host 往往找不到），
+// 也不用把「把 Electron 当 Node 用」的环境变量传下去（它会一路传给 agent 跑的命令）。
+const TRIPLES: Record<string, string> = {
+  'darwin-arm64': 'aarch64-apple-darwin', 'darwin-x64': 'x86_64-apple-darwin',
+  'win32-x64': 'x86_64-pc-windows-msvc', 'win32-arm64': 'aarch64-pc-windows-msvc',
+  'linux-x64': 'x86_64-unknown-linux-musl', 'linux-arm64': 'aarch64-unknown-linux-musl',
+};
+function nativeCodex(script: string): { command: string; env: Record<string, string> } | null {
+  const key = `${process.platform}-${process.arch}`;
+  const triple = TRIPLES[key];
+  if (!triple) return null;
+  let root: string;
+  try {
+    root = realpathSync(join(dirname(script), '..'));
+  } catch {
+    return null;
+  }
+  const exe = process.platform === 'win32' ? 'codex.exe' : 'codex';
+  const pkg = `codex-${key}`;
+  const found = [
+    join(root, 'node_modules', '@openai', pkg, 'vendor', triple, 'bin', exe), // 装在 codex 包自己的 node_modules 里
+    join(root, '..', pkg, 'vendor', triple, 'bin', exe), // 和 codex 包并排（被提升了）
+    join(root, 'vendor', triple, 'bin', exe), // 老版本放在包里
+  ].find((f) => existsSync(f));
+  // 和 codex.js 一样告诉它是 npm 装的，它提示更新时才会给对的命令
+  return found ? { command: found, env: { CODEX_MANAGED_PACKAGE_ROOT: root, CODEX_MANAGED_BY_NPM: '1' } } : null;
+}
+
+type Launch = { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+export function launchSpec(exe: string): Launch {
   let real = exe;
   try {
     real = realpathSync(exe);
   } catch { /* 用原路径 */ }
-  if (/\.[cm]?js$/i.test(real)) return { command: process.execPath, args: [real] };
-  if (process.platform === 'win32' && /\.cmd$/i.test(exe)) {
-    // npm 在 Windows 上装的是 codex.cmd，它再去跑旁边 node_modules 里的脚本；不经过 shell 跑不了 .cmd，所以直接跑脚本
-    return { command: process.execPath, args: [join(dirname(exe), 'node_modules', '@openai', 'codex', 'bin', 'codex.js')] };
-  }
-  const head = firstLine(real, 128);
-  if (head?.startsWith('#!') && /\bnode\b/.test(head)) return { command: process.execPath, args: [real] };
-  return { command: exe, args: [] };
+  // npm 在 Windows 上装的是 codex.cmd，它再去跑旁边 node_modules 里的脚本；不经过 shell 跑不了 .cmd，所以直接找脚本
+  const script = /\.[cm]?js$/i.test(real) ? real
+    : process.platform === 'win32' && /\.cmd$/i.test(exe) ? join(dirname(exe), 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    : firstLine(real, 128)?.match(/^#!.*\bnode\b/) ? real
+    : null;
+  if (!script) return { command: exe, args: [] };
+  const native = nativeCodex(script);
+  if (native) return { command: native.command, args: [], env: { ...process.env, ...native.env } };
+  // 找不到原生程序（包的结构变了，或者这是别的 node 脚本）：用 Host 自己的运行时去跑脚本。
+  // 在 Electron 里时只给这一个子进程打开「当 Node 用」
+  return { command: process.execPath, args: [script], ...(process.versions.electron ? { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } } : {}) };
 }
 
 const run = (exe: string, args: string[], timeout = 8000) =>
   new Promise<{ ok: boolean; out: string }>((resolve) => {
     const spec = launchSpec(exe);
-    execFile(spec.command, [...spec.args, ...args], { timeout, windowsHide: true }, (err, stdout, stderr) => resolve({ ok: !err, out: stripAnsi(`${stdout}\n${stderr}`).trim() }));
+    execFile(spec.command, [...spec.args, ...args], { timeout, windowsHide: true, ...(spec.env ? { env: spec.env } : {}) }, (err, stdout, stderr) => resolve({ ok: !err, out: stripAnsi(`${stdout}\n${stderr}`).trim() }));
   });
 
 // ---- JSON-RPC ----
@@ -65,7 +97,7 @@ class AppServer {
 
   constructor(exe: string, cwd: string) {
     const spec = launchSpec(exe);
-    this.proc = spawn(spec.command, [...spec.args, 'app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    this.proc = spawn(spec.command, [...spec.args, 'app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(spec.env ? { env: spec.env } : {}) });
     createInterface({ input: this.proc.stdout! }).on('line', (line) => this.receive(line));
     this.proc.stderr!.on('data', (d: Buffer) => {
       this.stderr.push(...stripAnsi(d.toString()).split('\n').filter((l) => l.trim()));

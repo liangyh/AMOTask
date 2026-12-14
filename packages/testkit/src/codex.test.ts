@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { createCodexAdapter, normalizeCodexModels, unwrapShell, type AgentEvent } from '@amotask/agent-adapters';
+import { createCodexAdapter, launchSpec, normalizeCodexModels, unwrapShell, type AgentEvent } from '@amotask/agent-adapters';
 import type { Item } from '@amotask/protocol';
 import { createTestHost, type TestHost } from './index';
 
@@ -218,6 +218,27 @@ test('这一轮失败：错误原样告诉人', async () => {
   expect(done.payload.outcome).toBe('failed');
   const items = await itemsOf(done.payload.sessionId);
   expect(items.some((i) => i.kind === 'notice' && i.text.includes('额度用完了'))).toBe(true);
+});
+
+test('npm 装的 codex：直接找到包里自带的原生程序启动，不经过 node 脚本；找不到时才用当前运行时跑脚本', () => {
+  // 照 npm 的目录结构摆一份：@openai/codex/bin/codex.js，原生程序在它自己的 node_modules 里
+  const triple = ({ 'darwin-arm64': 'aarch64-apple-darwin', 'darwin-x64': 'x86_64-apple-darwin', 'win32-x64': 'x86_64-pc-windows-msvc', 'win32-arm64': 'aarch64-pc-windows-msvc', 'linux-x64': 'x86_64-unknown-linux-musl', 'linux-arm64': 'aarch64-unknown-linux-musl' } as Record<string, string>)[`${process.platform}-${process.arch}`]!;
+  const root = join(repo, 'npm', '@openai', 'codex');
+  mkdirSync(join(root, 'bin'), { recursive: true });
+  writeFileSync(join(root, 'bin', 'codex.js'), '#!/usr/bin/env node\n');
+  const script = realpathSync(join(root, 'bin', 'codex.js'));
+  // 原生程序还没有：退回用当前运行时跑脚本
+  expect(launchSpec(script)).toMatchObject({ command: process.execPath, args: [script] });
+
+  const bin = join(root, 'node_modules', '@openai', `codex-${process.platform}-${process.arch}`, 'vendor', triple, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const exe = join(bin, process.platform === 'win32' ? 'codex.exe' : 'codex');
+  writeFileSync(exe, '');
+  const spec = launchSpec(script);
+  expect(spec.command).toBe(exe);
+  expect(spec.args).toEqual([]);
+  expect(spec.env).toMatchObject({ CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: realpathSync(root) });
+  expect(spec.env?.ELECTRON_RUN_AS_NODE).toBeUndefined();
 });
 
 test('显示命令时去掉 zsh -lc 的外壳，里面的引号按 shell 的规则还原', () => {
