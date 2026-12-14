@@ -1,8 +1,9 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, screen, shell, Tray } from 'electron';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { HostClient, type HostAddress } from '@amotask/protocol';
 import { defaultDataDir, locateHost, readHostFile } from '@amotask/protocol/node';
 import { TRAY_MAC_1X, TRAY_MAC_2X, TRAY_WIN } from './trayIcon';
@@ -120,6 +121,7 @@ function openTask(taskId: string) {
 const shown = new Set<Notification>(); // 通知对象要留着引用，不然被回收以后点了没反应
 function popup(title: string, body: string, onClick: () => void, approve?: () => void) {
   if (!notify || !Notification.isSupported() || win?.isFocused()) return;
+  // mac 上通知要是「提醒」样式才显示按钮：打包配置里把 NSUserNotificationAlertStyle 设成了 alert（横幅样式不显示按钮，0.1.0 实测）
   const n = new Notification({ title, body, ...(approve ? { actions: [{ type: 'button' as const, text: '批准' }] } : {}) });
   n.on('click', () => {
     shown.delete(n);
@@ -287,6 +289,32 @@ function watchWaiting(addr: HostAddress): () => void {
     stopped = true;
     unsubscribe?.();
   };
+}
+
+// 从访达、程序坞或开机启动打开时，mac 只给应用一个最短的 PATH（/usr/bin:/bin:/usr/sbin:/sbin），
+// Homebrew、nvm 装的 gh、node、npm 都不在里面：Host 找不到 gh，agent 跑的命令和 setup 脚本里的 npm 也找不到。
+// 所以像 VS Code 一样，启动时用人自己的登录 shell 读一次完整的 PATH，再交给 Host（Host 和它拉起的一切都继承）。
+// 读不到（shell 配置卡住、超时）就把常见的安装位置补上。Windows 上应用本来就拿得到完整的 PATH，不用做
+async function fixPath(): Promise<void> {
+  if (process.platform === 'win32') return;
+  const shellPath = process.env.SHELL || '/bin/zsh';
+  const mark = '__AMOTASK_PATH__';
+  const read = await new Promise<string | null>((resolvePath) => {
+    execFile(
+      shellPath,
+      ['-ilc', `printf '${mark}%s${mark}' "$PATH"`],
+      // 这个变量让人在 shell 配置里能认出这次启动，跳过耗时的东西
+      { timeout: 10_000, env: { ...process.env, AMOTASK_RESOLVING_SHELL_ENV: '1' } },
+      (err, stdout) => {
+        const m = new RegExp(`${mark}(.*?)${mark}`, 's').exec(stdout ?? '');
+        resolvePath(err && !m ? null : m?.[1]?.trim() || null);
+      },
+    );
+  });
+  const common = [join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin'];
+  const parts = [...(read ? read.split(delimiter) : []), ...(process.env.PATH ?? '').split(delimiter), ...common].filter(Boolean);
+  process.env.PATH = [...new Set(parts)].join(delimiter);
+  if (!read) console.warn('[shell] 没能从登录 shell 读到 PATH，补上了常见的安装位置');
 }
 
 async function ensureHost(): Promise<HostAddress> {
@@ -566,6 +594,8 @@ else {
     loadTheme();
     loadPrefs();
     setMenu();
+    // 正式版才需要：从终端起的开发版已经有完整的 PATH
+    if (app.isPackaged) await fixPath();
     try {
       hostAddr = await ensureHost();
       createWindow(hostAddr);

@@ -102,6 +102,18 @@ const EFFORTS = EFFORT_LEVELS.slice(1).map((e) => e.id);
 const SAFE_MODES = ['default', 'acceptEdits', 'plan'];
 
 // Claude Code 自己的配置文件（~/.claude.json）。只在本机读，不往外发。读不到就当没有
+// 人自己指定的默认模型：环境变量 ANTHROPIC_MODEL，其次是 Claude Code 用户设置里的 model。只在本机读
+function configuredModel(): string | null {
+  if (process.env.ANTHROPIC_MODEL?.trim()) return process.env.ANTHROPIC_MODEL.trim();
+  const dir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
+  try {
+    const m = (JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')) as { model?: unknown }).model;
+    return typeof m === 'string' && m.trim() ? m.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function claudeConfig(): { oauthAccount?: unknown; projects?: Record<string, { lastSessionModified?: unknown }> } | null {
   const dir = process.env.CLAUDE_CONFIG_DIR;
   for (const f of [dir && join(dir, '.claude.json'), join(homedir(), '.claude.json')]) {
@@ -118,21 +130,29 @@ function claudeConfig(): { oauthAccount?: unknown; projects?: Record<string, { l
 // Claude Code 给的模型列表整理成界面用的：
 // 「默认」那一项写明它现在指向哪个模型；和默认指向同一个模型的其他项（比如 opus 这个别名）不重复列；
 // 每个系列（Opus、Fable、Sonnet、Haiku）第一次出现的算主要的，其余的是老版本，按系列排在后面
-export function normalizeModels(rows: { value: string; resolvedModel?: string; displayName: string; description: string }[]): ModelChoice[] {
+// configured：人在 Claude Code 设置里（或用 ANTHROPIC_MODEL）指定的默认模型。给了的话，「默认」指向它，而不是账号层面的默认
+export function normalizeModels(rows: { value: string; resolvedModel?: string; displayName: string; description: string }[], configured: string | null = null): ModelChoice[] {
   const family = (r: { value: string; resolvedModel?: string }) => /claude-([a-z]+)/.exec(r.resolvedModel ?? r.value)?.[1] ?? r.value;
   const def = rows.find((r) => r.value === 'default');
-  const same = def?.resolvedModel ? rows.find((r) => r !== def && r.resolvedModel === def.resolvedModel) : undefined;
-  // 默认指向的模型叫什么：有同一个模型的那一项就用它的名字，没有就取说明里「 · 」前面的部分（Opus 5.5 · Best for…）
+  // 设置里写的可能是别名（opus）、带后缀的写法（claude-fable-5-2[1m]）或者完整的模型名
+  const bare = (v: string) => v.replace(/\[.*\]$/, '');
+  const chosen = configured ? rows.find((r) => r !== def && (r.value === configured || bare(r.value) === bare(configured) || r.resolvedModel === bare(configured))) : undefined;
+  // 「默认」实际指向的模型：设置里指定的那个；没指定就是账号的默认
+  const resolved = chosen?.resolvedModel ?? (configured ? bare(configured) : def?.resolvedModel);
+  const same = chosen ?? (resolved ? rows.find((r) => r !== def && r.resolvedModel === resolved) : undefined);
+  // 默认指向的模型叫什么：有同一个模型的那一项就用它的名字；设置里写的模型不在列表里就照写；都没有就取说明里「 · 」前面的部分（Opus 5.5 · Best for…）
   const [head, ...tail] = def?.description.split(' · ') ?? [];
   const main: ModelChoice[] = [];
   const older: (ModelChoice & { family: string })[] = [];
   const seen: string[] = [];
   if (def) {
-    main.push({ id: 'default', label: same?.displayName ?? (tail.length ? head! : ''), description: same?.description ?? tail.join(' · '), isDefault: true, main: true });
-    seen.push(family(def));
+    const label = same?.displayName ?? (configured ? configured : tail.length ? head! : '');
+    const description = same?.description ?? (configured ? '' : tail.join(' · '));
+    main.push({ id: 'default', label, description, isDefault: true, main: true });
+    seen.push(family(same ?? def));
   }
   for (const r of rows) {
-    if (r === def || (def?.resolvedModel && r.resolvedModel === def.resolvedModel)) continue;
+    if (r === def || r === same || (resolved && r.resolvedModel === resolved)) continue;
     const f = family(r);
     if (seen.includes(f)) older.push({ id: r.value, label: r.displayName, description: r.description, main: false, family: f });
     else {
@@ -187,7 +207,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
           q.supportedModels(),
           new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('Claude Code 没有及时给出模型列表')), 30_000))),
         ]);
-        return normalizeModels(rows);
+        return normalizeModels(rows, configuredModel());
       } finally {
         clearTimeout(timer);
         release();

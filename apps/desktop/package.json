@@ -43,7 +43,10 @@
       "category": "public.app-category.developer-tools",
       "identity": "-",
       "hardenedRuntime": false,
-      "artifactName": "AMOTask-${version}-mac-${arch}.${ext}"
+      "artifactName": "AMOTask-${version}-mac-${arch}.${ext}",
+      "extendInfo": {
+        "NSUserNotificationAlertStyle": "alert"
+      }
     },
     "win": {
       "target": [

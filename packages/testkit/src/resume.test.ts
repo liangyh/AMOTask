@@ -545,4 +545,17 @@ test('整理 Claude Code 给的模型列表：默认写明指向哪个模型，�
   expect(out.filter((m) => !m.main).map((m) => m.label)).toEqual(['Opus 5', 'Opus 4.8', 'Fable 5.1', 'Sonnet 5', 'Haiku 4.5']);
   // 没有同一个模型的那一项时，从默认的说明里取名字
   expect(normalizeModels([rows[0]!])[0]).toMatchObject({ id: 'default', label: 'Opus 5.5', isDefault: true });
+
+  // 人在 Claude Code 设置里指定了默认模型（实测：settings.json 里写的是 claude-fable-5-2[1m]）：「默认」指向它，
+  // 它不再单独列一遍；账号层面的默认（Opus 5.5）照常作为一项列出来
+  const mine = normalizeModels(rows, 'claude-fable-5-2[1m]');
+  expect(mine.filter((m) => m.main).map((m) => [m.id, m.label])).toEqual([
+    ['default', 'Fable 5.2'],
+    ['opus', 'Opus 5.5'],
+    ['sonnet', 'Sonnet 5.5'],
+    ['haiku', 'Haiku 5.5'],
+  ]);
+  // 写的是别名、或者写了列表里没有的模型
+  expect(normalizeModels(rows, 'sonnet')[0]).toMatchObject({ id: 'default', label: 'Sonnet 5.5' });
+  expect(normalizeModels(rows, 'claude-custom-9')[0]).toMatchObject({ id: 'default', label: 'claude-custom-9' });
 });
