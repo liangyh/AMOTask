@@ -220,3 +220,100 @@ export const ItemSchema = z.discriminatedUnion('kind', [
 ]);
 export type Item = z.infer<typeof ItemSchema>;
 export type ItemOf<K extends Item['kind']> = Extract<Item, { kind: K }>;
+
+// ---------- 组织与组网（M3），见 docs/architecture.md §5.7、§5.8 ----------
+
+export const MemberRoleSchema = z.enum(['owner', 'admin', 'member']);
+export type MemberRole = z.infer<typeof MemberRoleSchema>;
+export const MemberSchema = z.object({ id: z.string(), name: z.string(), role: MemberRoleSchema, joinedAt: z.number() });
+export type Member = z.infer<typeof MemberSchema>;
+
+// 设备策略：设备主人说了算，只能在这台设备上改。默认最小：只有主人自己（他的其他设备）能派
+export const DevicePolicySchema = z.object({
+  dispatch: z.enum(['owner', 'members', 'org']).default('owner'), // 谁可以给这台设备派任务：只有主人、指定成员、全组织
+  members: z.array(z.string()).default([]), // dispatch 是 members 时，允许的成员
+  projects: z.union([z.literal('all'), z.array(z.string())]).default('all'), // 别人可以派哪些项目（这台设备上的项目编号）
+  permission: z.enum(['ask', 'any']).default('ask'), // 别人派来的任务最高用什么权限：只能每次询问，或 agent 提供的模式都行
+  accept: z.enum(['manual', 'auto']).default('manual'), // 别人派来任务时：要主人点接受，还是自动接受
+  maxConcurrent: z.number().int().min(1).max(20).default(2), // 别人派来的任务同时最多跑几个
+  approvals: z.enum(['both', 'owner']).default('both'), // 别人派来的任务，审批和提问谁能答：发起人和主人都行（先答为准），或只有主人
+});
+export type DevicePolicy = z.infer<typeof DevicePolicySchema>;
+
+// 设备上报的能力：装了哪些 agent、配置了哪些项目。项目只报名字，不报本机路径
+export const DeviceProjectSchema = z.object({ id: z.string(), name: z.string(), isGit: z.boolean(), remote: z.string().nullable().default(null) }); // remote：规范化后的 origin 地址，认出「同一个仓库」用
+export type DeviceProject = z.infer<typeof DeviceProjectSchema>;
+export const DeviceReportSchema = z.object({
+  name: z.string().max(200), platform: z.string().max(40), version: z.string().max(40),
+  agents: z.array(AgentInfoSchema).max(50), projects: z.array(DeviceProjectSchema).max(500),
+});
+export type DeviceReport = z.infer<typeof DeviceReportSchema>;
+
+export const OrgDeviceSchema = DeviceReportSchema.extend({
+  id: z.string(), memberId: z.string(), // 主人
+  online: z.boolean(), lastSeenAt: z.number(),
+  isHost: z.boolean(), // 组织的主机（Hub 在这台设备上）
+  policy: DevicePolicySchema,
+  activeTasks: z.number(), // 正在这台设备上进行的组织任务
+});
+export type OrgDevice = z.infer<typeof OrgDeviceSchema>;
+
+// 组织任务送到执行设备了没有。outbox：还在发起的设备上，等主机上线；queued：等执行设备上线；pending：等设备主人点接受
+export const DeliverySchema = z.enum(['outbox', 'queued', 'pending', 'delivered', 'rejected']);
+export type Delivery = z.infer<typeof DeliverySchema>;
+
+// 组织任务板上的一个任务。task 是执行设备上那个任务的快照（还没送到时由 Hub 按派发的内容拼出来）
+export const OrgTaskSchema = z.object({
+  task: TaskSchema,
+  deviceId: z.string(), // 在哪台设备上做
+  createdBy: z.string(), // 发起人（成员编号）
+  delivery: DeliverySchema,
+  reason: z.string().default(''), // 没送成的原因
+  projectName: z.string().default(''),
+  workspace: WorkspaceSchema.nullable().default(null),
+  waiting: z.enum(['approval', 'question']).nullable().default(null), // 在等人处理什么
+});
+export type OrgTask = z.infer<typeof OrgTaskSchema>;
+
+// 邀请码。forMember 有值的是「加我的另一台设备」：用它加入的设备算在这个成员名下
+export const InviteSchema = z.object({ code: z.string(), forMember: z.string().nullable(), expiresAt: z.number(), usesLeft: z.number() });
+export type Invite = z.infer<typeof InviteSchema>;
+
+export const AuditEntrySchema = z.object({
+  id: z.number(), at: z.number(),
+  memberId: z.string().nullable(), memberName: z.string(), // 谁做的；在执行设备上直接做的记在设备主人名下
+  deviceId: z.string().nullable(), taskId: z.string().nullable(),
+  action: z.string(), detail: z.string(),
+});
+export type AuditEntry = z.infer<typeof AuditEntrySchema>;
+
+// 这台设备和组织的关系。没加入组织时 org 是 null，其余都是空的
+export const OrgStateSchema = z.object({
+  org: z.object({ id: z.string(), name: z.string() }).nullable(),
+  me: z.object({ memberId: z.string(), name: z.string(), role: MemberRoleSchema, deviceId: z.string() }).nullable(),
+  isHost: z.boolean(), // 这台设备是组织的主机
+  connected: z.boolean(), // 现在连没连上主机
+  hubAddress: z.string(), // 主机的地址
+  addresses: z.array(z.string()), // 主机才有：别的设备手动填地址时可以填哪些
+  members: z.array(MemberSchema),
+  devices: z.array(OrgDeviceSchema),
+  policy: DevicePolicySchema, // 这台设备的策略
+  outbox: z.number(), // 等主机上线后再发出去的有几件
+});
+export type OrgState = z.infer<typeof OrgStateSchema>;
+
+// 局域网里发现的组织
+export const DiscoveredOrgSchema = z.object({ orgId: z.string(), orgName: z.string(), hostName: z.string(), address: z.string(), members: z.number() });
+export type DiscoveredOrg = z.infer<typeof DiscoveredOrgSchema>;
+
+// 别人派到这台设备、等主人点接受的任务
+export const IncomingSchema = z.object({
+  taskId: z.string(), title: z.string(), projectId: z.string().nullable(), projectName: z.string(), agent: z.string(),
+  workspaceMode: WorkspaceModeSchema.nullable(), baseBranch: z.string().nullable(),
+  from: z.object({ memberId: z.string(), name: z.string() }), at: z.number(),
+});
+export type Incoming = z.infer<typeof IncomingSchema>;
+
+// 别的设备上等人处理的审批和提问
+export const RemotePendingSchema = z.object({ taskId: z.string(), sessionId: z.string(), deviceId: z.string(), item: ItemSchema });
+export type RemotePending = z.infer<typeof RemotePendingSchema>;

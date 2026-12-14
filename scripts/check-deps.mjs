@@ -12,17 +12,18 @@ export const ALLOWED = {
   'agent-adapters': ['protocol'],
   modules: ['protocol', 'kernel', 'agent-adapters'],
   transports: ['protocol', 'kernel'],
-  host: ['protocol', 'kernel', 'agent-adapters', 'modules', 'transports'],
+  hub: ['protocol', 'kernel'], // 组织服务：不依赖功能模块，所以既能内嵌在 Host 里，也能单独运行
+  host: ['protocol', 'kernel', 'agent-adapters', 'modules', 'transports', 'hub'],
   ui: ['protocol'],
   cli: ['protocol'],
   desktop: ['protocol'],
-  testkit: ['protocol', 'kernel', 'agent-adapters', 'modules', 'transports', 'host'],
+  testkit: ['protocol', 'kernel', 'agent-adapters', 'modules', 'transports', 'hub', 'host'],
 };
 
 // 这些地方的代码要能在浏览器里跑，不能用 node: 模块
 const BROWSER_SAFE = [
   { dir: 'packages/ui/src', except: [] },
-  { dir: 'packages/protocol/src', except: ['node.ts'] },
+  { dir: 'packages/protocol/src', except: ['node.ts', 'secure.ts', 'secure.test.ts'] },
 ];
 
 const walk = (dir) =>

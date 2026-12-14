@@ -3,7 +3,8 @@ import { defaultDataDir } from '@amotask/protocol/node';
 import { HostAlreadyRunning, startHost } from './host';
 import { startLog } from './log';
 
-// Host 的入口。用法：amotask-host [--data 目录] [--port 端口] [--ui 界面目录] [--cors 来源]
+// Host 的入口。用法：amotask-host [--data 目录] [--port 端口] [--ui 界面目录] [--cors 来源] [--org-local] [--hub-port 端口]
+// --org-local：组织只在这台电脑上试（Hub 只听回环地址，不在局域网里广播）。同一台电脑上起两个 Host 试组网时用
 // 桌面应用用 Electron 自带的 Node 以独立进程拉起它：关掉窗口会话不会断，退出应用时桌面应用会请它停下。
 
 // 桌面应用用 Electron 自带的 Node 拉起 Host 时会带上这个变量。它不能传给 agent 和 agent 跑的命令，
@@ -41,6 +42,7 @@ async function main() {
     uiDir: flag('ui'),
     corsOrigins: cors ? cors.split(',') : undefined,
     onShutdownRequest: () => void stop('收到停止请求'),
+    ...(args.includes('--org-local') || flag('hub-port') ? { org: { ...(args.includes('--org-local') ? { lan: false } : {}), ...(flag('hub-port') ? { hubPort: Number(flag('hub-port')) } : {}) } } : {}),
     ...(build ? { build } : {}),
     ...(launchedBy ? { launchedBy } : {}),
   });

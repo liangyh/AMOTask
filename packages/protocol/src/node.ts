@@ -3,6 +3,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HostAddress } from './client';
 
+export * from './secure';
+
 // 只在 Node 里用的部分：数据目录在哪、怎么找到正在运行的 Host。
 // 这是 Host 和各个入口（桌面壳、命令行）之间的约定，所以放在协议包里，
 // 但单独一个入口（@amotask/protocol/node），不让界面的打包带上 node 模块。

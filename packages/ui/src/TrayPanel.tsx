@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { host, isMac, keyHint } from './host';
 import { formatElapsed, t } from './i18n';
 import { pendingText } from './Board';
-import { start, useStore } from './store';
+import { hostFor, start, useStore } from './store';
 import { Button, Dot, useMinuteTick } from './ui';
 
 // 托盘（菜单栏）弹出面板，照设计稿的 tray：等你处理的事在上面，能批准的直接批准；下面是进行中的任务。
@@ -45,7 +45,7 @@ export function TrayPanel() {
   const waiting = pending.filter((p) => tasks[p.taskId]);
   const running = Object.values(tasks).filter((x) => x.status === 'running' || x.status === 'preparing').sort((a, b) => a.updatedAt - b.updatedAt);
   const approve = async (p: (typeof waiting)[number]) => {
-    await (await host()).command('approval.respond', { sessionId: p.sessionId, itemId: p.item.id, decision: 'approve' });
+    await (await hostFor(p.taskId)).command('approval.respond', { sessionId: p.sessionId, itemId: p.item.id, decision: 'approve' });
   };
   // 只有一个单选问题、而且有选项时，选项直接做成按钮在这里答；别的情况打开主窗口去答
   const [answering, setAnswering] = useState<string | null>(null);
@@ -55,7 +55,7 @@ export function TrayPanel() {
     const q = p.item.questions[0]!;
     setAnswering(p.item.id);
     setAnswerError(null);
-    const r = await (await host()).command('question.answer', { sessionId: p.sessionId, itemId: p.item.id, answers: [{ id: q.id, values: [value] }] });
+    const r = await (await hostFor(p.taskId)).command('question.answer', { sessionId: p.sessionId, itemId: p.item.id, answers: [{ id: q.id, values: [value] }] });
     setAnswering(null);
     if (!r.ok) setAnswerError(r.message);
   };

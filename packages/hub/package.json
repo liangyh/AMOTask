@@ -1,0 +1,17 @@
+{
+  "name": "@amotask/hub",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@amotask/kernel": "*",
+    "@amotask/protocol": "*",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}

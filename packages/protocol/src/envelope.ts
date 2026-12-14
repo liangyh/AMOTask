@@ -42,7 +42,13 @@ export const ORIGIN_ALLOWED: Record<Origin, readonly CommandType[] | '*'> = {
   tray: '*',
   cli: '*',
   system: '*',
-  hub: ['task.create', 'session.send', 'session.interrupt', 'approval.respond', 'question.answer'],
+  // 经主机转来的远程操作：建任务、开始、对话、审批、收尾这一组。项目、终端、打开目录、组织设置这些只能在本机做。
+  // 具体让不让（谁派的、哪个任务、什么权限）由设备策略再把一次关
+  hub: [
+    'task.create', 'task.update', 'task.archive', 'task.unarchive',
+    'run.start', 'run.finish', 'run.cancel', 'run.draftCommit', 'run.switchAgent', 'workspace.cancelPrepare',
+    'session.send', 'session.interrupt', 'session.configure', 'approval.respond', 'question.answer',
+  ],
   automation: ['task.create'],
   mcp: [],
 };

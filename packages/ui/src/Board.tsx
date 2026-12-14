@@ -3,7 +3,8 @@ import { host, isMac, keyHint } from './host';
 import { formatAgo, formatElapsed, t } from './i18n';
 import { remember } from './prefs';
 import { Header, PageTitle } from './Shell';
-import { useStore, type Pending } from './store';
+import { platformIcon } from './Org';
+import { hostFor, remoteDeviceOf, useBoardTasks, useDevice, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
 import { Button, Dot, Empty, Icon, IconButton, Popup, Seg, StatusLine, useMinuteTick } from './ui';
 
@@ -27,21 +28,36 @@ export function pendingText(p: Pending): string {
 // 卡片和列表共用：任务的项目、agent、分支，和状态那一行写什么
 function useCardInfo(task: Task, now: number) {
   // 项目被移除了的任务还记着项目编号，写明「项目已移除」，不和没选项目的混在一起
-  const project = useStore((s) => (task.projectId ? (s.projects[task.projectId]?.name ?? t('card.projectRemoved')) : undefined));
-  const agent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
-  const workspace = useStore((s) => s.workspaces[task.id]);
+  const localProject = useStore((s) => (task.projectId ? (s.projects[task.projectId]?.name ?? t('card.projectRemoved')) : undefined));
+  const localAgent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
+  const localWorkspace = useStore((s) => s.workspaces[task.id]);
   const pending = useStore((s) => s.pending.find((p) => p.taskId === task.id));
   const stats = useStore((s) => s.stats[task.id]);
+  // 别的设备上的任务：项目、agent、分支都是那台设备上的，从组织任务板上那一条里取
+  const remote = useRemote(task.id);
+  const remoteDevice = useDevice(remote?.deviceId);
+  const project = remote ? remote.projectName || undefined : localProject;
+  const agent = remote ? (remoteDevice?.agents.find((a) => a.id === task.agent)?.label ?? task.agent) : localAgent;
+  const workspace = remote ? (remote.workspace ?? undefined) : localWorkspace;
+  // 本机的任务如果是别人派来的，写明是谁
+  const from = useStore((s) => {
+    const o = s.orgTasks[task.id];
+    return o && !remoteDeviceOf(s, task.id) && o.createdBy !== s.org?.me?.memberId ? s.org?.members.find((m) => m.id === o.createdBy)?.name : undefined;
+  });
+  const device = remote ? { name: remoteDevice?.name ?? '—', platform: remoteDevice?.platform ?? '', online: !!remoteDevice?.online } : null;
+  // 还没送到那台设备：卡片上写它卡在哪一步
+  const undelivered = remote && remote.delivery !== 'delivered' ? (remote.delivery === 'rejected' ? t('delivery.rejected') : t(`delivery.${remote.delivery}`, { device: device!.name })) : undefined;
   const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept' || workspace.status === 'pr') ? workspace.branch : null;
   const inPlace = workspace?.mode === 'in_place' && workspace.status === 'active';
 
   // 状态那一行写什么：进行中写已经多久，待审阅写改了多少，完成写结果
   const status = ((): string | undefined => {
+    if (undelivered) return undelivered;
     switch (task.status) {
       case 'running':
         return `${t('status.running')} · ${formatElapsed(now - task.updatedAt)}`;
       case 'needs_input':
-        return pending?.item.kind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval');
+        return (pending?.item.kind ?? remote?.waiting) === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval');
       case 'in_review':
         return stats ? t('card.stats', { add: stats.additions, del: stats.deletions, files: stats.files }) : undefined;
       case 'done':
@@ -56,7 +72,19 @@ function useCardInfo(task: Task, now: number) {
         return undefined;
     }
   })();
-  return { project, agent, workspace, pending, branch, inPlace, status };
+  return { project, agent, workspace, pending, branch, inPlace, status, device, from };
+}
+
+// 卡片上「在哪台设备上」「谁派来的」那一行：别的设备上的任务和别人派来的任务才有
+function Where({ device, from }: { device: { name: string; platform: string; online: boolean } | null; from?: string }) {
+  if (!device && !from) return null;
+  return (
+    <span className="flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3">
+      <Icon name={device ? platformIcon(device.platform) : 'people'} size={13} />
+      <span className="min-w-0 truncate">{device ? device.name : t('card.from', { name: from! })}</span>
+      {device && !device.online && <span className="whitespace-nowrap">· {t('org.offlineState')}</span>}
+    </span>
+  );
 }
 
 const openTask = (task: Task) => useStore.getState().open({ name: 'task', taskId: task.id, ...(task.status === 'in_review' ? { tab: 'changes' as const } : {}) });
@@ -73,7 +101,7 @@ function Hit({ text }: { text?: string }) {
 }
 
 function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
+  const { project, agent, pending, branch, inPlace, status, device, from } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input';
   return (
     <button
@@ -86,6 +114,7 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
         <span className="whitespace-nowrap">{agent}</span>
       </span>
       <span className="font-semibold leading-[19px]">{task.title}</span>
+      <Where device={device} from={from} />
       {(branch || inPlace) && (
         <span className="flex min-w-0 items-center gap-[5px] text-fg3">
           <Icon name={branch ? 'branch' : 'folder'} size={13} />
@@ -106,7 +135,7 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
 // 列表视图：一行一个任务，等你的排在最前面
 const ORDER: TaskStatus[] = ['needs_input', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
 function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, branch, inPlace, status } = useCardInfo(task, now);
+  const { project, agent, pending, branch, inPlace, status, device, from } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input';
   return (
     <tr onClick={() => openTask(task)} className="cursor-pointer hover:bg-sel/40">
@@ -114,6 +143,7 @@ function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
         {waiting && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-[2px] bg-amber" />}
         <button type="button" onClick={(e) => { e.stopPropagation(); openTask(task); }} className="block max-w-full truncate text-left font-semibold">{task.title}</button>
         <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={12} /><span className="truncate">{project ?? t('card.noProject')}</span></span>
+        <Where device={device} from={from} />
         <Hit text={hit} />
       </td>
       <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
@@ -146,12 +176,18 @@ function ListView({ tasks, now, empty, hits }: { tasks: Task[]; now: number; emp
 
 const isOver = (x: Task) => x.status === 'done' || x.status === 'cancelled';
 async function archiveAll(tasks: Task[]) {
-  const h = await host();
-  for (const x of tasks) await h.command('task.archive', { taskId: x.id });
+  for (const x of tasks) await (await hostFor(x.id)).command('task.archive', { taskId: x.id });
 }
 
 export function BoardPage() {
-  const tasks = useStore((s) => s.tasks);
+  // 本机的任务，加上别的设备上的组织任务
+  const tasks = useBoardTasks();
+  const local = useStore((s) => s.tasks);
+  const orgTasks = useStore((s) => s.orgTasks);
+  const org = useStore((s) => s.org);
+  const deviceFilter = useStore((s) => s.deviceFilter);
+  const setDeviceFilter = useStore((s) => s.setDeviceFilter);
+  const onDevice = (x: Task) => !deviceFilter || (deviceFilter === 'local' ? !!local[x.id] : !local[x.id] && orgTasks[x.id]?.deviceId === deviceFilter);
   const projects = useStore((s) => s.projects);
   const workspaces = useStore((s) => s.workspaces);
   const query = useStore((s) => s.query);
@@ -185,13 +221,15 @@ export function BoardPage() {
   const hits = q && session.q === q ? session.hits : {};
   const matches = (x: Task) =>
     /^#\d+$/.test(q) ? x.number === Number(q.slice(1)) : [x.title, x.need, x.projectId ? projects[x.projectId]?.name : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q));
-  const all = Object.values(tasks)
+  const all = tasks
+    .filter(onDevice)
     .filter((x) => !projectFilter || x.projectId === projectFilter)
     .filter((x) => !q || matches(x) || x.id in hits)
     .sort((a, b) => b.createdAt - a.createdAt);
   // 只是会话里命中的才显示那句话；标题本身就命中的不用
   const hitOf = (x: Task) => (q && !matches(x) ? hits[x.id] : undefined);
-  const waiting = Object.values(tasks).filter((x) => x.status === 'needs_input' && (!projectFilter || x.projectId === projectFilter)).length;
+  const waiting = tasks.filter((x) => x.status === 'needs_input' && onDevice(x) && (!projectFilter || x.projectId === projectFilter)).length;
+  const deviceOptions = [{ value: '', label: t('board.allDevices') }, ...(org?.devices ?? []).map((d) => (d.id === org?.me?.deviceId ? { value: 'local', label: `${d.name}（${t('org.thisDevice')}）` } : { value: d.id, label: d.name }))];
   const projectOptions = [{ value: '', label: t('board.allProjects') }, ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ value: p.id, label: p.name }))];
   const pad = isMac ? 'px-4' : 'px-5';
 
@@ -204,6 +242,7 @@ export function BoardPage() {
       <div className={`flex shrink-0 flex-wrap items-center gap-2 pt-2.5 ${pad}`}>
         <Popup small icon="folder" label={t('board.filterProject')} value={projectFilter} options={projectOptions} onChange={setProjectFilter} />
         {projectFilter && <IconButton icon="gear" label={t('nav.projectSettings')} title={t('nav.projectSettings')} onClick={() => useStore.getState().setProjectSettings(projectFilter)} />}
+        {org?.org && <Popup small icon="monitor" label={t('board.filterDevice')} value={deviceFilter} options={deviceOptions} onChange={setDeviceFilter} />}
         {q && (
           <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg2">
             {t('board.searchResult', { query: query.trim(), n: all.length })}

@@ -15,6 +15,7 @@ export interface TestHost {
   events: EventEnvelope[];
   // 等到出现一个满足条件的事件（已经收到过的也算）
   waitFor<T extends EventType>(type: T, match?: (e: EventEnvelope<T>) => boolean, timeoutMs?: number): Promise<EventEnvelope<T>>;
+  halt(): Promise<void>; // 停掉 Host，数据留着（模拟这台电脑关机）；之后用 restart 再开
   restart(): Promise<void>; // 同一个数据目录上停掉再启动，模拟 Host 重启
   stop(): Promise<void>;
 }
@@ -33,6 +34,8 @@ export async function createTestHost(opts: { dataDir?: string; keepData?: boolea
       ...(opts.launchedBy ? { launchedBy: opts.launchedBy } : {}),
       // 测试里默认当作没装 gh
       gh: opts.gh ?? (async () => { throw Object.assign(new Error('没装 gh'), { code: 'ENOENT' }); }),
+      // 组网只在回环地址上进行，端口随便找，不在局域网里广播
+      org: { lan: false, hubPort: 0, discoveryPort: false, retryMs: [100, 200, 400] },
     });
     const client = new HostClient({ url: host.url, token: host.token }, 'cli');
     off = client.subscribe(events.at(-1)?.seq ?? 0, (e) => {
@@ -42,6 +45,7 @@ export async function createTestHost(opts: { dataDir?: string; keepData?: boolea
     return { host, client };
   };
   let { host, client } = await boot();
+  let halted = false;
 
   const t: TestHost = {
     host,
@@ -65,16 +69,21 @@ export async function createTestHost(opts: { dataDir?: string; keepData?: boolea
         if (!look()) waiters.add(look);
       });
     },
-    async restart() {
+    async halt() {
+      if (halted) return;
+      halted = true;
       off();
       await host.stop();
+    },
+    async restart() {
+      await t.halt();
       ({ host, client } = await boot());
+      halted = false;
       t.host = host;
       t.client = client;
     },
     async stop() {
-      off();
-      await host.stop();
+      await t.halt();
       if (!opts.keepData) rmSync(dataDir, { recursive: true, force: true });
     },
   };

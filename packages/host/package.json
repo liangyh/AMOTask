@@ -11,6 +11,7 @@
     "@amotask/kernel": "*",
     "@amotask/agent-adapters": "*",
     "@amotask/modules": "*",
-    "@amotask/transports": "*"
+    "@amotask/transports": "*",
+    "@amotask/hub": "*"
   }
 }

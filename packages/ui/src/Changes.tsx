@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ChangedFile, FinishAction, QueryResult, Task, Workspace } from '@amotask/protocol';
 import { addComment, commentsMessage, markSent, removeComment, useComments, type Comment } from './comments';
-import { host, isMac, keyHint } from './host';
+import { isMac, keyHint } from './host';
 import { t, tr } from './i18n';
-import { useStore } from './store';
+import { hostFor, useStore } from './store';
 import { Button, Chip, Icon, Mono, Popup } from './ui';
 
 // 「改动」标签页，照设计稿的 review：左边文件列表，中间 diff，右边收尾。
@@ -20,15 +20,16 @@ export function useChanges(taskId: string, refresh: unknown): { workspace: Works
   useEffect(() => {
     let stale = false;
     void (async () => {
-      const h = await host();
+      // 别的设备上的任务：工作区是主机上存的那份，改动要现向那台设备要（它不在线就取不到，留着上次的）
+      const h = await hostFor(taskId);
       const [w, c, pr] = await Promise.all([
-        h.query('workspace.get', { taskId }),
-        h.query('workspace.changes', { taskId }),
+        h.query('workspace.get', { taskId }).then((r) => ({ data: r.data }), () => null),
+        h.query('workspace.changes', { taskId }).then((r) => ({ data: r.data }), () => null),
         h.query('workspace.problem', { taskId }).then((r) => r.data, () => ({ reason: null })),
       ]);
       if (stale) return;
-      setWorkspace(w.data);
-      setChanges(c.data);
+      if (w) setWorkspace(w.data);
+      if (c) setChanges(c.data);
       setProblem(pr.reason);
     })();
     return () => {
@@ -111,8 +112,8 @@ function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
     let stale = false;
     setLines(null);
     void (async () => {
-      const r = await (await host()).query('workspace.diff', { taskId, path: file.path });
-      if (!stale) setLines(parseDiff(r.data.diff));
+      const diff = await (await hostFor(taskId)).query('workspace.diff', { taskId, path: file.path }).then((r) => r.data.diff, () => '');
+      if (!stale) setLines(parseDiff(diff));
     })();
     return () => {
       stale = true;
@@ -227,7 +228,7 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
   const askDraft = async () => {
     setError(null);
     setDrafting(true);
-    const r = await (await host()).command('run.draftCommit', { taskId: task.id });
+    const r = await (await hostFor(task.id)).command('run.draftCommit', { taskId: task.id });
     if (!r.ok) {
       setDrafting(false);
       setError(r.message);
@@ -238,7 +239,7 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
     if (a === 'discard' && !confirming) return setConfirming(true);
     setBusy(true);
     setError(null);
-    const r = await (await host()).command('run.finish', { taskId: task.id, action: a, method, message, ...(a === 'merge' && !deleteBranch ? { keepBranch: true } : {}), ...(a === 'merge' && deleteRemote && changes?.remoteBranch ? { deleteRemote: true } : {}) });
+    const r = await (await hostFor(task.id)).command('run.finish', { taskId: task.id, action: a, method, message, ...(a === 'merge' && !deleteBranch ? { keepBranch: true } : {}), ...(a === 'merge' && deleteRemote && changes?.remoteBranch ? { deleteRemote: true } : {}) });
     setBusy(false);
     setConfirming(false);
     // 冲突时下面有专门的说明和按钮，不再重复显示错误

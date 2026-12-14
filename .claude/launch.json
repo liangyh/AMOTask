@@ -25,9 +25,25 @@
         "--ui",
         "packages/ui/dist",
         "--port",
-        "47650"
+        "47650",
+        "--org-local"
       ],
       "port": 47650
+    },
+    {
+      "name": "amotask-host-test2",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "packages/host/dist/bin.mjs",
+        "--data",
+        ".data-test2",
+        "--ui",
+        "packages/ui/dist",
+        "--port",
+        "47651",
+        "--org-local"
+      ],
+      "port": 47651
     }
   ]
 }

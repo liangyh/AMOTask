@@ -22,16 +22,27 @@ export function NewTask() {
   const close = () => useStore.getState().setNewTaskOpen(false);
   const projects = useStore((s) => s.projects);
   const projectFilter = useStore((s) => s.projectFilter);
-  const agents = useStore((s) => s.agents);
+  const localAgents = useStore((s) => s.agents);
+  // 在组织里时可以选在哪台设备上做。选了别的设备，项目和 agent 都是那台设备上报的
+  const org = useStore((s) => s.org);
+  const deviceFilter = useStore((s) => s.deviceFilter);
+  const others = org?.org ? org.devices.filter((d) => d.id !== org.me?.deviceId) : [];
+  const [deviceId, setDeviceId] = useState(() => (others.some((d) => d.id === deviceFilter) ? deviceFilter : ''));
+  const remote = others.find((d) => d.id === deviceId);
+  const agents = remote ? remote.agents : localAgents;
   const usable = agents.filter((a) => a.installed);
-  const projectList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
+  const localList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
+  const projectList: { id: string; name: string; isGit: boolean; path?: string; defaultAgent?: string }[] = remote ? remote.projects : localList;
+  // 那台设备的主人让不让我派：不让的话照样能选它，但建之前就说清楚
+  const mineToo = remote?.memberId === org?.me?.memberId;
+  const denied = !!remote && !mineToo && (remote.policy.dispatch === 'owner' || (remote.policy.dispatch === 'members' && !remote.policy.members.includes(org?.me?.memberId ?? '')));
 
   const [title, setTitle] = useState('');
   // 看板正在看某个项目时，就预先选它；不然沿用上次选的项目
-  const [projectId, setProjectId] = useState(() => (projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (projectList[0]?.id ?? '')));
+  const [projectId, setProjectId] = useState(() => (remote ? (remote.projects[0]?.id ?? '') : projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? '')));
   // agent 的显示值每次现算（agent 列表后到时也能选上）：这次对话框里人选的 → 项目设置里的默认 → 设置里的默认（人上次选的）→ 第一个装好的
   const [pickedHere, setAgent] = useState('');
-  const projectAgent = usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
+  const projectAgent = remote ? undefined : usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
   const agent = usable.find((a) => a.id === pickedHere)?.id ?? projectAgent ?? usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '';
   const [mode, setMode] = useState<WorkspaceMode | ''>('');
   const [modeMissing, setModeMissing] = useState(false);
@@ -43,7 +54,17 @@ export function NewTask() {
   }, []);
 
   const chosenAgent = usable.find((a) => a.id === agent);
-  const project = projects[projectId];
+  const project = projectList.find((p) => p.id === projectId);
+  // 换了设备：项目是那台设备上的，之前选的项目和方式都作废
+  const chooseDevice = (id: string) => {
+    const d = others.find((x) => x.id === id);
+    setDeviceId(d ? id : '');
+    setProjectId(d ? (d.projects[0]?.id ?? '') : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? ''));
+    setAgent('');
+    setMode('');
+    setModeMissing(false);
+    setError(null);
+  };
   // 换了项目，之前选的方式作废
   const chooseProject = (id: string) => {
     setProjectId(id);
@@ -57,7 +78,8 @@ export function NewTask() {
   useEffect(() => {
     setGitInfo(null);
     setBase('');
-    if (!projectId) return;
+    // 别的设备上的项目不在这里查分支：从那台设备上项目目录当前所在的分支开始
+    if (!projectId || remote) return;
     let stale = false;
     void (async () => {
       // 查不到（比如 Host 比界面旧）就按添加项目时记下的「是不是 git 仓库」来
@@ -71,7 +93,7 @@ export function NewTask() {
     return () => {
       stale = true;
     };
-  }, [projectId]);
+  }, [projectId, remote?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const canWorktree = gitInfo ? gitInfo.isGit && gitInfo.hasCommits : !!project?.isGit;
   const chooseMode = (m: WorkspaceMode) => {
     setMode(m);
@@ -79,7 +101,7 @@ export function NewTask() {
     setError(null);
   };
   const missingProject = !!chosenAgent?.needsProject && !projectId;
-  const ready = !!title.trim() && !!agent && !missingProject && !busy;
+  const ready = !!title.trim() && !!agent && !missingProject && !denied && !busy;
 
   const add = async () => {
     const dir = await pickProjectFolder();
@@ -96,18 +118,22 @@ export function NewTask() {
       return setError(t('newTask.modeMissing'));
     }
     setBusy(true);
-    const r = await (await host()).command('task.create', {
-      title: title.trim(),
-      agent,
-      ...(project && mode ? { projectId, workspaceMode: mode } : {}),
-      // 选的就是项目目录当前所在的分支时不用特意指定
-      ...(mode === 'worktree' && base && base !== gitInfo?.current ? { baseBranch: base } : {}),
-    });
+    const h = await host();
+    // 在别的设备上做：经主机派过去，任务建在那台设备上。同样只起标题，在哪里干活照样是这里明确选的
+    const r = remote
+      ? await h.command('org.dispatch', { deviceId: remote.id, title: title.trim(), agent, ...(project && mode ? { projectId, workspaceMode: mode } : {}) })
+      : await h.command('task.create', {
+          title: title.trim(),
+          agent,
+          ...(project && mode ? { projectId, workspaceMode: mode } : {}),
+          // 选的就是项目目录当前所在的分支时不用特意指定
+          ...(mode === 'worktree' && base && base !== gitInfo?.current ? { baseBranch: base } : {}),
+        });
     setBusy(false);
     if (!r.ok) return setError(r.message);
-    // 只记人在这里亲手选的 agent：用了项目的默认，不该改掉设置里的默认
-    if (pickedHere) remember.set('agent', pickedHere);
-    remember.set('project', projectId);
+    // 只记人在这里亲手选的 agent：用了项目的默认，不该改掉设置里的默认。别的设备上的选择不记
+    if (pickedHere && !remote) remember.set('agent', pickedHere);
+    if (!remote) remember.set('project', projectId);
     close();
     useStore.getState().open({ name: 'task', taskId: r.data.taskId });
   };
@@ -117,7 +143,7 @@ export function NewTask() {
     project && mode === 'worktree' ? (
       <><Icon name="branch" size={13} />{tr('newTask.willBranch', { base: <Mono>{base || gitInfo?.current || 'HEAD'}</Mono> })}</>
     ) : project && mode === 'in_place' ? (
-      <><Icon name="folder" size={13} /><span className="min-w-0 truncate">{tr('newTask.willEdit', { path: <Mono>{tilde(project.path)}</Mono> })}</span></>
+      <><Icon name="folder" size={13} /><span className="min-w-0 truncate">{tr('newTask.willEdit', { path: <Mono>{project.path ? tilde(project.path) : project.name}</Mono> })}</span></>
     ) : null;
 
   return (
@@ -166,6 +192,26 @@ export function NewTask() {
           <span className="text-[length:var(--fs2)] text-fg3">{t('newTask.titleHint')}</span>
         </div>
 
+        {others.length > 0 && (
+          <div className="flex flex-col gap-1.5">
+            {label(t('newTask.device'))}
+            <Popup
+              block
+              icon="monitor"
+              label={t('newTask.device')}
+              value={deviceId}
+              onChange={chooseDevice}
+              options={[{ value: '', label: t('newTask.deviceLocal') }, ...others.map((d) => ({ value: d.id, label: d.online ? d.name : t('newTask.deviceOffline', { name: d.name }) }))]}
+            />
+            {remote && (
+              <span className={`text-[length:var(--fs2)] ${denied ? 'text-red' : 'text-fg3'}`}>
+                {denied
+                  ? t('newTask.remoteDenied', { device: remote.name })
+                  : [t('newTask.remoteNote', { device: remote.name }), remote.online ? '' : t('newTask.remoteOffline'), !mineToo && remote.policy.accept === 'manual' ? t('newTask.remoteManual') : ''].filter(Boolean).join('')}
+              </span>
+            )}
+          </div>
+        )}
         <div className="flex flex-wrap gap-3">
           <div className="min-w-0 flex-[1_1_200px]">
             {label(t('newTask.project'))}
@@ -176,9 +222,9 @@ export function NewTask() {
                 label={t('newTask.project')}
                 value={projectId}
                 onChange={chooseProject}
-                options={[{ value: '', label: projectList.length ? t('newTask.noProject') : t('newTask.noProjects') }, ...projectList.map((p) => ({ value: p.id, label: p.name }))]}
+                options={[{ value: '', label: projectList.length ? t('newTask.noProject') : remote ? t('newTask.noRemoteProjects') : t('newTask.noProjects') }, ...projectList.map((p) => ({ value: p.id, label: p.name }))]}
               />
-              <Button kind="ghost" icon="plus" onClick={() => void add()} title={t('nav.addProject')}>{t('newTask.addProject')}</Button>
+              {!remote && <Button kind="ghost" icon="plus" onClick={() => void add()} title={t('nav.addProject')}>{t('newTask.addProject')}</Button>}
             </div>
           </div>
           <div className="min-w-0 flex-[1_1_200px]">

@@ -4,6 +4,7 @@ import { BoardPage } from './Board';
 import { InboxPage } from './Inbox';
 import { t } from './i18n';
 import { NewTask } from './NewTask';
+import { OrgJoin, OrgNew, OrgPage } from './Org';
 import { ProjectSettings } from './ProjectSettings';
 import { SettingsPage, SettingsWindow } from './Settings';
 import { Shell, addProject, openSettings, pickProjectFolder } from './Shell';
@@ -21,6 +22,9 @@ export function App() {
   const error = useStore((s) => s.error);
   const projectSettings = useStore((s) => s.projectSettings);
   const newTaskOpen = useStore((s) => s.newTaskOpen);
+  const orgDialog = useStore((s) => s.orgDialog);
+  const orgTasks = useStore((s) => s.orgTasks);
+  const inOrg = useStore((s) => !!s.org?.org);
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const [welcomed, setWelcomed] = useState(isWelcomed());
   const [addError, setAddError] = useState<string | null>(null);
@@ -70,12 +74,15 @@ export function App() {
     );
   }
 
-  const task = view.name === 'task' ? (tasks[view.taskId] ?? archived[view.taskId]) : undefined;
+  // 任务页：本机的任务、已归档的，或者别的设备上的组织任务
+  const task = view.name === 'task' ? (tasks[view.taskId] ?? archived[view.taskId] ?? orgTasks[view.taskId]?.task) : undefined;
   return (
     <Shell onAddProject={() => void onAddProject()}>
       {addError && <div role="alert" className="shrink-0 border-b border-line bg-red-soft px-4 py-1.5 text-[length:var(--fs2)] text-red">{addError}</div>}
-      {task ? <TaskPage key={task.id} taskId={task.id} /> : view.name === 'settings' ? <SettingsPage /> : view.name === 'archived' ? <ArchivedPage /> : view.name === 'inbox' ? <InboxPage /> : <BoardPage />}
+      {task ? <TaskPage key={task.id} taskId={task.id} /> : view.name === 'settings' ? <SettingsPage /> : view.name === 'archived' ? <ArchivedPage /> : view.name === 'inbox' ? <InboxPage /> : view.name === 'org' && inOrg ? <OrgPage /> : <BoardPage />}
       {newTaskOpen && <NewTask />}
+      {orgDialog === 'new' && <OrgNew />}
+      {orgDialog === 'join' && <OrgJoin />}
       {projectSettings && <ProjectSettings projectId={projectSettings} onClose={() => useStore.getState().setProjectSettings(null)} />}
     </Shell>
   );

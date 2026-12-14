@@ -239,7 +239,12 @@ function watchWaiting(addr: HostAddress): () => void {
   const count = async (): Promise<number | null> => {
     try {
       const r = await client.query('task.list', {});
-      waiting = r.data.filter((t) => t.status === 'needs_input').length;
+      // 组织里别的设备上轮到我答的审批和提问、别人派来等我接受的任务，也算在等我（Host 是旧版本时没有这两个查询）
+      const [remote, incoming] = await Promise.all([
+        client.query('org.pending', {}).then((x) => x.data.length, () => 0),
+        client.query('org.incoming', {}).then((x) => x.data.length, () => 0),
+      ]);
+      waiting = r.data.filter((t) => t.status === 'needs_input').length + remote + incoming;
       refreshTray();
       return r.seq;
     } catch {
@@ -271,6 +276,45 @@ function watchWaiting(addr: HostAddress): () => void {
       // 查不到就不发了
     }
   };
+  // 组织里的事也发通知：别人派来任务等我接受；别的设备上轮到我批准或回答；我派出去的任务做完了。
+  // 每件事只提一次：记下已经提过的。刚连上时已经在等的不算新的
+  const told = new Set<string>();
+  let primed = false;
+  const notifyOrg = async (e: { type: string; payload: unknown }) => {
+    try {
+      if (e.type === 'org.incomingChanged') {
+        for (const x of (await client.query('org.incoming', {})).data) {
+          if (told.has(x.taskId)) continue;
+          told.add(x.taskId);
+          if (primed) popup(`${x.from.name} 给这台电脑派了一个任务`, `「${x.title}」等你接受`, () => showWindow());
+        }
+      } else if (e.type === 'org.pendingChanged') {
+        const [pending, tasks] = await Promise.all([client.query('org.pending', {}), client.query('org.tasks', {})]);
+        for (const p of pending.data) {
+          if (told.has(p.item.id)) continue;
+          told.add(p.item.id);
+          const title = tasks.data.find((t) => t.task.id === p.taskId)?.task.title ?? '';
+          if (!primed) continue;
+          if (p.item.kind === 'approval') {
+            const item = p.item;
+            popup(`「${title}」在等你批准`, `${item.title} ${item.command}`.trim(), () => openTask(p.taskId), () => {
+              void client.command('org.relay', { deviceId: p.deviceId, type: 'approval.respond', payload: { sessionId: item.sessionId, itemId: item.id, decision: 'approve' } });
+            });
+          } else if (p.item.kind === 'question') popup(`「${title}」在等你回答`, p.item.questions[0]?.question ?? '', () => openTask(p.taskId));
+        }
+      } else if (e.type === 'org.taskChanged') {
+        const { task } = e.payload as { task: { task: { id: string; title: string; status: string }; deviceId: string; createdBy: string } };
+        const key = `review:${task.task.id}`;
+        if (task.task.status !== 'in_review') return void told.delete(key);
+        if (told.has(key)) return;
+        told.add(key);
+        const me = (await client.query('org.state', {})).data.me;
+        if (primed && me && task.createdBy === me.memberId && task.deviceId !== me.deviceId) popup(`「${task.task.title}」做完了`, '在别的设备上，等你审阅改动', () => openTask(task.task.id));
+      }
+    } catch {
+      // 查不到就不发了
+    }
+  };
   let unsubscribe: (() => void) | null = null;
   let stopped = false;
   // 先数一遍，再从那个时刻开始听事件；第一次没连上就过一会儿再试，不从头重放
@@ -279,9 +323,14 @@ function watchWaiting(addr: HostAddress): () => void {
     const seq = await count();
     if (seq === null) return void setTimeout(() => void watch(), 3000);
     if (stopped) return;
+    // 现在已经在等的先记下，不当成新来的
+    await notifyOrg({ type: 'org.incomingChanged', payload: {} });
+    await notifyOrg({ type: 'org.pendingChanged', payload: {} });
+    primed = true;
     unsubscribe = client.subscribe(seq, (e) => {
-      if (e.type.startsWith('task.')) void count();
+      if (e.type.startsWith('task.') || e.type === 'org.pendingChanged' || e.type === 'org.incomingChanged') void count();
       void notifyFor(e);
+      if (e.type.startsWith('org.')) void notifyOrg(e);
     });
   };
   void watch();
@@ -379,12 +428,16 @@ let systemShutdown = false;
 async function quitWithHost() {
   const addr = hostAddr;
   if (!addr) return;
-  const active = await new HostClient(addr, 'tray').query('task.list', {}).then((r) => r.data.filter((t) => ACTIVE.includes(t.status)), () => []);
-  if (active.length) {
+  const client = new HostClient(addr, 'tray');
+  const active = await client.query('task.list', {}).then((r) => r.data.filter((t) => ACTIVE.includes(t.status)), () => []);
+  // 这台电脑是组织的主机、还有别的设备连着：退出后它们就同步不了了，也要先说清楚
+  const others = await client.query('org.state', {}).then((r) => (r.data.isHost ? r.data.devices.filter((d) => d.online && d.id !== r.data.me?.deviceId).length : 0), () => 0);
+  if (active.length || others) {
+    const hostNote = others ? `这台电脑是组织的主机，还有 ${others} 台设备连着：退出后它们同步不了组织任务，也收不到新派的任务，直到你再打开 AMOTask（它们各自电脑上的任务不受影响）。` : '';
     const r = await dialog.showMessageBox({
       type: 'warning',
-      message: `有 ${active.length} 个任务在进行，确定退出吗？`,
-      detail: '退出 AMOTask 会把后台的 Host 一起停掉：这些任务会停在现在这一步，等你批准或回答的也会取消。下次打开后，在任务里发一条消息就能接着聊。',
+      message: active.length ? `有 ${active.length} 个任务在进行，确定退出吗？` : '这台电脑是组织的主机，确定退出吗？',
+      detail: [active.length ? '退出 AMOTask 会把后台的 Host 一起停掉：这些任务会停在现在这一步，等你批准或回答的也会取消。下次打开后，在任务里发一条消息就能接着聊。' : '', hostNote].filter(Boolean).join('\n\n'),
       buttons: ['退出', '取消'],
       defaultId: 0,
       cancelId: 1,

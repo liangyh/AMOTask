@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentInfoSchema, AnswerSchema, ChangedFileSchema, DeviceInfoSchema, FinishActionSchema, ItemSchema, ProjectGitSchema, ProjectSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
+import { AgentInfoSchema, AnswerSchema, AuditEntrySchema, ChangedFileSchema, DeviceInfoSchema, DevicePolicySchema, DiscoveredOrgSchema, FinishActionSchema, IncomingSchema, InviteSchema, ItemSchema, MemberRoleSchema, OrgStateSchema, OrgTaskSchema, ProjectGitSchema, ProjectSchema, RemotePendingSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -48,6 +48,8 @@ export const commandDefs = {
       // 用 worktree 时从哪个本地分支开始。不给就用项目目录当前所在的分支。
       baseBranch: z.string().min(1).optional(),
       autoStart: z.boolean().optional(),
+      // 任务编号由发起方给：只有组织派来的任务（origin 是 hub）才能带，它在送到这台设备之前就得有编号
+      id: z.string().regex(/^task_[a-z0-9]{8,40}$/).optional(),
     }).refine((p) => !!(p.title?.trim() || p.need?.trim()), { message: '标题和需求至少给一个' }),
     result: z.object({ taskId: z.string() }),
   },
@@ -198,6 +200,64 @@ export const commandDefs = {
     payload: z.object({ sessionId: z.string(), itemId: z.string(), answers: z.array(AnswerSchema).nullable() }),
     result: z.object({}),
   },
+  // ---------- 组织（M3）----------
+  'org.create': {
+    // 创建组织：这台设备启动内嵌的 Hub，成为主机；返回第一个邀请码
+    payload: z.object({ name: z.string().trim().min(1).max(60), memberName: z.string().trim().min(1).max(40) }),
+    result: z.object({ orgId: z.string(), invite: InviteSchema }),
+  },
+  'org.join': {
+    // 加入组织：address 是主机的地址（局域网里发现的，或手动填的），code 是邀请码
+    payload: z.object({ address: z.string().trim().min(1).max(200), code: z.string().trim().min(1).max(40), memberName: z.string().trim().min(1).max(40) }),
+    result: z.object({ orgId: z.string(), orgName: z.string() }),
+  },
+  'org.leave': {
+    // 退出组织：这台设备从组织里拿掉，本机的任务都留着。这台设备是主机时等于解散组织，要明确带上 dissolve
+    payload: z.object({ dissolve: z.boolean().optional() }),
+    result: z.object({}),
+  },
+  'org.invite': {
+    // 生成新的邀请码（旧的同类邀请码作废）。forMe：给自己的另一台设备用，加入后算在自己名下
+    payload: z.object({ forMe: z.boolean().optional() }),
+    result: InviteSchema,
+  },
+  'org.setPolicy': {
+    // 改这台设备的派发策略。只能在这台设备上改
+    payload: DevicePolicySchema.partial(),
+    result: z.object({}),
+  },
+  'org.removeDevice': { payload: z.object({ deviceId: z.string() }), result: z.object({}) },
+  'org.removeMember': { payload: z.object({ memberId: z.string() }), result: z.object({}) },
+  'org.setRole': { payload: z.object({ memberId: z.string(), role: MemberRoleSchema.exclude(['owner']) }), result: z.object({}) },
+  'org.dispatch': {
+    // 在另一台设备上建一个任务（只起标题，和本机新建任务一样不发给 agent）。projectId、agent 是那台设备上报的编号。
+    // 主机不在线时先记在本机，主机回来后发出；执行设备不在线时由主机排队
+    payload: z.object({
+      deviceId: z.string(), title: z.string().trim().min(1).max(200), agent: z.string().optional(),
+      projectId: z.string().optional(), workspaceMode: WorkspaceModeSchema.optional(), baseBranch: z.string().min(1).optional(),
+    }),
+    result: z.object({ taskId: z.string() }),
+  },
+  'org.withdraw': {
+    // 撤回一个还没送到执行设备的任务（排队中、等对方接受、被拒绝的）
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
+  },
+  'org.accept': {
+    // 设备主人处理别人派来、等着接受的任务：接受（这时才在本机建任务）或拒绝
+    payload: z.object({ taskId: z.string(), accept: z.boolean(), reason: z.string().max(500).optional() }),
+    result: z.object({}),
+  },
+  'org.relay': {
+    // 把一条命令交给另一台设备执行（经主机转发）。那台设备按自己的策略决定接不接；返回的是那条命令自己的结果
+    payload: z.object({ deviceId: z.string(), type: z.string(), payload: z.unknown() }),
+    result: z.unknown(),
+  },
+  'org.watch': {
+    // 开始或停止实时接收一个远程任务的会话内容（打开、离开它的任务页时发）
+    payload: z.object({ taskId: z.string(), on: z.boolean() }),
+    result: z.object({}),
+  },
 } as const;
 
 export const eventDefs = {
@@ -238,6 +298,14 @@ export const eventDefs = {
   'session.turnCompleted': z.object({
     sessionId: z.string(), taskId: z.string(), outcome: z.enum(['done', 'interrupted', 'failed']),
   }),
+  // ---------- 组织（M3）----------
+  'org.changed': z.object({ state: OrgStateSchema }),
+  'org.taskChanged': z.object({ task: OrgTaskSchema }),
+  'org.taskRemoved': z.object({ taskId: z.string() }),
+  // 别的设备上的任务发生的事（只有正在看的任务才会收到），event 就是那台设备上的原始事件
+  'org.remoteEvent': z.object({ deviceId: z.string(), taskId: z.string(), event: z.object({ type: z.string(), payload: z.unknown(), at: z.number() }) }),
+  'org.pendingChanged': z.object({}),
+  'org.incomingChanged': z.object({}),
 } as const;
 
 export const queryDefs = {
@@ -287,6 +355,19 @@ export const queryDefs = {
     result: z.array(z.object({ taskId: z.string(), sessionId: z.string(), item: ItemSchema })),
   },
   'session.items': { params: z.object({ sessionId: z.string() }), result: z.array(ItemSchema) },
+  // ---------- 组织（M3）----------
+  'org.state': { params: z.object({}), result: OrgStateSchema },
+  // 组织任务板：组织里所有设备上的组织任务（上次同步到的，主机不在线时也能看）
+  'org.tasks': { params: z.object({}), result: z.array(OrgTaskSchema) },
+  // 别的设备上等我处理的审批和提问
+  'org.pending': { params: z.object({}), result: z.array(RemotePendingSchema) },
+  'org.incoming': { params: z.object({}), result: z.array(IncomingSchema) },
+  'org.invite': { params: z.object({}), result: InviteSchema.nullable() },
+  'org.audit': { params: z.object({ limit: z.number().int().min(1).max(500).optional() }), result: z.array(AuditEntrySchema) },
+  // 在局域网里找组织（创建组织的设备会应答）
+  'org.discover': { params: z.object({}), result: z.array(DiscoveredOrgSchema) },
+  // 向另一台设备（或主机上存的那份）做一次查询，比如远程任务的会话内容、改动
+  'org.remoteQuery': { params: z.object({ deviceId: z.string(), type: z.string(), params: z.unknown() }), result: z.unknown() },
 } as const;
 
 export type CommandType = keyof typeof commandDefs;

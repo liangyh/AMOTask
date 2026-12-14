@@ -5,8 +5,9 @@ import { host, isMac, keyHint } from './host';
 import { formatDate, t, tr, type MsgKey } from './i18n';
 import { Markdown } from './Markdown';
 import { TerminalTab } from './Terminal';
+import { platformIcon } from './Org';
 import { Header } from './Shell';
-import { prettyModel, sortItems, useStore, useTask, useTilde, type TaskTab } from './store';
+import { hostFor, modelsKey, prettyModel, sortItems, useAgentsFor, useCanOperate, useDevice, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
 import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
@@ -14,7 +15,8 @@ import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS
 const TOOL_ICON: Record<string, IconName> = { 搜索: 'search', 查找文件: 'search', 搜索网页: 'search', 运行: 'terminal', 打开网页: 'comment', 交给子代理: 'spark', '交给子 agent': 'spark', 更新待办: 'check' };
 
 // ---------- 审批 ----------
-function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; agentLabel: string; workspace: Workspace | null }) {
+// taskId：答复要发给任务所在的那台设备。canAnswer：别的设备上的任务，轮不到我答时只看不点
+function Approval({ item, agentLabel, workspace, taskId, canAnswer = true }: { item: ItemOf<'approval'>; agentLabel: string; workspace: Workspace | null; taskId: string; canAnswer?: boolean }) {
   const tilde = useTilde();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,11 +24,12 @@ function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; a
   const [note, setNote] = useState('');
   const answer = async (decision: 'approve' | 'deny', o: { always?: boolean; note?: string } = {}) => {
     setBusy(true);
-    const r = await (await host()).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(o.always ? { always: true } : {}), ...(o.note?.trim() ? { note: o.note.trim() } : {}) });
+    const r = await (await hostFor(taskId)).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision, ...(o.always ? { always: true } : {}), ...(o.note?.trim() ? { note: o.note.trim() } : {}) });
     if (!r.ok) setError(r.message);
     setBusy(false);
   };
   const pending = item.state === 'pending';
+  const canAct = pending && canAnswer;
   const label = { pending: t('approval.pending'), approved: item.alwaysAllowed ? t('approval.approvedAlways') : t('approval.approved'), denied: t('approval.denied'), cancelled: t('approval.cancelled') }[item.state];
   // 在哪里执行：用 worktree 的任务在它自己的目录里，直接在项目目录里干活的就在项目目录里
   const where = workspace?.status === 'active' ? (workspace.mode === 'worktree' ? 'approval.inWorktree' : 'approval.inProject') : null;
@@ -42,7 +45,7 @@ function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; a
         {item.detail && item.detail !== item.command && <span className="text-[length:var(--fs2)] text-fg3">{item.detail}</span>}
         {pending && where && workspace && <span className="break-all text-[length:var(--fs2)] text-fg3">{tr(where, { path: <Mono className="text-fg2">{tilde(workspace.path)}</Mono> })}</span>}
         {item.state === 'denied' && item.note && <span className="text-[length:var(--fs2)] text-fg2">{t('approval.yourNote', { note: item.note })}</span>}
-        {pending && !denying && (
+        {canAct && !denying && (
           <div className="flex flex-wrap items-center gap-2">
             <Button kind="primary" hint={keyHint('enter')} disabled={busy} onClick={() => void answer('approve')}>{t('approval.approve')}</Button>
             {item.always && (
@@ -53,7 +56,7 @@ function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; a
             <Button kind="ghost" disabled={busy} onClick={() => setDenying(true)}>{t('approval.denyWithNote')}</Button>
           </div>
         )}
-        {pending && denying && (
+        {canAct && denying && (
           <div className="flex flex-col gap-2">
             <textarea
               rows={2}
@@ -77,7 +80,7 @@ function Approval({ item, agentLabel, workspace }: { item: ItemOf<'approval'>; a
 }
 
 // ---------- 提问 ----------
-function QuestionCard({ item }: { item: ItemOf<'question'> }) {
+function QuestionCard({ item, taskId, canAnswer = true }: { item: ItemOf<'question'>; taskId: string; canAnswer?: boolean }) {
   // 每个问题选中的选项，和自己写的答案
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
@@ -93,7 +96,7 @@ function QuestionCard({ item }: { item: ItemOf<'question'> }) {
   const complete = answersOf().every((a) => a.values.length > 0);
   const submit = async (answers: Answer[] | null) => {
     setBusy(true);
-    const r = await (await host()).command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers });
+    const r = await (await hostFor(taskId)).command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers });
     if (!r.ok) setError(r.message);
     setBusy(false);
   };
@@ -151,8 +154,8 @@ function QuestionCard({ item }: { item: ItemOf<'question'> }) {
           </fieldset>
         ))}
         <div className="flex flex-wrap items-center gap-2">
-          <Button kind="primary" disabled={busy || !complete} onClick={() => void submit(answersOf())}>{t('question.submit')}</Button>
-          <Button kind="ghost" disabled={busy} onClick={() => void submit(null)}>{t('question.skip')}</Button>
+          <Button kind="primary" disabled={busy || !complete || !canAnswer} onClick={() => void submit(answersOf())}>{t('question.submit')}</Button>
+          <Button kind="ghost" disabled={busy || !canAnswer} onClick={() => void submit(null)}>{t('question.skip')}</Button>
           {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
         </div>
       </div>
@@ -229,7 +232,7 @@ function StepMark({ state }: { state: PrepStep['state'] }) {
 
 // 准备工作区的过程。准备中：一步步显示，能取消，setup 在跑时自动展开它的输出。
 // 准备完了：只在有要注意的事（本地分支落后、连不上远端、setup 没跑成功）时留一张卡片；取消了就说一句怎么重来
-function Preparation({ task }: { task: Task }) {
+function Preparation({ task, remote = false }: { task: Task; remote?: boolean }) {
   const live = useStore((s) => s.prep[task.id]);
   const [prep, setPrep] = useState<{ steps: PrepStep[]; log: string; running: boolean } | null>(null);
   const [showLog, setShowLog] = useState<boolean | null>(null); // null：跟着走（setup 在跑就展开）
@@ -240,7 +243,7 @@ function Preparation({ task }: { task: Task }) {
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      const r = await (await host()).query('workspace.preparation', { taskId: task.id }).then((x) => x.data, () => null);
+      const r = await (await hostFor(task.id)).query('workspace.preparation', { taskId: task.id }).then((x) => x.data, () => null);
       if (alive) setPrep(r);
     };
     void load();
@@ -265,14 +268,14 @@ function Preparation({ task }: { task: Task }) {
   const logOpen = showLog ?? (preparing && setupRunning);
   const cancel = async () => {
     setCancelling(true);
-    const r = await (await host()).command('workspace.cancelPrepare', { taskId: task.id });
+    const r = await (await hostFor(task.id)).command('workspace.cancelPrepare', { taskId: task.id });
     if (!r.ok) setCancelling(false);
   };
   return (
     <div className="flex flex-col gap-2.5 rounded-card border border-line bg-surface px-3.5 py-3">
       <div className="flex flex-wrap items-center gap-2">
         <span className="min-w-0 flex-1 font-semibold">{preparing ? t('prep.title') : t('prep.doneTitle')}</span>
-        {task.projectId && <Button small kind="ghost" icon="gear" onClick={() => useStore.getState().setProjectSettings(task.projectId!)}>{t('prep.settings')}</Button>}
+        {task.projectId && !remote && <Button small kind="ghost" icon="gear" onClick={() => useStore.getState().setProjectSettings(task.projectId!)}>{t('prep.settings')}</Button>}
         {preparing && <Button small disabled={cancelling} onClick={() => void cancel()}>{cancelling ? t('prep.cancelling') : t('prep.cancel')}</Button>}
       </div>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -299,18 +302,18 @@ function Preparation({ task }: { task: Task }) {
 // ---------- 图片 ----------
 // 消息里附的图片：显示成小缩略图。图片本身向 Host 取一次，记在这里
 const imageCache = new Map<string, Promise<string | null>>();
-function imageUrl(id: string): Promise<string | null> {
+function imageUrl(id: string, taskId: string): Promise<string | null> {
   if (!imageCache.has(id)) imageCache.set(id, (async () => {
-    const r = await (await host()).query('attachment.get', { id }).then((x) => x.data, () => null);
+    const r = await (await hostFor(taskId)).query('attachment.get', { id }).then((x) => x.data, () => null);
     return r ? `data:${r.mediaType};base64,${r.data}` : null;
   })());
   return imageCache.get(id)!;
 }
-function Thumb({ id }: { id: string }) {
+function Thumb({ id, taskId }: { id: string; taskId: string }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
-    void imageUrl(id).then(setUrl);
-  }, [id]);
+    void imageUrl(id, taskId).then(setUrl);
+  }, [id, taskId]);
   return url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="" className="size-16 rounded-[6px] border border-line object-cover" /></a> : <span className="size-16 rounded-[6px] border border-line bg-field" />;
 }
 
@@ -348,8 +351,9 @@ type Choice = { id: string; label: string; description: string };
 export interface Tuning { agents: { value: string; label: string }[]; agent: string; onAgent(v: string): void; models: { value: string; label: string; group?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false }: {
-  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean;
+// blocked：现在不能在这里发消息的原因（别的设备上的任务轮不到我操作、还没送到、连不上主机），显示在输入框里
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked }: {
+  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string;
 }) {
   const [text, setText] = useState(initial);
   const [picked, setPicked] = useState<Picked[]>([]);
@@ -361,7 +365,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
   const working = session?.status === 'running';
   // agent 支持的话，它干活途中也能发：消息会并进它正在做的这一轮
   const steering = working && canSteer && !closed;
-  const canType = (!!onStart || idle || steering) && !busy;
+  const canType = (!!onStart || idle || steering) && !busy && !blocked;
   // 附图片：从文件选，或者直接粘贴进输入框
   const addFiles = async (files: Iterable<File>) => {
     const list = [...files].filter((f) => IMAGE_TYPES.includes(f.type));
@@ -387,7 +391,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
       ids.push(up.data.id);
     }
     const attachments = ids.length ? ids : undefined;
-    const r: Result = onStart ? await onStart(body, attachments) : await h.command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
+    const r: Result = onStart ? await onStart(body, attachments) : await (await hostFor(session!.taskId)).command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
     setBusy(false);
     setError(r.ok ? null : r.message);
     if (r.ok) {
@@ -395,9 +399,11 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
       setPicked([]);
     }
   };
-  const stop = async () => session && (await host()).command('session.interrupt', { sessionId: session.id });
+  const stop = async () => session && (await hostFor(session.taskId)).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
     ? t('composer.closed')
+    : blocked
+      ? blocked
     : preparing
       ? t('composer.preparing', { agent: agentLabel })
       : busy
@@ -477,7 +483,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
             <Popup small label={t('composer.effort')} title={tuning.efforts.find((m) => m.id === tuning.effort)?.description} value={tuning.effort} onChange={tuning.onEffort} options={tuning.efforts.map((m) => ({ value: m.id, label: m.label }))} />
           )}
           <span className="flex-1" />
-          {working && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
+          {working && !blocked && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
           {working && !steering ? null : onStart ? (
             <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
           ) : (
@@ -496,6 +502,8 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
 // ---------- 信息 ----------
 function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Workspace | null; agentLabel: string }) {
   const project = useStore((s) => (task.projectId ? s.projects[task.projectId] : undefined));
+  const remote = useRemote(task.id);
+  const remoteDevice = useDevice(remote?.deviceId);
   const tilde = useTilde();
   const row = (k: string, v: React.ReactNode) => (
     <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-t border-line px-3.5 py-2.5 first:border-t-0">
@@ -511,7 +519,8 @@ function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Works
           {task.number > 0 && row(t('info.number'), <Mono>#{task.number}</Mono>)}
           {row(t('info.status'), t(STATUS[task.status].label))}
           {row(t('info.agent'), agentLabel)}
-          {row(t('info.project'), project ? <>{project.name}　<Mono className="text-fg3">{tilde(project.path)}</Mono></> : '—')}
+          {remote && row(t('org.colDevice'), remoteDevice?.name ?? '—')}
+          {row(t('info.project'), remote ? remote.projectName || '—' : project ? <>{project.name}　<Mono className="text-fg3">{tilde(project.path)}</Mono></> : '—')}
           {row(t('info.mode'), mode)}
           {workspace?.branch && row(t('info.branch'), <><Mono>{workspace.branch}</Mono>{workspace.baseBranch && <span className="text-fg3">　{t('info.from', { base: workspace.baseBranch })}</span>}</>)}
           {workspace && row(t('info.dir'), <Mono className="break-all">{tilde(workspace.path)}</Mono>)}
@@ -533,14 +542,14 @@ function CancelTask({ task, onClose }: { task: Task; onClose(): void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    void (async () => setWorkspace((await (await host()).query('workspace.get', { taskId: task.id })).data))();
+    void (async () => setWorkspace(await (await hostFor(task.id)).query('workspace.get', { taskId: task.id }).then((r) => r.data, () => null)))();
   }, [task.id]);
 
   const active = workspace?.status === 'active' ? workspace : null;
   const working = task.status === 'running' || task.status === 'needs_input';
   const confirm = async () => {
     setBusy(true);
-    const r = await (await host()).command('run.cancel', { taskId: task.id });
+    const r = await (await hostFor(task.id)).command('run.cancel', { taskId: task.id });
     setBusy(false);
     if (!r.ok) return setError(r.message);
     if (r.data.leftover) return setError(t('cancel.leftover', { path: r.data.leftover }));
@@ -575,7 +584,7 @@ function Title({ task, editing, onDone }: { task: Task; editing: boolean; onDone
   const save = async () => {
     const title = text.trim();
     onDone();
-    if (title && title !== task.title) await (await host()).command('task.update', { taskId: task.id, title });
+    if (title && title !== task.title) await (await hostFor(task.id)).command('task.update', { taskId: task.id, title });
   };
   if (!editing) return <h1 className="m-0 min-w-0 truncate text-[15px] font-semibold" onDoubleClick={() => undefined}>{task.title}</h1>;
   return (
@@ -604,7 +613,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [editing, setEditing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const sessions = useStore((s) => s.sessions[taskId]);
-  const agents = useStore((s) => s.agents);
+  // 别的设备上的任务：agent、模型、项目都是那台设备上的；命令和查询经主机转过去（hostFor）
+  const remote = useRemote(taskId);
+  const remoteDevice = useDevice(remote?.deviceId);
+  const canOperate = useCanOperate(taskId);
+  const org = useStore((s) => s.org);
+  const agents = useAgentsFor(taskId);
   const device = useStore((s) => s.device);
   const pendingKind = useStore((s) => s.pending.find((p) => p.taskId === taskId)?.item.kind);
   const session = sessions?.at(-1);
@@ -618,10 +632,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 模型列表向 agent 实时要（按账号和 agent 自己的配置给）；agent 声明了能选模型才去要
   // 备用列表不是空的就去要（Codex 的备用列表只有「默认」一项）；要回来的不止一项才显示下拉
   const canPickModel = (agentInfo?.models.length ?? 0) > 0;
-  const modelList = useStore((s) => (task ? s.models[task.agent] : undefined));
+  const modelList = useStore((s) => (task ? s.models[modelsKey(task.agent, remote?.deviceId)] : undefined));
   useEffect(() => {
-    if (task?.agent && canPickModel) void useStore.getState().loadModels(task.agent);
-  }, [task?.agent, canPickModel]);
+    if (task?.agent && canPickModel) void useStore.getState().loadModels(task.agent, remote?.deviceId);
+  }, [task?.agent, canPickModel, remote?.deviceId]);
   const defaultModel = modelList?.find((m) => m.isDefault)?.id ?? 'default';
   const modes = agentInfo?.permissionModes ?? [];
   // 对话里 agent 名字后面显示的模型：agent 报上来的实际模型优先，没报过就用人选的
@@ -636,7 +650,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
   };
   const runStart = async (text: string, attachments?: string[]) =>
-    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
+    (await hostFor(taskId)).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
   const [tuneError, setTuneError] = useState<string | null>(null);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
   const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
@@ -645,7 +659,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
   ];
   const switchNow = async (agent: string) => {
-    const r = await (await host()).command('run.switchAgent', { taskId, agent });
+    const r = await (await hostFor(taskId)).command('run.switchAgent', { taskId, agent });
     setTuneError(r.ok ? null : r.message);
     if (!r.ok) return;
     setStartModel('');
@@ -654,7 +668,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   };
   const configure = async (change: { model?: string; permissionMode?: string; effort?: string }) => {
     if (!session) return;
-    const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
+    const r = await (await hostFor(taskId)).command('session.configure', { sessionId: session.id, ...change });
     setTuneError(r.ok ? null : r.message);
   };
   // 换过 agent 的任务有好几个会话：按先后接着显示，中间写明从哪里换了谁。输入框和审批快捷键只对最后一个
@@ -691,19 +705,42 @@ export function TaskPage({ taskId }: { taskId: string }) {
       const el = document.activeElement;
       if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) return;
       e.preventDefault();
-      void (async () => (await host()).command('approval.respond', { sessionId: pendingApproval.sessionId, itemId: pendingApproval.id, decision: 'approve' }))();
+      void (async () => (await hostFor(taskId)).command('approval.respond', { sessionId: pendingApproval.sessionId, itemId: pendingApproval.id, decision: 'approve' }))();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [pendingApproval]);
+  }, [pendingApproval, taskId]);
 
   if (!task) return null;
   const closed = task.status === 'done' || task.status === 'cancelled';
-  const canCancel = ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
-  const canArchive = !task.archived && closed;
+  // 别的设备上的任务：还没送到、连不上主机、那台设备不在线、轮不到我操作时，这里只能看
+  const deviceName = remoteDevice?.name ?? '—';
+  const undelivered = remote && remote.delivery !== 'delivered' ? remote.delivery : null;
+  const iCreated = !!remote && remote.createdBy === org?.me?.memberId;
+  const blocked = !remote || closed
+    ? undefined
+    : undelivered
+      ? t('composer.notDelivered')
+      : !org?.connected
+        ? t('task.hubOffline')
+        : !remoteDevice?.online
+          ? t('task.deviceOffline', { device: deviceName })
+          : !canOperate
+            ? t('composer.readonly')
+            : undefined;
+  // 审批和提问我能不能答：设备的主人都能；发起人要那台设备没有收紧成只有主人能答
+  const canAnswer = !remote || (!blocked && (remoteDevice?.memberId === org?.me?.memberId || remoteDevice?.policy.approvals === 'both'));
+  const act = !remote || !blocked; // 能不能对这个任务做操作（改名、放弃、归档）
+  const canCancel = act && ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  const canArchive = act && !task.archived && closed;
+  const withdraw = async () => {
+    const r = await (await host()).command('org.withdraw', { taskId });
+    if (!r.ok) setTuneError(r.message);
+  };
   // 换 agent：还没开始的只是换一个；开始了的要在进行中、等你处理、待审阅或失败时，换成另一个装好的 agent 接着做
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
-  const canSwitch = !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  // 别的设备上的任务先不提供换 agent
+  const canSwitch = !remote && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
   const pad = isMac ? 'px-4' : 'px-5';
@@ -739,15 +776,20 @@ export function TaskPage({ taskId }: { taskId: string }) {
           <Menu
             label={t('task.more')}
             items={[
-              { label: t('task.rename'), icon: 'pencil', onSelect: () => setEditing(true) },
-              { label: t('task.openFolder'), icon: 'folder', disabled: !workspace, onSelect: () => void openIn('folder') },
-              { label: t('task.openTerminal'), icon: 'terminal', disabled: !workspace, onSelect: () => void openIn('terminal') },
-              ...(task.projectId ? [{ label: t('task.projectSettings'), icon: 'gear' as const, onSelect: () => useStore.getState().setProjectSettings(task.projectId!) }] : []),
-              { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark', disabled: !canSwitch, onSelect: () => setSwitching('') },
+              { label: t('task.rename'), icon: 'pencil', disabled: !act || !!undelivered, onSelect: () => setEditing(true) },
+              // 打开目录、终端、项目设置、换 agent 都是任务所在那台电脑上的事，别的设备上的任务不提供
+              ...(remote ? [] : [
+                { label: t('task.openFolder'), icon: 'folder' as const, disabled: !workspace, onSelect: () => void openIn('folder') },
+                { label: t('task.openTerminal'), icon: 'terminal' as const, disabled: !workspace, onSelect: () => void openIn('terminal') },
+                ...(task.projectId ? [{ label: t('task.projectSettings'), icon: 'gear' as const, onSelect: () => useStore.getState().setProjectSettings(task.projectId!) }] : []),
+                { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark' as const, disabled: !canSwitch, onSelect: () => setSwitching('') },
+              ]),
               'sep',
-              ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.archive', { taskId }))() }] : []),
+              ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await hostFor(taskId)).command('task.archive', { taskId }))() }] : []),
               ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
-              { label: t('task.cancel'), icon: 'trash', danger: true, disabled: !canCancel, onSelect: () => setCancelling(true) },
+              // 还没送到那台设备的：撤回就行，不用放弃
+              ...(undelivered && iCreated ? [{ label: t('task.withdraw'), icon: 'trash' as const, danger: true, onSelect: () => void withdraw() }] : []),
+              ...(undelivered ? [] : [{ label: t('task.cancel'), icon: 'trash' as const, danger: true, disabled: !canCancel, onSelect: () => setCancelling(true) }]),
             ]}
           />
         }
@@ -755,7 +797,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
       <div className={`flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line ${pad}`}>
         {tabButton('chat', t('task.tabChat'))}
         {tabButton('changes', t('task.tabChanges'), changes?.files.length)}
-        {tabButton('terminal', t('task.tabTerminal'))}
+        {!remote && tabButton('terminal', t('task.tabTerminal'))}
         {tabButton('info', t('task.tabInfo'))}
         <span className="flex-1" />
         {openError && <span role="alert" className="text-[length:var(--fs2)] text-red">{openError}</span>}
@@ -769,7 +811,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
         {workspace?.mode === 'in_place' && workspace.status === 'active' && (
           <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={13} />{t('card.inPlace')}</span>
         )}
-        {device && (
+        {remote ? (
+          <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg2"><Icon name={platformIcon(remoteDevice?.platform ?? '')} size={13} />{deviceName}{remoteDevice && !remoteDevice.online && <span className="text-fg3">· {t('org.offlineState')}</span>}</span>
+        ) : device && (
           <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
         )}
       </div>
@@ -785,10 +829,10 @@ export function TaskPage({ taskId }: { taskId: string }) {
           // 批注发回会话：会话在等下一句话（或断开了、能重新接上）时才能发
           send={{
             can: !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
-            run: async (text) => (await host()).command('session.send', { sessionId: session!.id, text }),
+            run: async (text) => (await hostFor(taskId)).command('session.send', { sessionId: session!.id, text }),
           }}
         />
-      ) : tab === 'terminal' ? (
+      ) : tab === 'terminal' && !remote ? (
         <TerminalTab taskId={taskId} workspace={workspace} onOpenSystem={() => void openIn('terminal')} />
       ) : tab === 'info' ? (
         <InfoTab task={task} workspace={workspace} agentLabel={agentLabel} />
@@ -798,7 +842,17 @@ export function TaskPage({ taskId }: { taskId: string }) {
             <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
               {/* 准备中还没有会话：先把发出去的需求显示出来 */}
               {!items.length && task.status === 'preparing' && task.need && <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{task.need}</div>}
-              <Preparation task={task} />
+              {/* 别的设备上的任务：它现在卡在哪一步、为什么这里只能看 */}
+              {remote && undelivered && (
+                <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-3.5 py-3">
+                  <span className={undelivered === 'rejected' ? 'text-red' : 'text-fg2'}>
+                    {undelivered === 'rejected' ? t('task.deliveryRejected', { device: deviceName, reason: remote.reason }) : t(undelivered === 'outbox' ? 'task.deliveryOutbox' : undelivered === 'queued' ? 'task.deliveryQueued' : 'task.deliveryPending', { device: deviceName })}
+                  </span>
+                  {iCreated && <div><Button small onClick={() => void withdraw()}>{t('task.withdraw')}</Button></div>}
+                </div>
+              )}
+              {remote && !undelivered && !closed && !canOperate && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.remoteReadonly', { device: deviceName })}</p>}
+              <Preparation task={task} remote={!!remote} />
               {sections.map((sec, i) => {
                 // 每一段用它自己那个 agent 的名字和模型；最后一段的模型名能用上实时的模型列表
                 const latest = i === sections.length - 1;
@@ -820,14 +874,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
                       if (item.kind === 'user')
                         return (
                           <div key={item.id} className="flex max-w-[560px] flex-col items-end gap-1.5 self-end">
-                            {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} />)}</div>}
+                            {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} taskId={taskId} />)}</div>}
                             <div className="whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>
                           </div>
                         );
                       if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
                       if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
-                      if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={label} workspace={workspace} />;
-                      if (item.kind === 'question') return <QuestionCard key={item.id} item={item} />;
+                      if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={label} workspace={workspace} taskId={taskId} canAnswer={canAnswer} />;
+                      if (item.kind === 'question') return <QuestionCard key={item.id} item={item} taskId={taskId} canAnswer={canAnswer} />;
                       return null;
                     })}
                   </Fragment>
@@ -835,7 +889,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               })}
               {!items.length && problem && <p role="alert" className="m-0 text-red">{t('task.prepareFailed', { reason: problem })}</p>}
               {!items.length && !problem && notStarted && task.status === 'failed' && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
-              {!items.length && !problem && notStarted && task.status === 'backlog' && (
+              {!items.length && !problem && notStarted && task.status === 'backlog' && !undelivered && (
                 <div className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3.5 py-3">
                   <span className="font-semibold">{t('task.notStarted')}</span>
                   <span className="text-fg2">{t('task.notStartedBody', { agent: agentLabel })}</span>
@@ -855,7 +909,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 agentLabel={agentLabel}
                 initial={notStarted ? task.need : ''}
                 canSteer={agents.find((a) => a.id === session?.agent)?.steer}
-                canAttach={agentInfo?.images}
+                // 图片要先传到任务所在的那台设备上，别的设备上的任务先不支持
+                canAttach={!remote && agentInfo?.images}
+                blocked={blocked}
                 preparing={task.status === 'preparing'}
                 tuning={{
                   // 现在能换时才给其他 agent；还没开始的直接换（不发任何东西），开始了的弹出交接框确认

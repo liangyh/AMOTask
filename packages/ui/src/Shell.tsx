@@ -2,9 +2,10 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { host, inShell, isMac, keyHint, type UpdateInfo } from './host';
 import { t } from './i18n';
 import { useInbox } from './Inbox';
+import { ROLE, platformIcon } from './Org';
 import { remember } from './prefs';
 import { useStore } from './store';
-import { Button, Dot, Icon, deviceIcon, type IconName } from './ui';
+import { Button, Dot, Icon, Ring, deviceIcon, type IconName } from './ui';
 
 // 窗口外壳：侧栏 + 内容区，照设计稿的 shell()。
 // mac：侧栏从窗口顶到底，红绿灯嵌在侧栏左上角，内容区顶上是工具栏（标题在左，搜索和按钮在右）。
@@ -116,20 +117,33 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
   const connected = useStore((s) => s.connected);
   const archived = useStore((s) => s.archived);
   const inbox = useInbox().length;
+  const org = useStore((s) => s.org);
+  const deviceFilter = useStore((s) => s.deviceFilter);
+  const setDeviceFilter = useStore((s) => s.setDeviceFilter);
+  const inOrg = !!org?.org;
   const openTask = view.name === 'task' ? (tasks[view.taskId] ? 'board' : archived[view.taskId] ? 'archived' : 'board') : null;
-  const onBoard = (view.name === 'board' || openTask === 'board') && !projectFilter;
+  const onBoard = (view.name === 'board' || openTask === 'board') && !projectFilter && !deviceFilter;
   const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
   const pad = isMac ? 'px-2' : 'px-3';
 
   return (
     <>
-      {/* 还没加入组织：只有这台电脑上的东西 */}
-      <div className={`mb-1.5 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 font-semibold ${pad}`}>
-        <span aria-hidden="true" className="inline-flex size-5 items-center justify-center rounded-[5px] bg-bubble text-fg2"><Icon name={deviceIcon} size={13} /></span>
-        <span className="min-w-0 flex-1 truncate">{t('nav.local')}</span>
-      </div>
+      {inOrg ? (
+        // 在一个组织里：顶上是组织的名字，点了去「设备与成员」
+        <button type="button" title={t('org.navDevices')} onClick={() => open({ name: 'org' })} className={`no-drag mb-1.5 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 rounded-ctrl text-left font-semibold hover:bg-sel/60 ${pad}`}>
+          <span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] text-on-accent">{org!.org!.name.slice(0, 1)}</span>
+          <span className="min-w-0 flex-1 truncate">{org!.org!.name}</span>
+        </button>
+      ) : (
+        // 还没加入组织：只有这台电脑上的东西
+        <div className={`mb-1.5 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 font-semibold ${pad}`}>
+          <span aria-hidden="true" className="inline-flex size-5 items-center justify-center rounded-[5px] bg-bubble text-fg2"><Icon name={deviceIcon} size={13} /></span>
+          <span className="min-w-0 flex-1 truncate">{t('nav.local')}</span>
+        </div>
+      )}
       <NavItem icon="bell" label={t('nav.inbox')} active={view.name === 'inbox'} badge={inbox} onClick={() => open({ name: 'inbox' })} />
-      <NavItem icon="board" label={t('nav.board')} active={onBoard} onClick={() => setProjectFilter('')} />
+      <NavItem icon="board" label={t('nav.board')} active={onBoard} onClick={() => { setDeviceFilter(''); setProjectFilter(''); }} />
+      {inOrg && <NavItem icon="people" label={t('org.navDevices')} active={view.name === 'org'} onClick={() => open({ name: 'org' })} />}
       <div className={`mt-3 flex h-6 shrink-0 items-center justify-between text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>
         <span>{t('nav.projects')}</span>
         <button type="button" aria-label={t('nav.addProject')} title={t('nav.addProject')} onClick={onAddProject} className="inline-flex size-5 items-center justify-center rounded-[4px] text-fg3 hover:text-fg">
@@ -149,14 +163,52 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
         />
       ))}
       {!list.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
+      {/* 组织里的设备：点一台，看板只看它上面的任务 */}
+      {inOrg && (
+        <>
+          <div className={`mt-3 flex h-6 shrink-0 items-center text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>{t('org.navSection')}</div>
+          {org!.devices.map((d) => {
+            const mine = d.id === org!.me?.deviceId;
+            const key = mine ? 'local' : d.id;
+            return (
+              <NavItem
+                key={d.id}
+                icon={platformIcon(d.platform)}
+                label={mine ? `${d.name}（${t('org.thisDevice')}）` : d.name}
+                active={view.name === 'board' && deviceFilter === key}
+                trail={d.online ? <Dot className="bg-green-dot" /> : <Ring />}
+                title={t(d.online ? 'org.online' : 'org.offlineState')}
+                onClick={() => setDeviceFilter(deviceFilter === key ? '' : key)}
+              />
+            );
+          })}
+        </>
+      )}
       <div className="flex-[1_1_12px]" />
+      {/* 还没有组织：在这里创建或加入（Host 是旧版本、不认识组织时不显示） */}
+      {org && !inOrg && (
+        <button type="button" onClick={() => useStore.getState().setOrgDialog('join')} className={`mb-1.5 flex shrink-0 items-start gap-2 rounded-card border border-dashed border-line py-2 text-left text-[length:var(--fs2)] leading-[17px] text-fg3 hover:text-fg2 ${pad}`}>
+          <span className="mt-px flex"><Icon name="people" size={14} /></span>
+          <span>{t('org.hint')}</span>
+        </button>
+      )}
       <NavItem icon="archive" label={t('nav.archived')} active={view.name === 'archived' || openTask === 'archived'} onClick={() => open({ name: 'archived' })} />
       {/* 设置入口放在侧栏底部。mac 桌面应用里点了打开单独的设置窗口（应用菜单里的「设置…」⌘, 也行），别的情况在主窗口里打开 */}
       <NavItem icon="gear" label={t('nav.settings')} active={view.name === 'settings'} onClick={() => openSettings()} />
-      {/* 这台设备：名字和 Host 连没连上 */}
+      {/* 最底下：在组织里是我是谁、什么角色；不在组织里是这台设备的名字。右边的点是 Host 连没连上 */}
       <div className={`flex h-[calc(var(--nav-h)+8px)] shrink-0 items-center gap-2 ${pad}`} title={connected ? t('nav.hostOnline') : t('nav.hostOffline')}>
-        <span aria-hidden="true" className="inline-flex size-[22px] items-center justify-center rounded-full border border-line bg-raised text-fg2"><Icon name={deviceIcon} size={12} /></span>
-        <span className="min-w-0 flex-1 truncate text-fg2">{device?.name.replace(/\.local$/, '') ?? t('nav.thisDevice')}</span>
+        {inOrg && org!.me ? (
+          <>
+            <span aria-hidden="true" className="inline-flex size-[22px] items-center justify-center rounded-full border border-line bg-raised text-[11px] text-fg2">{org!.me.name.slice(0, 1)}</span>
+            <span className="min-w-0 flex-1 truncate text-fg2">{org!.me.name}</span>
+            <span className="whitespace-nowrap text-[length:var(--fs2)] text-fg3">{t(ROLE[org!.me.role])}</span>
+          </>
+        ) : (
+          <>
+            <span aria-hidden="true" className="inline-flex size-[22px] items-center justify-center rounded-full border border-line bg-raised text-fg2"><Icon name={deviceIcon} size={12} /></span>
+            <span className="min-w-0 flex-1 truncate text-fg2">{device?.name.replace(/\.local$/, '') ?? t('nav.thisDevice')}</span>
+          </>
+        )}
         <Dot className={connected ? 'bg-green-dot' : 'border border-fg3'} />
       </div>
     </>
@@ -218,6 +270,25 @@ function HostBanner() {
   return <div role="status" className="shrink-0 border-b border-amber-line bg-amber-soft px-4 py-1.5 text-[length:var(--fs2)] text-amber">{t('host.reconnecting')}</div>;
 }
 
+// 在组织里但连不上主机：说清楚哪些照常、哪些要等。刚打开和主机刚断的那一下不提示，过两秒还没连上再说
+function HubBanner() {
+  const org = useStore((s) => s.org);
+  const offline = !!org?.org && !org.connected;
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    if (!offline) return setShow(false);
+    const id = setTimeout(() => setShow(true), 2000);
+    return () => clearTimeout(id);
+  }, [offline]);
+  if (!show || !org) return null;
+  return (
+    <div role="status" className="shrink-0 border-b border-line bg-raised px-4 py-1.5 text-[length:var(--fs2)] text-fg2">
+      {t(org.isHost ? 'org.offlineHost' : 'org.offline')}
+      {org.outbox > 0 && <span className="text-fg"> {t('org.outbox', { n: org.outbox })}</span>}
+    </div>
+  );
+}
+
 // 应用更新过、后台的 Host 还是旧的：提示重启。由人来点，有任务在跑时写清楚会打断什么，不自动重启
 // 有新版本：桌面壳（正式版）去 GitHub 上查到的。点「去下载」打开发布页；「以后再说」这个版本就不再提
 function UpdateBanner() {
@@ -273,6 +344,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <UpdateBanner />
           <OutdatedBanner />
           <HostBanner />
+          <HubBanner />
           {children}
         </main>
       </div>
@@ -289,6 +361,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <UpdateBanner />
           <OutdatedBanner />
           <HostBanner />
+          <HubBanner />
           {children}
         </main>
       </div>

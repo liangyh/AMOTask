@@ -47,13 +47,16 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         if (p.projectId && !p.workspaceMode) {
           throw new CommandError('workspace_mode_required', '创建失败：选了项目的任务必须指明在哪里干活——「独立的 worktree」还是「直接在项目目录里」。');
         }
+        // 编号由发起方给的只有组织派来的任务：它在送到这台设备之前就得有编号。本机建的一律由这里生成
+        if (p.id && ctx.origin !== 'hub') throw new CommandError('invalid_payload', '任务编号只有组织派来的任务可以自带');
+        if (p.id && get(p.id)) throw new CommandError('exists', '这个任务已经在这台设备上了');
         const now = Date.now();
         // 只给了标题的任务没有需求：等发起人在任务里写
         const need = p.need?.trim() ?? '';
         // 编号接着最大的往下数，归档的也算，不会重复
         const number = (k.db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM tasks').get() as { n: number }).n;
         const task: Task = {
-          id: newId('task'), title: p.title?.trim() || titleOf(need), need, status: 'backlog',
+          id: p.id ?? newId('task'), title: p.title?.trim() || titleOf(need), need, status: 'backlog',
           agent: p.agent ?? opts.defaultAgent, projectId: p.projectId ?? null,
           workspaceMode: p.projectId ? p.workspaceMode! : null,
           baseBranch: p.projectId && p.workspaceMode === 'worktree' ? (p.baseBranch ?? null) : null, archived: false, number, createdAt: now, updatedAt: now,

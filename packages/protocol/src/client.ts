@@ -1,6 +1,6 @@
 import type { CommandResult, EventEnvelope, Origin } from './envelope';
 import { newId } from './envelope';
-import type { CommandPayload, CommandType, QueryParams, QueryResult, QueryType } from './messages';
+import type { CommandData, CommandPayload, CommandType, QueryParams, QueryResult, QueryType } from './messages';
 
 // 入口用的最小客户端：发命令、查询、订阅事件。
 // 只用全局的 fetch 和 WebSocket，浏览器、Electron 渲染进程、Node 24 都能直接用。
@@ -17,7 +17,13 @@ export interface QueryResponse<T extends QueryType> {
   seq: number; // 回答时事件日志的最新序号，之后从它开始订阅就不会漏事件
 }
 
-export class HostClient {
+// 界面对一个任务能做的事：发命令、做查询。本机的任务直接找 Host；别的设备上的任务经主机转过去（RemoteClient）
+export interface TaskHost {
+  command<T extends CommandType>(type: T, payload: CommandPayload<T>): Promise<CommandResult<T>>;
+  query<T extends QueryType>(type: T, params: QueryParams<T>): Promise<QueryResponse<T>>;
+}
+
+export class HostClient implements TaskHost {
   constructor(private readonly addr: HostAddress, private readonly origin: LocalOrigin) {}
 
   private async post(path: string, body: unknown): Promise<unknown> {
@@ -72,5 +78,20 @@ export class HostClient {
       if (timer) clearTimeout(timer);
       ws?.close();
     };
+  }
+}
+
+// 另一台设备上的任务：同样的命令和查询，包成 org.relay、org.remoteQuery 交给本机的 Host，由它经主机转给那台设备
+export class RemoteClient implements TaskHost {
+  constructor(private readonly host: HostClient, readonly deviceId: string) {}
+
+  async command<T extends CommandType>(type: T, payload: CommandPayload<T>): Promise<CommandResult<T>> {
+    const r = await this.host.command('org.relay', { deviceId: this.deviceId, type, payload });
+    return r.ok ? { ok: true, data: r.data as CommandData<T> } : r;
+  }
+
+  async query<T extends QueryType>(type: T, params: QueryParams<T>): Promise<QueryResponse<T>> {
+    const r = await this.host.query('org.remoteQuery', { deviceId: this.deviceId, type, params });
+    return { data: r.data as QueryResult<T>, seq: r.seq };
   }
 }
