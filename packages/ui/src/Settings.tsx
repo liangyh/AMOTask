@@ -160,6 +160,7 @@ function MacPane() {
                 {row(t('settings.startup'), <div className="flex flex-col gap-0.5">{tick(t('settings.openAtLogin'), prefs.openAtLogin, (v) => setPref('openAtLogin', v), !prefs.canOpenAtLogin)}{!prefs.canOpenAtLogin && <span className="text-[length:var(--fs2)] text-fg3">{t('settings.openAtLoginDev')}</span>}</div>)}
                 {row(t('settings.onClose'), <div className="flex flex-col gap-0.5">{tick(t('settings.keepInMenuBar'), prefs.keepInTray, (v) => setPref('keepInTray', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.quitHint')}</span></div>)}
                 {row(t('settings.notify'), <div className="flex flex-col gap-0.5">{tick(t('settings.notifyTick'), prefs.notify, (v) => setPref('notify', v))}<span className="text-[length:var(--fs2)] text-fg3">{t('settings.notifyHint')}</span></div>)}
+                {row(t('settings.updates'), <div className="flex flex-col gap-0.5">{tick(t('settings.updatesTick'), prefs.checkUpdates, (v) => setPref('checkUpdates', v), !prefs.canCheckUpdates)}<span className="text-[length:var(--fs2)] text-fg3">{prefs.canCheckUpdates ? t('settings.updatesHint') : t('settings.updatesDev')}</span></div>)}
               </>
             )}
             {row(t('settings.tools'), <Detected show="tools" />, true)}
@@ -243,6 +244,7 @@ function WinPage() {
             {group(t('settings.general'))}
             {card('up', t('settings.openAtLoginWin'), prefs.canOpenAtLogin ? t('settings.openAtLoginWinHint') : t('settings.openAtLoginDev'), toggle(prefs.openAtLogin, (v) => setPref('openAtLogin', v), t('settings.openAtLoginWin'), !prefs.canOpenAtLogin))}
             {card('bell', t('settings.notify'), t('settings.notifyHint'), toggle(prefs.notify, (v) => setPref('notify', v), t('settings.notify')))}
+            {card('up', t('settings.updates'), prefs.canCheckUpdates ? t('settings.updatesHint') : t('settings.updatesDev'), toggle(prefs.checkUpdates, (v) => setPref('checkUpdates', v), t('settings.updates'), !prefs.canCheckUpdates))}
             {card('x', t('settings.onCloseWin'), t('settings.onCloseWinHint'), (
               <Popup
                 label={t('settings.onCloseWin')}

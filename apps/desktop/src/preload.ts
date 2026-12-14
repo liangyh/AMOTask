@@ -17,7 +17,13 @@ contextBridge.exposeInMainWorld('amotask', {
   // 正在跑的 Host 是不是旧版本；换成这个应用自带的版本
   hostStatus: () => ipcRenderer.invoke('amotask:hostStatus'),
   restartHost: () => ipcRenderer.invoke('amotask:restartHost'),
-  // 桌面壳自己的设置：开机启动、关掉窗口后留不留在托盘
+  // 有没有新版本（正式版才查）；打开下载页；查到新版本时通知
+  updateStatus: () => ipcRenderer.invoke('amotask:updateStatus'),
+  openUpdate: () => ipcRenderer.invoke('amotask:openUpdate'),
+  onUpdate: (cb: (u: { version: string; current: string; url: string }) => void) => {
+    ipcRenderer.on('amotask:update', (_e, u: { version: string; current: string; url: string }) => cb(u));
+  },
+  // 桌面壳自己的设置：开机启动、关掉窗口后留不留在托盘、发不发通知、查不查新版本
   getShellPrefs: () => ipcRenderer.invoke('amotask:getShellPrefs'),
   setShellPref: (key: string, value: boolean) => ipcRenderer.invoke('amotask:setShellPref', key, value),
   // 点了系统通知：打开那个任务

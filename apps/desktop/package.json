@@ -33,15 +33,32 @@
     },
     "mac": {
       "target": [
-        "dmg"
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "artifactName": "AMOTask-${version}-mac-${arch}.${ext}"
     },
     "win": {
       "target": [
-        "nsis"
-      ]
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "AMOTask-${version}-windows-setup.${ext}"
     },
-    "electronDist": "../../node_modules/electron/dist"
+    "dmg": {
+      "title": "AMOTask ${version}"
+    }
   }
 }

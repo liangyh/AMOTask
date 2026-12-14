@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { host, inShell, isMac, keyHint } from './host';
+import { host, inShell, isMac, keyHint, type UpdateInfo } from './host';
 import { t } from './i18n';
 import { useInbox } from './Inbox';
+import { remember } from './prefs';
 import { useStore } from './store';
 import { Button, Dot, Icon, deviceIcon, type IconName } from './ui';
 
@@ -218,6 +219,23 @@ function HostBanner() {
 }
 
 // 应用更新过、后台的 Host 还是旧的：提示重启。由人来点，有任务在跑时写清楚会打断什么，不自动重启
+// 有新版本：桌面壳（正式版）去 GitHub 上查到的。点「去下载」打开发布页；「以后再说」这个版本就不再提
+function UpdateBanner() {
+  const [info, setInfo] = useState<UpdateInfo | null>(null);
+  useEffect(() => {
+    void window.amotask?.updateStatus?.().then(setInfo, () => {});
+    window.amotask?.onUpdate?.(setInfo);
+  }, []);
+  if (!info || remember.get('skipUpdate') === info.version) return null;
+  return (
+    <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-accent-soft px-4 py-1.5 text-[length:var(--fs2)]">
+      <span className="min-w-0 flex-1">{t('update.available', { version: info.version, current: info.current })}</span>
+      <Button small kind="ghost" onClick={() => { remember.set('skipUpdate', info.version); setInfo(null); }}>{t('update.later')}</Button>
+      <Button small kind="primary" onClick={() => void window.amotask?.openUpdate?.()}>{t('update.download')}</Button>
+    </div>
+  );
+}
+
 function OutdatedBanner() {
   const tasks = useStore((s) => s.tasks);
   const [outdated, setOutdated] = useState(false);
@@ -252,6 +270,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <Sidebar onAddProject={onAddProject} />
         </nav>
         <main className="flex min-w-0 flex-1 flex-col">
+          <UpdateBanner />
           <OutdatedBanner />
           <HostBanner />
           {children}
@@ -267,6 +286,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <Sidebar onAddProject={onAddProject} />
         </nav>
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[8px] border-l border-t border-line bg-window">
+          <UpdateBanner />
           <OutdatedBanner />
           <HostBanner />
           {children}

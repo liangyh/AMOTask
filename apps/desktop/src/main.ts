@@ -16,8 +16,10 @@ const here = import.meta.dirname;
 const mac = process.platform === 'darwin';
 // 开发时数据放在仓库的 .data 里，不碰正式的数据目录
 const dataDir = resolve(process.env.AMOTASK_DATA_DIR ?? (app.isPackaged ? defaultDataDir() : join(here, '..', '..', '..', '.data')));
-// 特意指定了数据目录（开发、测试）时，桌面壳自己的数据也跟着分开，这样它和正常打开的那个互不干扰，可以同时开着
-if (process.env.AMOTASK_DATA_DIR) app.setPath('userData', join(dataDir, 'shell'));
+// 桌面壳自己的数据（Chromium 的缓存、外观和托盘的设置）放在数据目录下的 shell 里：
+// 不然正式版里它默认的目录和 Host 的数据目录是同一个文件夹，会混在一起；
+// 特意指定了数据目录（开发、测试）时也跟着分开，这样它和正常打开的那个互不干扰，可以同时开着
+app.setPath('userData', join(dataDir, 'shell'));
 
 // 外观的选择记在桌面壳这边一份，下次启动时窗口一出来就是对的颜色
 const themeFile = () => join(app.getPath('userData'), 'appearance.json');
@@ -35,18 +37,20 @@ function loadTheme() {
 const prefsFile = () => join(app.getPath('userData'), 'prefs.json');
 let keepInTray = true;
 let notify = true; // 有事等人处理时发系统通知
+let checkUpdates = true; // 正式版定时去看有没有新版本
 function loadPrefs() {
   try {
-    const p = JSON.parse(readFileSync(prefsFile(), 'utf8')) as { keepInTray?: boolean; notify?: boolean };
+    const p = JSON.parse(readFileSync(prefsFile(), 'utf8')) as { keepInTray?: boolean; notify?: boolean; checkUpdates?: boolean };
     if (typeof p.keepInTray === 'boolean') keepInTray = p.keepInTray;
     if (typeof p.notify === 'boolean') notify = p.notify;
+    if (typeof p.checkUpdates === 'boolean') checkUpdates = p.checkUpdates;
   } catch {
     // 没存过就用默认的：留在托盘
   }
 }
 function savePrefs() {
   try {
-    writeFileSync(prefsFile(), JSON.stringify({ keepInTray, notify }));
+    writeFileSync(prefsFile(), JSON.stringify({ keepInTray, notify, checkUpdates }));
   } catch {
     // 存不下来不影响这一次
   }
@@ -62,6 +66,37 @@ const build = createHash('sha256').update(readFileSync(join(here, 'host.mjs'))).
 const hostOutdated = () => readHostFile(dataDir)?.build !== build;
 let tray: Tray | null = null;
 let waiting = 0; // 有几个任务在等人处理
+
+// 新版本提示：只在正式版里查。去 GitHub 上看最新发布的版本（只是一次普通的网页请求，不带任何个人信息），
+// 比现在的新就告诉界面，人点了才打开下载页。还没有签名证书，mac 上没法自动安装更新，所以只提示
+const RELEASES_API = 'https://api.github.com/repos/liangyh/AMOTask/releases/latest';
+let update: { version: string; current: string; url: string } | null = null;
+// 比版本号：主.次.修订逐个比；相同时正式版比预发布版新
+function newer(a: string, b: string): boolean {
+  const parse = (v: string) => {
+    const [core = '', pre] = v.split('-', 2);
+    return { nums: core.split('.').map((n) => Number(n) || 0), pre: !!pre };
+  };
+  const x = parse(a);
+  const y = parse(b);
+  for (let i = 0; i < 3; i++) if ((x.nums[i] ?? 0) !== (y.nums[i] ?? 0)) return (x.nums[i] ?? 0) > (y.nums[i] ?? 0);
+  return !x.pre && y.pre;
+}
+async function checkUpdate() {
+  if (!app.isPackaged || !checkUpdates) return;
+  try {
+    const r = await fetch(RELEASES_API, { headers: { accept: 'application/vnd.github+json', 'user-agent': `AMOTask/${app.getVersion()}` }, signal: AbortSignal.timeout(15_000) });
+    if (!r.ok) return;
+    const j = (await r.json()) as { tag_name?: unknown; html_url?: unknown };
+    const version = typeof j.tag_name === 'string' ? j.tag_name.replace(/^v/, '') : '';
+    const url = typeof j.html_url === 'string' && j.html_url.startsWith('https://github.com/') ? j.html_url : '';
+    if (!version || !url || !newer(version, app.getVersion())) return;
+    update = { version, current: app.getVersion(), url };
+    for (const w of [win, settingsWin]) w?.webContents.send('amotask:update', update);
+  } catch {
+    // 没网、GitHub 连不上：下次再查
+  }
+}
 
 // 把窗口叫到前面；窗口关掉了就重新开一个
 function showWindow(): BrowserWindow | null {
@@ -485,14 +520,25 @@ else {
   // 正在跑的 Host 是不是旧版本（应用更新过、Host 还是之前起的那个）
   ipcMain.handle('amotask:hostStatus', () => ({ outdated: hostOutdated() }));
   ipcMain.handle('amotask:restartHost', () => restartHost());
+  // 有没有新版本；打开下载页（只认 GitHub 上的发布页）
+  ipcMain.handle('amotask:updateStatus', () => update);
+  ipcMain.handle('amotask:openUpdate', () => {
+    if (update?.url.startsWith('https://github.com/')) void shell.openExternal(update.url);
+  });
   // 开机启动只在装好的正式版里能设：开发时设了，系统会把开发用的 Electron 登记成开机启动
-  ipcMain.handle('amotask:getShellPrefs', () => ({ openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, canOpenAtLogin: app.isPackaged, keepInTray, notify }));
+  ipcMain.handle('amotask:getShellPrefs', () => ({ openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, canOpenAtLogin: app.isPackaged, keepInTray, notify, checkUpdates, canCheckUpdates: app.isPackaged }));
   ipcMain.handle('amotask:setShellPref', (_e, key: unknown, value: unknown) => {
     if (typeof value !== 'boolean') return;
     if (key === 'openAtLogin' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: value });
     if (key === 'notify') {
       notify = value;
       savePrefs();
+    }
+    if (key === 'checkUpdates') {
+      checkUpdates = value;
+      savePrefs();
+      if (value) void checkUpdate();
+      else update = null;
     }
     if (key === 'keepInTray') {
       keepInTray = value;
@@ -542,6 +588,9 @@ else {
     app.on('activate', () => {
       if (!win && hostAddr) createWindow(hostAddr);
     });
+    // 启动一会儿后查一次新版本，之后每 6 小时查一次
+    setTimeout(() => void checkUpdate(), 10_000).unref();
+    setInterval(() => void checkUpdate(), 6 * 3600_000).unref();
   });
 
   // 关掉所有窗口：应用留在托盘里（mac 上还留在程序坞），从托盘菜单里可以重新打开窗口或退出，Host 照常运行。

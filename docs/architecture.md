@@ -126,7 +126,7 @@ AMO Studio（`AgentMonitorOverlay`，MIT，14 个包，TypeScript 约 18 万行�
 | 身份 | 邀请码加每台设备一对 Ed25519 密钥，加入时只填名字，不设密码 | 邀请码里带主机的密钥指纹，设备据此确认连的是对的主机。Hub 独立部署到公网时再启用密码或单点登录 |
 | 密钥存放 | Electron `safeStorage`（macOS 钥匙串、Windows DPAPI） | 无界面 Host 用系统凭据库的命令行接口 |
 | 测试 | vitest、Playwright（驱动 Electron） | testkit 里放假 agent、假 Hub、临时 git 仓库 |
-| CI 与发布 | GitHub Actions（windows-latest、macos-latest 矩阵），electron-updater | macOS 需要 Developer ID 签名和公证，Windows 需要代码签名证书 |
+| CI 与发布 | GitHub Actions（windows-latest、macos-latest 矩阵）；推送版本号 tag 时打包发布到 GitHub Releases | 现在没有证书：mac 用临时签名，应用里只提示新版本、不自动安装（D24）。买了证书后再上 Developer ID 签名和公证、Windows 代码签名、electron-updater 自动更新 |
 
 ## 5. 架构设计
 

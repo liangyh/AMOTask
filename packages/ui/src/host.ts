@@ -4,7 +4,8 @@ import { HostClient, type HostAddress } from '@amotask/protocol';
 // 界面只通过这个客户端和 Host 打交道：发命令、查询、订阅事件。
 
 // 只有桌面壳才有的设置：开机启动、关掉窗口后留在托盘
-export interface ShellPrefs { openAtLogin: boolean; canOpenAtLogin: boolean; keepInTray: boolean; notify: boolean }
+export interface ShellPrefs { openAtLogin: boolean; canOpenAtLogin: boolean; keepInTray: boolean; notify: boolean; checkUpdates: boolean; canCheckUpdates: boolean }
+export interface UpdateInfo { version: string; current: string; url: string }
 
 declare global {
   interface Window {
@@ -25,6 +26,9 @@ declare global {
       revealDataDir?(): Promise<void>; // 在访达或资源管理器里打开数据目录
       hostStatus?(): Promise<{ outdated: boolean }>; // 正在跑的 Host 是不是旧版本
       restartHost?(): Promise<void>; // 换成应用自带的 Host，窗口会重新加载
+      updateStatus?(): Promise<UpdateInfo | null>; // 有没有新版本（正式版才查）
+      openUpdate?(): Promise<void>; // 打开新版本的下载页
+      onUpdate?(cb: (u: UpdateInfo) => void): void;
       getShellPrefs?(): Promise<ShellPrefs>;
       setShellPref?<K extends keyof ShellPrefs>(key: K, value: ShellPrefs[K]): Promise<void>;
     };

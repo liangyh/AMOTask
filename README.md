@@ -51,6 +51,10 @@ M1（单机闭环）的功能做完了，Windows 真机还没验证。完整的�
 另外内置了一个演示 agent，按固定剧本走一遍，不调用任何模型，没装任何 agent 时也能把流程走通。
 组织和组网在 M3。
 
+## 下载安装
+
+不想从源码运行的话，到 [GitHub Releases](https://github.com/liangyh/AMOTask/releases) 下载安装包。安装包还没有正式签名，第一次打开要在系统里放行一次，步骤见 [docs/install.md](docs/install.md)。
+
 ## 运行
 
 需要 Node 24 或更新的版本。
@@ -78,7 +82,7 @@ npm run cli -- stop --data .data
 | `npm run verify` | 类型检查、依赖规则检查、测试、构建 |
 | `npm test` | 只跑测试 |
 | `npm run check:deps` | 只查依赖规则 |
-| `npm run package` | 打安装包到 `release/`（目前不签名） |
+| `npm run package` | 打安装包到 `release/`：mac 出 Apple 芯片和 Intel 两个 dmg，Windows 出安装程序。还没有证书，mac 用临时签名；第一次打包会下载对应的 Electron |
 | `npm run release:version -- 0.1.0` | 改版本号（根目录、桌面应用、锁文件） |
 
 ## 发布
