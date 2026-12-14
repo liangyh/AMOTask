@@ -6,7 +6,7 @@ import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModelChoice, type StartOptions } from './types';
-import { compareVersions, EFFORT_LEVELS, isRepo, shellPath, subdirs } from './util';
+import { compareVersions, EFFORT_LEVELS, isRepo, runInTerminal, subdirs } from './util';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -248,7 +248,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
         ?? (config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined);
       const desktop = exe === desktopClaude();
       // 没登录时 detail 说清楚怎么登录，界面直接显示它。用的是桌面版自带的程序时，终端里没有 claude 这个命令，给完整路径
-      const howToLogin = desktop ? `在终端里运行 ${shellPath(exe)} auth login 登录一次，再重启 AMOTask` : '在终端里运行 claude 登录一次，再重启 AMOTask';
+      const howToLogin = desktop ? `${runInTerminal(exe, 'auth login')} 登录一次，再重启 AMOTask` : '在终端里运行 claude 登录一次，再重启 AMOTask';
       const source = desktop ? `Claude 桌面版自带的 Claude Code（${exe}）` : `本机的 Claude Code（${exe}）`;
       return { installed: true, version, ...(login ? { login } : {}), detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },

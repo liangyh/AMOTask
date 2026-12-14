@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModeChoice, type ModelChoice, type StartOptions } from './types';
-import { EFFORT_LEVELS, findProgram, firstLine, isRepo, shellPath, stripAnsi, subdirs } from './util';
+import { EFFORT_LEVELS, findProgram, firstLine, isRepo, runInTerminal, stripAnsi, subdirs } from './util';
 
 // Codex 适配器：驱动本机装好的 Codex（`codex app-server`，Codex 自己的桌面版和编辑器插件用的也是它），用的是用户自己的登录。
 // 通信是一行一条的 JSON-RPC：我们发请求（开线程、开一轮、插话、中断），Codex 发通知（消息、工具调用、一轮结束），
@@ -443,7 +443,7 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
       // 用的是 ChatGPT 桌面版自带的程序时，终端里没有 codex 这个命令：让人在桌面版里登录，或者给完整路径
       const desktop = exe === desktopCodex();
       const app = process.platform === 'win32' ? 'Codex 桌面版' : 'ChatGPT 桌面版';
-      const howToLogin = desktop ? `在${app}里登录 Codex，或者在终端里运行 ${shellPath(exe)} login 登录一次，再重启 AMOTask` : '在终端里运行 codex login 登录一次，再重启 AMOTask';
+      const howToLogin = desktop ? `在${app}里登录 Codex，或者${runInTerminal(exe, 'login')} 登录一次，再重启 AMOTask` : '在终端里运行 codex login 登录一次，再重启 AMOTask';
       const source = desktop ? `${app}自带的 Codex（${exe}）` : `本机的 Codex（${exe}）`;
       return { installed: true, ...(ver ? { version: ver } : {}), login, detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },

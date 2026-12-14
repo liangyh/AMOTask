@@ -52,6 +52,11 @@ export function compareVersions(a: string, b: string): number {
 export const shellPath = (p: string, platform = process.platform) =>
   platform === 'win32' ? `& '${p.replace(/'/g, `''`)}'` : /^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`;
 
+// 「在哪里运行哪条命令」的说法，给没登录时的提示用。exe 是完整路径，args 是跟在后面的参数。
+// Windows 上 shellPath 写的是 PowerShell 的语法（cmd 不认 &），所以要写明在 PowerShell 里运行
+export const runInTerminal = (exe: string, args: string, platform = process.platform) =>
+  `在${platform === 'win32' ? ' PowerShell ' : '终端'}里运行 ${shellPath(exe, platform)} ${args}`;
+
 // 列出目录里的子目录名，读不到给空
 export function subdirs(dir: string): string[] {
   try {

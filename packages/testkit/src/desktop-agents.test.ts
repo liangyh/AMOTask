@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, parseClaudeAuthStatus } from '@amotask/agent-adapters';
+import { findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, parseClaudeAuthStatus, runInTerminal, shellPath } from '@amotask/agent-adapters';
 
 // 只装了桌面版的电脑：Claude 桌面版和 ChatGPT 桌面版里各自带着完整的命令行程序。
 // 照它们在 macOS 上的目录结构，在临时目录里摆一份空文件，看适配器能不能找到对的那个。
@@ -129,4 +129,16 @@ test('Windows 上 Codex 桌面版自带的 Codex：%LOCALAPPDATA%\\OpenAI\\Codex
   utimesSync(older, new Date('2026-12-01'), new Date('2026-12-01'));
   utimesSync(newer, new Date('2026-12-10'), new Date('2026-12-10'));
   expect(findWindowsDesktopCodex(env)).toBe(newer);
+});
+
+test('没登录时给的命令：mac 上路径有空格才加单引号；Windows 上按 PowerShell 写，并写明在 PowerShell 里运行', () => {
+  expect(shellPath('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex', 'darwin')).toBe('/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex');
+  expect(shellPath('/Users/a/Library/Application Support/Claude/claude', 'darwin')).toBe(`'/Users/a/Library/Application Support/Claude/claude'`);
+  expect(shellPath(`/tmp/it's/claude`, 'darwin')).toBe(`'/tmp/it'\\''s/claude'`);
+  // PowerShell：加了引号的路径前面要有 & 才会被当成命令；单引号里的单引号写两遍
+  expect(shellPath('C:\\Users\\a\\AppData\\Local\\Claude-Data\\claude.exe', 'win32')).toBe(`& 'C:\\Users\\a\\AppData\\Local\\Claude-Data\\claude.exe'`);
+  expect(shellPath(`C:\\Users\\O'Brien\\codex.exe`, 'win32')).toBe(`& 'C:\\Users\\O''Brien\\codex.exe'`);
+
+  expect(runInTerminal('/Users/a/Library/Application Support/Claude/claude', 'auth login', 'darwin')).toBe(`在终端里运行 '/Users/a/Library/Application Support/Claude/claude' auth login`);
+  expect(runInTerminal('C:\\x\\codex.exe', 'login', 'win32')).toBe(`在 PowerShell 里运行 & 'C:\\x\\codex.exe' login`);
 });
