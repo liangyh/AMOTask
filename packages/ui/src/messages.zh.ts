@@ -234,6 +234,7 @@ export const zh = {
   'composer.retry': '再试一次',
   'composer.sendAndStart': '发送并开始',
   'composer.sendHint': '回车发送，{key} 换行',
+  'composer.newlineHint': '{key} 换行',
   'composer.send': '发送',
   'composer.model': '用哪个模型',
   'composer.attach': '附上图片',

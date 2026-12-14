@@ -489,18 +489,15 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           {tuning && tuning.efforts.length > 1 && !closed && (
             <Popup small label={t('composer.effort')} title={tuning.efforts.find((m) => m.id === tuning.effort)?.description} value={tuning.effort} onChange={tuning.onEffort} options={tuning.efforts.map((m) => ({ value: m.id, label: m.label }))} />
           )}
-          <span className="flex-1" />
+          {/* 中间的空当里写怎么发送和换行：它占的是剩下的地方，放不下就自己缩掉，不把发送按钮挤到下一行 */}
+          <span className="min-w-0 flex-1 truncate text-right text-[length:var(--fs3)] text-fg3">
+            {working && !steering ? '' : onStart ? t('composer.newlineHint', { key: keyHint('newline') }) : t('composer.sendHint', { key: keyHint('newline') })}
+          </span>
           {working && !blocked && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
           {working && !steering ? null : onStart ? (
-            <>
-              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('newline') })}</span>
-              <Button kind="primary" hint={keyHint('send')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
-            </>
+            <Button kind="primary" hint={keyHint('send')} disabled={!canType || !text.trim()} onClick={() => void send()} className="ml-auto">{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
           ) : (
-            <>
-              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('newline') })}</span>
-              <IconButton icon="up" label={t('composer.send')} filled disabled={!canType || !text.trim()} onClick={() => void send()} className={text.trim() && canType ? '!bg-accent !text-on-accent' : ''} />
-            </>
+            <IconButton icon="up" label={t('composer.send')} filled disabled={!canType || !text.trim()} onClick={() => void send()} className={`ml-auto ${text.trim() && canType ? '!bg-accent !text-on-accent' : ''}`} />
           )}
         </div>
       </div>
@@ -749,8 +746,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   };
   // 换 agent：还没开始的只是换一个；开始了的要在进行中、等你处理、待审阅或失败时，换成另一个装好的 agent 接着做
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
-  // 别的设备上的任务先不提供换 agent
-  const canSwitch = !remote && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  // 别的设备上的任务：能操作它的人（发起人、那台设备的主人）都能换，换成那台设备上装好的 agent；让不让由那台设备把关
+  const canSwitch = (!remote || !blocked) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
   const pad = isMac ? 'px-4' : 'px-5';
@@ -960,7 +957,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
 function SwitchAgent({ task, workspace, changes, fromLabel, notStarted, running, initialTo = '', onClose }: {
   task: Task; workspace: Workspace | null; changes: Changes | null; fromLabel: string; notStarted: boolean; running: boolean; initialTo?: string; onClose(): void;
 }) {
-  const agents = useStore((s) => s.agents);
+  // 任务在别的设备上时，能换成的是那台设备上的 agent，命令也经主机转过去
+  const agents = useAgentsFor(task.id);
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
   const [to, setTo] = useState(others.some((a) => a.id === initialTo) ? initialTo : (others[0]?.id ?? ''));
   const toLabel = others.find((a) => a.id === to)?.label ?? to;
@@ -976,7 +974,7 @@ function SwitchAgent({ task, workspace, changes, fromLabel, notStarted, running,
   const [error, setError] = useState<string | null>(null);
   const confirm = async () => {
     setBusy(true);
-    const r = await (await host()).command('run.switchAgent', { taskId: task.id, agent: to, ...(notStarted ? {} : { prompt }) });
+    const r = await (await hostFor(task.id)).command('run.switchAgent', { taskId: task.id, agent: to, ...(notStarted ? {} : { prompt }) });
     setBusy(false);
     if (!r.ok) return setError(r.message);
     onClose();

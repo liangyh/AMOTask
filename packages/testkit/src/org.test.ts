@@ -8,6 +8,7 @@ import { openDb } from '@amotask/kernel';
 import { RemoteClient, type CommandResult, type DeviceReport, type OrgState } from '@amotask/protocol';
 import { newIdentity } from '@amotask/protocol/node';
 import { applyHub, connectHub, discoverHubs, sweepTargets } from '@amotask/transports';
+import { EventQueue, createFakeAdapter, type AgentAdapter, type AgentEvent } from '@amotask/agent-adapters';
 import { createTestHost, type TestHost } from './index';
 
 // M3 组网：几台真的 Host（各有各的数据目录），在回环地址上用真的连接组成一个组织。
@@ -460,6 +461,59 @@ test('设备策略把关：不相干的人动不了别人的任务，权限模�
   // 甲放弃第二个：乙那边的任务标为已取消
   expect(await onB.command('run.cancel', { taskId: second })).toMatchObject({ ok: true });
   await until('第二个已取消', async () => (await orgTask(a, second))?.task.status === 'cancelled');
+});
+
+test('换 agent：能操作任务的人（发起人、设备主人）都能给别的设备上的任务换，不相干的人不行', async () => {
+  // 乙的电脑上装了两个 agent
+  const second: AgentAdapter = {
+    id: 'second', label: '第二个 agent',
+    capabilities: { needsProject: false, questions: false, resume: false, steer: false },
+    probe: async () => ({ installed: true }),
+    async start() {
+      const q = new EventQueue<AgentEvent>();
+      q.push({ type: 'message', ref: 'm1', text: '第二个 agent 接手了', done: true });
+      q.push({ type: 'turn', outcome: 'done' });
+      return { events: q, send: async () => {}, respond: async () => {}, answer: async () => {}, interrupt: async () => {}, dispose: async () => q.end() };
+    },
+  };
+  const a = await boot();
+  const b = await createTestHost({ adapters: [createFakeAdapter({ delayMs: 0 }), second] });
+  hosts.push(b);
+  const c = await boot();
+  const org = await found(a);
+  await must(joinOrg(b, org, '林夏'));
+  await must(joinOrg(c, org, '周衡'));
+  await allow(b);
+  const bId = (await stateOf(b)).me!.deviceId;
+  await until('甲看到乙的两个 agent', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.agents.filter((x) => x.installed).length === 2);
+  const onB = new RemoteClient(a.client, bId);
+
+  const { taskId } = await must<{ taskId: string }>(a.client.command('org.dispatch', { deviceId: bId, title: '换个 agent 试试', agent: 'fake' }));
+  await until('送达', async () => (await orgTask(a, taskId))?.delivery === 'delivered');
+  // 不相干的丙换不了
+  expect(await new RemoteClient(c.client, bId).command('run.switchAgent', { taskId, agent: 'second' })).toMatchObject({ ok: false, code: 'not_permitted' });
+  // 乙的电脑上没有的 agent 换不了
+  expect(await onB.command('run.switchAgent', { taskId, agent: 'nope' })).toMatchObject({ ok: false, code: 'unknown_agent' });
+  // 发起人甲在任务还没开始时换：只是换一个，什么都不发
+  expect(await onB.command('run.switchAgent', { taskId, agent: 'second' })).toEqual({ ok: true, data: {} });
+  await until('任务板上显示换了', async () => (await orgTask(a, taskId))?.task.agent === 'second');
+  expect((await b.client.query('session.byTask', { taskId })).data).toEqual([]);
+
+  // 开始之后，发起人再换回去：要带交接的话，新的 agent 在乙那里接着做
+  await must(onB.command('run.start', { taskId, prompt: '先让第二个 agent 做' }));
+  await until('第二个 agent 做完一轮', async () => (await orgTask(a, taskId))?.task.status === 'in_review');
+  expect(await onB.command('run.switchAgent', { taskId, agent: 'fake' })).toMatchObject({ ok: false, code: 'no_prompt' });
+  expect(await onB.command('run.switchAgent', { taskId, agent: 'fake', prompt: '接着前面的做' })).toEqual({ ok: true, data: {} });
+  await until('换回了演示 agent，又在干活', async () => {
+    const t = await orgTask(a, taskId);
+    return t?.task.agent === 'fake' && ['running', 'needs_input'].includes(t.task.status);
+  });
+  const sessions = (await onB.query('session.byTask', { taskId })).data;
+  expect(sessions.map((x) => x.agent)).toEqual(['second', 'fake']);
+  // 设备主人乙在自己电脑上当然也能换
+  expect(await b.client.command('run.switchAgent', { taskId, agent: 'second', prompt: '主人换回来' })).toEqual({ ok: true, data: {} });
+  // 审计里记着是谁换的
+  await until('审计里有换 agent 的记录', async () => (await a.client.query('org.audit', {})).data.some((x) => x.action === 'run.switchAgent' && x.memberName === '陈屿'));
 });
 
 test('自己的另一台设备：申请后由自己认领，算在自己名下，直接就能派', async () => {
