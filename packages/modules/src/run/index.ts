@@ -1,5 +1,5 @@
 import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
-import type { CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Item, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
+import type { AgentInfo, CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Item, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
 // 它不直接调 task、project、workspace 和 session，只做三件事：听事件、查公开的查询、发命令。
@@ -155,6 +155,44 @@ export function runModule(): Module {
         if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
         return {};
       });
+
+      // 换个 agent 接着做（D22）。新的 agent 看不到前面的对话，交接的话由界面写好、人可以改，作为它收到的第一条消息。
+      // 顺序：停掉旧的（会话标成已结束，等着的审批和提问取消）→ 任务改成新的 agent → 在同一个工作区里起新的会话 → 任务回到进行中
+      k.commands.register('run.switchAgent', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          const agents = (await query<AgentInfo[]>('agent.list', {})) ?? [];
+          const to = agents.find((a) => a.id === p.agent);
+          if (!to?.installed) throw new CommandError('unknown_agent', `没有找到可用的 agent「${p.agent}」`);
+          if (task.agent === p.agent) throw new CommandError('same_agent', `已经是 ${to.label} 在做了`);
+          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+          const sessions = (await query<Session[]>('session.byTask', { taskId: task.id })) ?? [];
+          // 还没开始的（待办，或者上次没开始成、连会话都没有的）：只改 agent
+          if (task.status === 'backlog' || (task.status === 'failed' && !sessions.length)) {
+            const r = await step('agent', 'task.update', { taskId: task.id, agent: p.agent });
+            if (!r.ok) throw new CommandError(r.code, r.message);
+            return {};
+          }
+          if (!['running', 'needs_input', 'in_review', 'failed'].includes(task.status)) throw new CommandError('cannot_switch', '只有进行中、等你处理、待审阅或失败的任务可以换 agent');
+          const prompt = p.prompt?.trim();
+          if (!prompt) throw new CommandError('no_prompt', '要写一段交接的话给新的 agent');
+          // 有项目的任务要在原来的工作区里接着做；工作区已经收尾了就接不上
+          const ws = await query<Workspace>('workspace.get', { taskId: task.id });
+          const cwd = ws?.status === 'active' ? ws.path : undefined;
+          if (task.projectId && !cwd) throw new CommandError('no_workspace', '这个任务的工作区已经收尾了，没法接着做');
+          if (to.needsProject && !cwd) throw new CommandError('needs_project', `${to.label} 需要在一个项目目录里干活，这个任务没有选项目`);
+
+          await step('close', 'session.close', { taskId: task.id });
+          const updated = await step('agent', 'task.update', { taskId: task.id, agent: p.agent });
+          if (!updated.ok) throw new CommandError(updated.code, updated.message);
+          const started = await step('start', 'session.start', { taskId: task.id, agent: p.agent, prompt, ...(cwd ? { cwd } : {}) });
+          if (task.status !== 'running') await step(started.ok ? 'running' : 'failed', 'task.move', { taskId: task.id, status: started.ok ? 'running' : 'failed' });
+          else if (!started.ok) await step('failed', 'task.move', { taskId: task.id, status: 'failed' });
+          if (!started.ok) throw new CommandError(started.code, started.message);
+          return {};
+        }),
+      );
 
       // 移除项目：项目下还有没结束的任务就不让移除，免得任务找不到自己的项目。只是从列表里拿掉，不动磁盘上的文件夹
       k.commands.register('run.removeProject', 'run', (p, ctx) =>

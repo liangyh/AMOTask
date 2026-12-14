@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
-import { ChangesTab, useChanges } from './Changes';
+import { ChangesTab, useChanges, type Changes } from './Changes';
 import { host, isMac, keyHint } from './host';
 import { formatDate, t, tr, type MsgKey } from './i18n';
 import { Markdown } from './Markdown';
@@ -645,16 +645,20 @@ export function TaskPage({ taskId }: { taskId: string }) {
     const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
     setTuneError(r.ok ? null : r.message);
   };
+  // 换过 agent 的任务有好几个会话：按先后接着显示，中间写明从哪里换了谁。输入框和审批快捷键只对最后一个
   // 选择器要返回稳定的引用（仓库里的那份对象），排序放到 useMemo 里做
-  const raw = useStore((s) => (session ? s.items[session.id] : undefined));
-  const items = useMemo(() => sortItems(raw), [raw]);
+  const allItems = useStore((s) => s.items);
+  const sections = useMemo(() => (sessions ?? []).map((x) => ({ session: x, items: sortItems(allItems[x.id]) })), [sessions, allItems]);
+  const items = useMemo(() => sections.at(-1)?.items ?? [], [sections]);
+  const total = sections.reduce((n, x) => n + x.items.length, 0);
+  const [switching, setSwitching] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   // 有新内容时滚到底
   const tail = last?.kind === 'agent' ? last.text.length : last?.kind === 'approval' || last?.kind === 'question' || last?.kind === 'tool' ? last.state : '';
   useEffect(() => {
     if (tab === 'chat') end.current?.scrollIntoView({ block: 'end' });
-  }, [items.length, tail, tab]);
+  }, [total, tail, tab]);
 
   // 工具调用每结束一个、任务状态每变一次，就重新算一遍改动
   const toolsDone = items.filter((i) => i.kind === 'tool' && i.state !== 'running').length;
@@ -685,6 +689,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const closed = task.status === 'done' || task.status === 'cancelled';
   const canCancel = ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const canArchive = !task.archived && closed;
+  // 换 agent：还没开始的只是换一个；开始了的要在进行中、等你处理、待审阅或失败时，换成另一个装好的 agent 接着做
+  const others = agents.filter((a) => a.installed && a.id !== task.agent);
+  const canSwitch = !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
   const pad = isMac ? 'px-4' : 'px-5';
@@ -724,6 +731,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               { label: t('task.openFolder'), icon: 'folder', disabled: !workspace, onSelect: () => void openIn('folder') },
               { label: t('task.openTerminal'), icon: 'terminal', disabled: !workspace, onSelect: () => void openIn('terminal') },
               ...(task.projectId ? [{ label: t('task.projectSettings'), icon: 'gear' as const, onSelect: () => useStore.getState().setProjectSettings(task.projectId!) }] : []),
+              { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark', disabled: !canSwitch, onSelect: () => setSwitching(true) },
               'sep',
               ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.archive', { taskId }))() }] : []),
               ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
@@ -779,22 +787,39 @@ export function TaskPage({ taskId }: { taskId: string }) {
               {/* 准备中还没有会话：先把发出去的需求显示出来 */}
               {!items.length && task.status === 'preparing' && task.need && <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{task.need}</div>}
               <Preparation task={task} />
-              {blocks(items).map((b) => {
-                if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{agentLabel}{usingModel && ` · ${usingModel}`}</span>;
-                if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
-                const item = b.item;
-                if (item.kind === 'user')
-                  return (
-                    <div key={item.id} className="flex max-w-[560px] flex-col items-end gap-1.5 self-end">
-                      {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} />)}</div>}
-                      <div className="whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>
-                    </div>
-                  );
-                if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
-                if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
-                if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={agentLabel} workspace={workspace} />;
-                if (item.kind === 'question') return <QuestionCard key={item.id} item={item} />;
-                return null;
+              {sections.map((sec, i) => {
+                // 每一段用它自己那个 agent 的名字和模型；最后一段的模型名能用上实时的模型列表
+                const latest = i === sections.length - 1;
+                const label = latest ? agentLabel : (agents.find((a) => a.id === sec.session.agent)?.label ?? sec.session.agent);
+                const model = latest ? usingModel : sec.session.activeModel ? prettyModel(sec.session.activeModel) : sec.session.model;
+                return (
+                  <Fragment key={sec.session.id}>
+                    {i > 0 && (
+                      <div className="flex items-center gap-3 text-[length:var(--fs2)] text-fg3">
+                        <span className="h-px flex-1 bg-line" />
+                        {t('task.switchedTo', { agent: label })}
+                        <span className="h-px flex-1 bg-line" />
+                      </div>
+                    )}
+                    {blocks(sec.items).map((b) => {
+                      if (b.kind === 'who') return <span key={b.id} className="-mb-2.5 inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg3"><Icon name="spark" size={13} />{label}{model && ` · ${model}`}</span>;
+                      if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
+                      const item = b.item;
+                      if (item.kind === 'user')
+                        return (
+                          <div key={item.id} className="flex max-w-[560px] flex-col items-end gap-1.5 self-end">
+                            {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} />)}</div>}
+                            <div className="whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{item.text}</div>
+                          </div>
+                        );
+                      if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
+                      if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
+                      if (item.kind === 'approval') return <Approval key={item.id} item={item} agentLabel={label} workspace={workspace} />;
+                      if (item.kind === 'question') return <QuestionCard key={item.id} item={item} />;
+                      return null;
+                    })}
+                  </Fragment>
+                );
               })}
               {!items.length && problem && <p role="alert" className="m-0 text-red">{t('task.prepareFailed', { reason: problem })}</p>}
               {!items.length && !problem && notStarted && task.status === 'failed' && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
@@ -837,7 +862,69 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
         </>
       )}
+      {switching && <SwitchAgent task={task} workspace={workspace} changes={changes} fromLabel={agentLabel} notStarted={notStarted} running={task.status === 'running' || task.status === 'needs_input'} onClose={() => setSwitching(false)} />}
       {cancelling && <CancelTask task={task} onClose={() => setCancelling(false)} />}
     </>
+  );
+}
+
+// ---------- 换个 agent 接着做（D22）----------
+// 新的 agent 看不到前面的对话：交接的话自动写好（原始需求、改过哪些文件、怎么看已经做了什么），人可以改了再发。
+// 还没开始的任务只是换一个 agent，不发任何东西
+function SwitchAgent({ task, workspace, changes, fromLabel, notStarted, running, onClose }: {
+  task: Task; workspace: Workspace | null; changes: Changes | null; fromLabel: string; notStarted: boolean; running: boolean; onClose(): void;
+}) {
+  const agents = useStore((s) => s.agents);
+  const others = agents.filter((a) => a.installed && a.id !== task.agent);
+  const [to, setTo] = useState(others[0]?.id ?? '');
+  const toLabel = others.find((a) => a.id === to)?.label ?? to;
+  const handoff = () => {
+    const need = task.need || task.title;
+    if (workspace?.status !== 'active') return t('switch.promptNoRepo', { from: fromLabel, need });
+    const files = changes?.files.map((f) => f.path) ?? [];
+    const list = files.length ? t('switch.files', { list: [...files.slice(0, 20).map((f) => `- ${f}`), ...(files.length > 20 ? ['- …'] : [])].join('\n') }) : '';
+    return t('switch.prompt', { from: fromLabel, need, files: list }) + (workspace.mode === 'in_place' ? t('switch.inPlace') : '');
+  };
+  const [prompt, setPrompt] = useState(handoff);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = async () => {
+    setBusy(true);
+    const r = await (await host()).command('run.switchAgent', { taskId: task.id, agent: to, ...(notStarted ? {} : { prompt }) });
+    setBusy(false);
+    if (!r.ok) return setError(r.message);
+    onClose();
+  };
+  return (
+    <Dialog
+      id="sa-title"
+      width={560}
+      title={notStarted ? t('switch.titleNotStarted') : t('switch.title')}
+      onClose={onClose}
+      footer={<>{error && <span role="alert" className="min-w-0 flex-1 text-[length:var(--fs2)] text-red">{error}</span>}<span className="flex-1" />{order(<Button kind="primary" disabled={busy || !to || (!notStarted && !prompt.trim())} onClick={() => void confirm()}>{busy ? t('common.working') : notStarted ? t('switch.confirmNotStarted', { to: toLabel }) : t('switch.confirm', { to: toLabel })}</Button>, <Button hint={keyHint('esc')} onClick={onClose}>{t('common.cancel')}</Button>)}</>}
+    >
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="font-semibold">{t('switch.to')}</span>
+          <Popup icon="spark" label={t('switch.to')} value={to} onChange={setTo} options={others.map((a) => ({ value: a.id, label: a.label }))} className="min-w-[180px]" />
+        </div>
+        {notStarted ? (
+          <p className="m-0 text-fg2">{t('switch.notStartedNote')}</p>
+        ) : (
+          <>
+            <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-fg2">
+              {running && <li>{t('switch.stopRunning', { from: fromLabel })}</li>}
+              <li>{t('switch.stopFrom', { from: fromLabel })}</li>
+              {workspace?.status === 'active' && <li>{t('switch.sameWorkspace', { to: toLabel })}</li>}
+            </ul>
+            <div className="flex flex-col gap-1.5">
+              <span className="font-semibold">{t('switch.handoff')}</span>
+              <textarea aria-label={t('switch.handoff')} rows={9} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="box-border block w-full resize-y rounded-ctrl border border-line bg-field px-2.5 py-1.5 leading-5 text-fg outline-0" />
+              <span className="text-[length:var(--fs2)] text-fg3">{t('switch.handoffHint', { to: toLabel })}</span>
+            </div>
+          </>
+        )}
+      </div>
+    </Dialog>
   );
 }

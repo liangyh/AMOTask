@@ -52,7 +52,8 @@ export const commandDefs = {
     result: z.object({ taskId: z.string() }),
   },
   'task.update': {
-    payload: z.object({ taskId: z.string(), title: z.string().min(1).optional(), need: z.string().optional() }),
+    // agent：换成哪个 agent 做。已经开始的任务换 agent 用 run.switchAgent，它会停掉旧的、起新的
+    payload: z.object({ taskId: z.string(), title: z.string().min(1).optional(), need: z.string().optional(), agent: z.string().min(1).optional() }),
     result: z.object({}),
   },
   'task.archive': {
@@ -85,6 +86,12 @@ export const commandDefs = {
     // 开始一个还在待办的任务（或者上次没开始成、还没有会话的失败任务）：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
     payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    result: z.object({}),
+  },
+  'run.switchAgent': {
+    // 换个 agent 接着做（D22）：停掉现在的 agent（它的会话留着能看，不能再接着聊）→ 任务改成新的 agent →
+    // 在同一个工作区里起新的会话，prompt 是交接的话。还没开始的任务只改 agent，不发任何东西
+    payload: z.object({ taskId: z.string(), agent: z.string().min(1), prompt: z.string().optional() }),
     result: z.object({}),
   },
   'run.removeProject': {

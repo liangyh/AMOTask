@@ -71,10 +71,11 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         if (!row) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
         const title = p.title?.trim() || row.title;
         const need = p.need ?? row.need;
-        if (title === row.title && need === row.need) return {};
+        const agent = p.agent ?? row.agent;
+        if (title === row.title && need === row.need && agent === row.agent) return {};
         const now = Date.now();
-        k.db.prepare('UPDATE tasks SET title = ?, need = ?, updated_at = ? WHERE id = ?').run(title, need, now, p.taskId);
-        ctx.emit('task.updated', { task: toTask({ ...row, title, need, updated_at: now }) });
+        k.db.prepare('UPDATE tasks SET title = ?, need = ?, agent = ?, updated_at = ? WHERE id = ?').run(title, need, agent, now, p.taskId);
+        ctx.emit('task.updated', { task: toTask({ ...row, title, need, agent, updated_at: now }) });
         return {};
       });
 
