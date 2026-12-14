@@ -7,7 +7,8 @@ import { t } from './i18n';
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
-export type TaskTab = 'chat' | 'changes' | 'terminal' | 'info';
+// 任务页右边面板里的页。对话不在里面：它一直在中间
+export type TaskTab = 'changes' | 'terminal' | 'info';
 export type OrgTab = 'devices' | 'members' | 'requests' | 'audit';
 export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
 // 等人处理的审批或提问。deviceId 有值的是别的设备上的
@@ -207,7 +208,11 @@ function apply(e: EventEnvelope) {
     if (is(e, 'org.changed')) {
       // 不在组织里了：组织任务板清掉
       const { state } = e.payload;
-      return state.org ? { org: state } : { org: state, orgTasks: {}, incoming: [], requests: [], deviceFilter: '' };
+      if (!state.org) return { org: state, orgTasks: {}, incoming: [], requests: [], deviceFilter: '' };
+      // 哪台设备上 agent 的情况变了（比如那边登录了），它的模型列表下次用时重新取
+      const before = new Map((s.org?.devices ?? []).map((d) => [d.id, JSON.stringify(d.agents)]));
+      const changed = state.devices.filter((d) => before.has(d.id) && before.get(d.id) !== JSON.stringify(d.agents)).map((d) => `${d.id}:`);
+      return { org: state, ...(changed.length ? { models: Object.fromEntries(Object.entries(s.models).filter(([k]) => !changed.some((p) => k.startsWith(p)))) } : {}) };
     }
     if (is(e, 'org.taskChanged')) return { orgTasks: { ...s.orgTasks, [e.payload.task.task.id]: e.payload.task } };
     if (is(e, 'org.taskRemoved')) {
@@ -261,6 +266,8 @@ function apply(e: EventEnvelope) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};
     }
+    // agent 的情况变了（比如启动之后才登录）：换上新的，本机的模型列表下次用时重新取
+    if (is(e, 'agent.changed')) return { agents: e.payload.agents, models: Object.fromEntries(Object.entries(s.models).filter(([k]) => k.includes(':'))) };
     if (is(e, 'project.added')) return { projects: { ...s.projects, [e.payload.project.id]: e.payload.project } };
     if (is(e, 'project.updated')) return { projects: { ...s.projects, [e.payload.project.id]: e.payload.project } };
     if (is(e, 'workspace.progress')) return { prep: { ...s.prep, [e.payload.taskId]: e.payload.steps } };

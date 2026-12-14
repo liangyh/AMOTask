@@ -105,8 +105,10 @@
 - [x] 走 API 网关的桌面版（2026-12-14，D27）：Claude 桌面版走第三方推理时数据在 `Claude-3p` 里，自带的 Claude Code 也到那里找（Windows 的 `%LOCALAPPDATA%\Claude-3p`、MSIX 的包目录、`%APPDATA%\Claude-3p`，macOS 的 `~/Library/Application Support/Claude-3p`）；找到了但没登录时，提示改成「在 Claude Code 自己的配置里填网关」，不再让人用账号登录。Codex 没登录账号、但 `config.toml` 里指定了别的模型服务时算作能用。都没在真的网关环境里试过，见 [backlog.md](backlog.md)
 - [x] 和设计稿对齐的几处：任务编号和看得懂的分支名、路径缩成 `~`、对话里显示在用的模型、收尾时删除远端分支、搜索也搜会话内容、mac 侧栏也有「设置」；设置里 Git 和 gh 挪到「通用」的「这台电脑上的工具」，Agent 分页只列 agent
 
-- [x] Antigravity 适配器（2026-12-14，见[决策记录](decisions.md) D26）：用本机装好的 Antigravity 命令行（`agy`）和现有登录，会话走它官方的 ACP 服务（`agy acp`）。ACP 的部分单独写成通用的客户端（`acp.ts`），以后别的说 ACP 的 agent 可以接着用。流式输出、审批（选 allow_once 或 reject_once）、中断（`session/cancel`）、Host 重启后用 `session/load` 接着原来的会话；模型列表向 `agy models` 要；开会话时明确设成「每次询问」，设不上就不开始。权限模式三种：每次询问、自动允许改文件、先做计划。不会向人提问、不能插话。Antigravity 桌面版不带 `agy`，没装时设置里给出安装命令。只用假的 `agy` 测过，没用真的跑过，见 [backlog.md](backlog.md)
+- [x] Antigravity 适配器（2026-12-14，见[决策记录](decisions.md) D26）：用本机装好的 Antigravity 命令行（`agy`）和现有登录，会话走它官方的 ACP 服务（`agy acp`）。ACP 的部分单独写成通用的客户端（`acp.ts`），以后别的说 ACP 的 agent 可以接着用。流式输出、审批（选 allow_once 或 reject_once）、中断（`session/cancel`）、Host 重启后用 `session/load` 接着原来的会话；模型列表原来向 `agy models` 要（后来改成用会话报的，D32）；开会话时明确设成「每次询问」，设不上就不开始。权限模式三种：每次询问、自动允许改文件、先做计划。不会向人提问、不能插话。Antigravity 桌面版不带 `agy`，没装时设置里给出安装命令。只用假的 `agy` 测过，没用真的跑过，见 [backlog.md](backlog.md)
 - [x] 对话输入框回车直接发送，Ctrl+回车换行（2026-12-14，D27）
+- [x] 任务页改成对话在中间、别的在右边（2026-12-14，D31）：对话一直显示、居中；改动、终端、信息在右边的面板里，面板能拖宽、能收起，开没开、看哪一页、多宽记在本机；窗口窄时面板打开会盖住对话，和原来的标签页一样。原来标签栏右边的分支和设备挪到输入框底下一行。浏览器里用测试 Host 看过 mac 深色和 Windows 浅色，没在桌面应用里看过
+- [x] Antigravity 的登录状态和模型列表以会话为准（2026-12-14，D32）：`agy login --status` 说没登录时再开一个空会话确认，不再把能用的说成没登录；模型列表改成用会话报的模型设置项，不靠 `agy models`；启动之后才登录的，会话一开起来状态就跟着更新（`agent.changed` 事件，所有 agent 通用）。顺带修了中途换模型后对话里显示的模型名不更新。只用假的 `agy` 测过，见 [backlog.md](backlog.md)
 
 还没做：
 

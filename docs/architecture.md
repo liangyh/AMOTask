@@ -385,7 +385,7 @@ interface AgentSession {
 - Claude Agent SDK 默认用本机 Claude Code 的登录，不需要用户另外配置 key。用 `pathToClaudeCodeExecutable` 指向用户装的 `claude`，不把它的二进制打进安装包：SDK 是 Anthropic 的专有许可，AMO Studio 和 Orca 都不随包分发。
 - Codex app-server 的方法名随版本变化，以所装版本生成的 schema 为准（`codex app-server generate-ts --out <目录>`）。现在的适配器按 0.162.1 写，没有按版本分支；接口变了会以「Codex 返回了错误」的形式出现在会话里。
 - ACP 目前有 v1 和 v2 两版协议，行为有差别（例如 v2 里一轮结束改由状态通知报告）。它的价值是一个适配器覆盖 Gemini CLI、Copilot、Cursor 等多种 agent。
-- **Antigravity 走 ACP**（已实现，D26）：每个会话起一个 `agy acp` 子进程，说协议第 1 版；`acp.ts` 是通用的 ACP 客户端，`antigravity.ts` 只管找 `agy`、探测登录、列模型和权限模式。客户端不声明读写文件和终端的能力，agent 用自己的工具干活、按自己的审批走。模式、模型、思考强度优先用会话设置项（`session/set_config_option`，按 category 或 id 认 `mode`、`model`、`thought_level`），agent 只报老的 `modes`、`models` 时用 `session/set_mode`、`session/set_model`。恢复优先用 `session/resume`，没有就用 `session/load`，load 时重放的旧对话丢掉不显示。`session/request_permission` 批准选 `allow_once`、拒绝选 `reject_once`；中断发 `session/cancel`，并按协议把等着的审批答成 `cancelled`。ACP 不能在一轮当中插话，拒绝也不带理由。
+- **Antigravity 走 ACP**（已实现，D26）：每个会话起一个 `agy acp` 子进程，说协议第 1 版；`acp.ts` 是通用的 ACP 客户端，`antigravity.ts` 只管找 `agy`、探测登录、列模型和权限模式。登录了没有、能选哪些模型都以会话为准（D32）：`agy login --status` 说没登录时，`acp.ts` 的 `probeAcp` 在临时目录里开一个空会话确认（不发消息），模型列表取会话报的 `model` 设置项；真的会话开起来时通过 `onSetup` 把最新的模型列表交给适配器。客户端不声明读写文件和终端的能力，agent 用自己的工具干活、按自己的审批走。模式、模型、思考强度优先用会话设置项（`session/set_config_option`，按 category 或 id 认 `mode`、`model`、`thought_level`），agent 只报老的 `modes`、`models` 时用 `session/set_mode`、`session/set_model`。恢复优先用 `session/resume`，没有就用 `session/load`，load 时重放的旧对话丢掉不显示。`session/request_permission` 批准选 `allow_once`、拒绝选 `reject_once`；中断发 `session/cancel`，并按协议把等着的审批答成 `cancelled`。ACP 不能在一轮当中插话，拒绝也不带理由。
 - PTY 适配器不产生结构化事件，任务页里直接显示终端。它保证任何 CLI agent 都能用。
 
 ### 5.6 工作区与 Git 生命周期

@@ -37,6 +37,7 @@ const PATHS = {
   pr: <><circle cx="4.5" cy="3.5" r="1.5" /><circle cx="4.5" cy="12.5" r="1.5" /><circle cx="11.5" cy="12.5" r="1.5" /><path d="M4.5 5v6M11.5 11V6.5a2 2 0 0 0-2-2H8M9.5 3 8 4.5 9.5 6" /></>,
   clip: <path d="M11.5 7.5 7 12a2.5 2.5 0 0 1-3.5-3.5L8.5 3.5a1.75 1.75 0 0 1 2.5 2.5L6.2 10.8" />,
   info: <><circle cx="8" cy="8" r="5.75" /><path d="M8 7.5v3.5M8 5.2h.01" /></>,
+  panel: <><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M10 3v10" /></>,
   people: <><circle cx="6" cy="5.5" r="2.25" /><path d="M2 13c0-2.2 1.8-3.75 4-3.75s4 1.55 4 3.75M10.5 3.6a2.25 2.25 0 0 1 0 4.1M11.8 9.6c1.3.5 2.2 1.7 2.2 3.4" /></>,
 };
 export type IconName = keyof typeof PATHS;

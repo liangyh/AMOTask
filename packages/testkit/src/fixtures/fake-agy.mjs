@@ -7,7 +7,10 @@
 // - 带「等中断」：说一句，请求批准后一直等，直到被取消
 // - 带「失败」：这一轮直接报错
 // 另外：FAKE_AGY_LOGIN=none 时 `login --status` 报没登录、开会话时报 Authentication required；
+// FAKE_AGY_STATUS=wrong 时 `login --status` 报没登录，但会话开得起来（真的 agy 1.5.22 上碰到过）；
+// FAKE_AGY_ACP=broken 时 `acp` 一启动就退出；
 // session/load 的 sessionId 是 missing 时报找不到；FAKE_AGY_NO_MODE=1 时不报模式这个设置项。
+// 没有 `models` 子命令：模型列表要从会话的设置项里取，不靠它。
 
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,13 +21,12 @@ if (args[0] === '--version') {
   console.log('9.9.9');
   process.exit(0);
 }
-if (args[0] === 'login' && args[1] === '--status') process.exit(process.env.FAKE_AGY_LOGIN === 'none' ? 1 : 0);
-if (args[0] === 'models') {
-  console.log('gemini-a-high           Gemini A (High)');
-  console.log('gemini-b                Gemini B');
-  process.exit(0);
-}
+if (args[0] === 'login' && args[1] === '--status') process.exit(process.env.FAKE_AGY_LOGIN === 'none' || process.env.FAKE_AGY_STATUS === 'wrong' ? 1 : 0);
 if (args[0] !== 'acp') process.exit(2);
+if (process.env.FAKE_AGY_ACP === 'broken') {
+  console.error('fatal error: acp server crashed');
+  process.exit(3);
+}
 
 const log = (m) => process.env.FAKE_AGY_LOG && appendFileSync(process.env.FAKE_AGY_LOG, `${JSON.stringify(m)}\n`);
 const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
@@ -125,7 +127,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   const p = m.params ?? {};
   switch (m.method) {
     case 'initialize':
-      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } }, authMethods: [] } });
+      return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true }, sessionCapabilities: { close: {} } }, authMethods: [] } });
     case 'session/new': {
       const err = openSession(p);
       if (err) return send({ id: m.id, ...err });
@@ -159,6 +161,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
         return send({ id: m.id, error: { code: e.code ?? -32603, message: e.message } });
       }
     }
+    case 'session/close':
+      return send({ id: m.id, result: {} });
     case 'session/cancel':
       if (turn) {
         turn.cancelled = true;

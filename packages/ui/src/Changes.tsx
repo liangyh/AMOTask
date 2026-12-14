@@ -126,7 +126,7 @@ function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
   const lineKey = (l: DiffLine) => { const a = anchor(l); return `${a.side}:${a.line}`; };
   const ln = (n: number | undefined) => <span className="w-[34px] shrink-0 select-none pr-2 text-right text-fg3">{n ?? ''}</span>;
   return (
-    <div className="flex min-w-0 flex-[999_1_420px] flex-col">
+    <div className="flex min-w-0 shrink-0 flex-col @3xl:flex-[999_1_420px]">
       <div className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line px-3 py-1">
         <Mono className="min-w-0 truncate">{file.path}</Mono>
         <Stat add={file.additions} del={file.deletions} />
@@ -293,7 +293,7 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
         : t('finish.noCommits');
 
   return (
-    <aside aria-label={t('finish.title')} className="box-border flex flex-[1_1_290px] flex-col gap-3.5 border-l border-line p-4">
+    <aside aria-label={t('finish.title')} className="box-border flex shrink-0 flex-col gap-3.5 border-t border-line p-4 @3xl:flex-[1_1_290px] @3xl:border-l @3xl:border-t-0">
       <h2 className="m-0 text-[length:var(--fs)] font-semibold">{t('finish.title')}</h2>
       {workspace?.status === 'active' && workspace.mode === 'worktree' && (
         <div className="flex flex-col rounded-[calc(var(--radius-card)-2px)] border border-line bg-surface px-2.5 py-1.5">
@@ -429,36 +429,39 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
   const mark = { added: 'changes.added', deleted: 'changes.deleted', renamed: 'changes.renamed', modified: null } as const;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-wrap overflow-y-auto">
-      <div className="box-border flex flex-[1_1_200px] flex-col gap-0.5 border-r border-line px-2 py-3">
-        <div className="px-2 pb-1.5 text-[length:var(--fs2)] text-fg3">
-          {t('changes.files', { n: files.length })}　<Stat add={changes?.additions ?? 0} del={changes?.deletions ?? 0} />
+    // 在右边的面板里，窄的时候文件、差异、收尾上下排；面板拖宽了（或者窗口窄、面板占满时）还是原来的三栏
+    <div className="@container flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @3xl:flex-row @3xl:flex-wrap">
+        <div className="box-border flex shrink-0 flex-col gap-0.5 border-b border-line px-2 py-3 @3xl:flex-[1_1_200px] @3xl:border-b-0 @3xl:border-r">
+          <div className="px-2 pb-1.5 text-[length:var(--fs2)] text-fg3">
+            {t('changes.files', { n: files.length })}　<Stat add={changes?.additions ?? 0} del={changes?.deletions ?? 0} />
+          </div>
+          {workspace?.mode === 'in_place' && workspace.status === 'active' && workspace.baseCommit && (
+            <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{changes?.includesEarlier ? t('changes.inPlaceEarlier') : t('changes.inPlaceNote')}</p>
+          )}
+          {files.map((f) => {
+            const m = mark[f.status];
+            return (
+              <button key={f.path} type="button" title={f.path} data-comments={comments.filter((c) => c.path === f.path && !c.sent).length || undefined} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] ${isMac ? 'min-h-7' : 'min-h-8'} ${f === file ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}>
+                <span className="flex text-fg3"><Icon name="file" size={14} /></span>
+                <span className="min-w-0 flex-1 truncate">{f.path}</span>
+                {comments.some((c) => c.path === f.path && !c.sent) && <span className="flex text-accent-fg" title={t('comments.hasUnsent')}><Icon name="comment" size={12} /></span>}
+                {m && <span className={f.status === 'deleted' ? 'text-red' : 'text-green'}>{t(m)}</span>}
+                <span className={`whitespace-nowrap ${f === file ? 'text-fg2' : 'text-fg3'}`}>+{f.additions} −{f.deletions}</span>
+              </button>
+            );
+          })}
         </div>
-        {workspace?.mode === 'in_place' && workspace.status === 'active' && workspace.baseCommit && (
-          <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{changes?.includesEarlier ? t('changes.inPlaceEarlier') : t('changes.inPlaceNote')}</p>
+        {file ? (
+          <Diff taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
+        ) : (
+          <div className="flex min-w-0 shrink-0 items-start p-4 text-fg3 @3xl:flex-[999_1_420px]">
+            {!workspace ? t('changes.noWorkspace') : workspace.status !== 'active' ? t('changes.finished') : !workspace.baseCommit ? t('changes.notGit') : t('changes.none')}
+          </div>
         )}
-        {files.map((f) => {
-          const m = mark[f.status];
-          return (
-            <button key={f.path} type="button" title={f.path} data-comments={comments.filter((c) => c.path === f.path && !c.sent).length || undefined} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] ${isMac ? 'min-h-7' : 'min-h-8'} ${f === file ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}>
-              <span className="flex text-fg3"><Icon name="file" size={14} /></span>
-              <span className="min-w-0 flex-1 truncate">{f.path}</span>
-              {comments.some((c) => c.path === f.path && !c.sent) && <span className="flex text-accent-fg" title={t('comments.hasUnsent')}><Icon name="comment" size={12} /></span>}
-              {m && <span className={f.status === 'deleted' ? 'text-red' : 'text-green'}>{t(m)}</span>}
-              <span className={`whitespace-nowrap ${f === file ? 'text-fg2' : 'text-fg3'}`}>+{f.additions} −{f.deletions}</span>
-            </button>
-          );
-        })}
+        {sendError && <p role="alert" className="m-0 w-full border-t border-line px-3 py-1.5 text-[length:var(--fs2)] text-red">{sendError}</p>}
+        <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} send={send} />
       </div>
-      {file ? (
-        <Diff taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
-      ) : (
-        <div className="flex min-w-0 flex-[999_1_420px] items-start p-4 text-fg3">
-          {!workspace ? t('changes.noWorkspace') : workspace.status !== 'active' ? t('changes.finished') : !workspace.baseCommit ? t('changes.notGit') : t('changes.none')}
-        </div>
-      )}
-      {sendError && <p role="alert" className="m-0 w-full border-t border-line px-3 py-1.5 text-[length:var(--fs2)] text-red">{sendError}</p>}
-      <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} send={send} />
     </div>
   );
 }

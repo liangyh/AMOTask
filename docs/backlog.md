@@ -41,7 +41,7 @@
 | 桌面应用里组织相关的系统通知、托盘上的数字、主机退出前的提醒 | 桌面壳没有自动测试；这几处只过了类型检查和构建，没在桌面应用里看过 |
 | 组织相关界面在 Windows 样式下的全部页面、浅色下的样子 | 浏览器里用 `?platform=win` 看过「加入组织」「设备与成员」「需要你」和看板，别的没逐页看 |
 | 很长的会话、很多设备时主机的表现 | 主机把每条会话内容都存一份、把组织任务的每次变化广播给所有在线设备，只在几个任务、两三台设备的规模上跑过 |
-| Antigravity 适配器（`agy acp`） | 2026-12-14 写完，只用说 ACP 的假 `agy`（`packages/testkit/src/fixtures/fake-agy.mjs`）测过。开发机上装的是 Antigravity 桌面版 2.39，没装 `agy` 命令行，真的 Antigravity 一轮都没跑过。按官方文档写的、没核对过的地方：`agy --version` 和 `agy models` 的输出格式；`agy login --status` 的退出码（用 API key 或 ADC 登录时会怎么报不知道）；`agy acp` 的 `initialize` 里报不报 `loadSession`、`promptCapabilities.image`；模式、模型、思考强度是不是用 `session/set_config_option` 设、设置项的 id 和值叫什么（文档写的是 `mode`、`model`、`thought_level`）；`session/request_permission` 给的选项有没有 `allow_once` 和 `reject_once`；`agy models` 给的模型名能不能直接交给会话的模型设置（现在还会按前缀认，比如 `gemini-4-neon-high` 认成 `gemini-4-neon`）；第一次在一个目录里用时要不要先信任这个目录；Windows 上 `%LOCALAPPDATA%\agy\bin` 这个安装位置 |
+| Antigravity 适配器（`agy acp`） | 2026-12-14 写完，只用说 ACP 的假 `agy`（`packages/testkit/src/fixtures/fake-agy.mjs`）测过，开发机上没装 `agy` 命令行。组织里一台装了 `agy` 1.5.22 的 Mac 上跑通过一个任务（开会话、设权限模式和思考强度、审批、回复都正常，报出的模型是 Gemini 4 Neon），同时暴露了两处猜错的：`agy login --status` 在那台机器上报没登录、`agy models` 的输出认不出来。这两处已经改成以会话为准（D32），**改完还没在真的 `agy` 上验证**——要那台 Mac 装上新版后看：设置里是不是显示已登录、模型下拉里是不是列出了模型、选了之后是不是真的换了。仍然没核对的：`agy login --status` 为什么在那台机器上报没登录（可能是用 API key 或 ADC 登录的，也可能是从桌面应用拉起时环境不一样）；探测时开的那个空会话会不会留在 Antigravity 的会话列表里（它声明支持关会话时会关）、在一个新的临时目录里开会话要不要先信任这个目录；`agy acp` 的 `initialize` 里报不报 `loadSession`、`promptCapabilities.image`；`session/request_permission` 给的选项有没有 `reject_once`；Windows 上 `%LOCALAPPDATA%\agy\bin` 这个安装位置 |
 
 ## 已知的缺口
 
@@ -71,6 +71,8 @@
 - Antigravity 不会向人提问、不能插话（ACP 不支持在一轮当中追加消息）；它的思考过程、计划、子 agent 先不显示。
 - Antigravity 的「最近打开过的仓库」没有读：它的项目记录里没有路径，命令行也没有能列出工作区的命令。
 - 每个 Antigravity 会话一个 `agy acp` 进程，跟着 Host 退出。
+- agent 的登录状态只在两种时候更新：Host 启动时，以及记着「没登录」而会话开起来了的时候。登录过期、退出登录不会自己变成「没登录」，要等 Host 重启；发消息时会话里会说明没登录。
+- 任务页右边的面板开没开、多宽是所有任务共用的，不分任务记。窗口窄到放不下两栏时面板会盖住对话。设计稿的画板还是原来标签页的样子，没有跟着改。
 - 项目设置只存在这台电脑上。团队想共用 setup 脚本，现在只能把脚本放进仓库，再在项目设置里写上怎么跑它。
 - mac 菜单栏右边图标太多时，托盘图标会被挤到刘海后面看不见（开发机上实际碰到了：图标在 x=825，正好在刘海下面）。应用没法决定图标放在哪；窗口关了可以点 Dock 图标再打开。桌面壳启动 3 秒后会在输出里记下图标的位置，方便查。
 

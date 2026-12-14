@@ -271,6 +271,8 @@ export const eventDefs = {
   'project.added': z.object({ project: ProjectSchema }),
   'project.removed': z.object({ projectId: z.string() }),
   'project.updated': z.object({ project: ProjectSchema }),
+  // 这台设备上 agent 的情况变了（启动之后才登录的 agent 现在能用了）。带的是完整的列表
+  'agent.changed': z.object({ agents: z.array(AgentInfoSchema) }),
   // 准备工作区时每一步的进展（setup 脚本的输出不在这里，用 workspace.preparation 取）
   'workspace.progress': z.object({ taskId: z.string(), steps: z.array(PrepStepSchema) }),
   'task.created': z.object({ task: TaskSchema, autoStart: z.boolean() }),

@@ -28,6 +28,12 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
   const live = new Map<string, Live>();
   const reconnecting = new Set<string>(); // 正在重新起 agent 的会话，防止连发两条消息起出两个进程
   let agents: AgentInfo[] = [];
+  // 探测一个 agent，整理成给界面看的样子
+  const describe = async (a: AgentAdapter): Promise<AgentInfo> => {
+    const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
+    return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: (a.capabilities.permissionModes ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), efforts: (a.capabilities.efforts ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), images: !!a.capabilities.images };
+  };
+  let stopped = false;
 
   return {
     name: 'session',
@@ -94,9 +100,26 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         return pending.some((i) => i.kind === 'approval') ? 'waiting_approval' : 'waiting_answer';
       };
 
+      // 重新探测一个 agent。和记着的不一样就发事件：界面跟着更新，在组织里的话别的设备也会看到。十秒内不重复
+      const checkedAt = new Map<string, number>();
+      const recheck = (agentId: string) => {
+        const a = adapters.get(agentId);
+        if (!a || Date.now() - (checkedAt.get(agentId) ?? 0) < 10_000) return;
+        checkedAt.set(agentId, Date.now());
+        void describe(a).then((info) => {
+          const old = agents.find((x) => x.id === agentId);
+          if (stopped || !old || JSON.stringify(old) === JSON.stringify(info)) return;
+          agents = agents.map((x) => (x.id === agentId ? info : x));
+          modelCache.delete(agentId); // 模型列表也可能是没登录时要不到、用备用的顶上的
+          k.events.append('agent.changed', { agents });
+        });
+      };
+
       // 把 agent 吐出来的归一化事件落成 item 和事件
       const onAgentEvent = (s: SessionRow, l: Live, e: AgentEvent) => {
         if (e.type === 'session') {
+          // 会话开起来了，记的却是「没登录」：是启动之后才登录的，重新看一下
+          if (agents.find((a) => a.id === s.agent)?.login === 'none') recheck(s.agent);
           // 每一轮开头 agent 都会报一次；模型可能中途换过，跟着更新
           if (s.agent_ref === e.sessionRef && (!e.model || s.active_model === e.model)) return;
           s.agent_ref = e.sessionRef;
@@ -349,7 +372,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           if (l?.agent.setEffort) await l.agent.setEffort(effort);
         }
         k.db.prepare('UPDATE sessions SET model = ?, permission_mode = ?, effort = ? WHERE id = ?').run(s.model, s.permission_mode, s.effort, s.id);
-        k.events.append('session.updated', { session: toSession(s) });
+        // 重新读一遍再发：等 agent 换模型的时候，它可能已经报了实际在用的模型（写进了库里），手上这份记录还是旧的
+        k.events.append('session.updated', { session: toSession(getSession(s.id) ?? s) });
         return {};
       });
 
@@ -477,12 +501,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
 
     async start(k: Kernel) {
       // 这台设备上有哪些 agent 能用。启动时探测一次。
-      agents = await Promise.all(
-        [...adapters.values()].map(async (a) => {
-          const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
-          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: (a.capabilities.permissionModes ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), efforts: (a.capabilities.efforts ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), images: !!a.capabilities.images };
-        }),
-      );
+      stopped = false;
+      agents = await Promise.all([...adapters.values()].map(describe));
 
       // 没人用的附件：上传了但最后没发出去（在输入框里去掉了、页面关了）。放了一天以上、哪条消息都没带它的就删掉
       if (opts.attachmentsDir && existsSync(opts.attachmentsDir)) {
@@ -525,6 +545,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
     },
 
     async stop() {
+      stopped = true;
       for (const l of live.values()) await l.agent.dispose();
       live.clear();
     },

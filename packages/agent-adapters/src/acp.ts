@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { isAbsolute, relative } from 'node:path';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { EventQueue, type AgentEvent, type AgentSession, type ImageInput, type StartOptions } from './types';
 import { stripAnsi } from './util';
@@ -140,6 +141,14 @@ interface SessionSetup {
 const findOption = (opts: ConfigOption[], kind: 'mode' | 'model' | 'thought_level') =>
   opts.find((o) => o.category === kind) ?? opts.find((o) => o.id === kind);
 
+// 会话报的能选的模型：设置项里的优先，没有就用老的 models。value 是交给会话的写法，name 是好读的名字
+export interface AcpModel { id: string; label: string }
+const modelsOf = (config: ConfigOption[], legacy: SessionSetup): AcpModel[] => {
+  const opt = findOption(config, 'model');
+  const list = opt ? flatOptions(opt).map((v) => ({ id: v.value, label: v.name || v.value })) : (legacy.models?.availableModels ?? []).map((m) => ({ id: m.modelId, label: m.name || m.modelId }));
+  return list.filter((m, i) => m.id && list.findIndex((x) => x.id === m.id) === i);
+};
+
 // 在设置项的值里找人选的那个：值一样；大小写不同；或者给的别名里有和值、名字一样的
 export function pickValue(option: ConfigOption | undefined, wanted: string, aliases: string[] = []): string | null {
   const values = flatOptions(option);
@@ -229,6 +238,46 @@ export interface AcpSessionOptions {
   effortAliases?: Record<string, string[]>;
   // 认出「没登录」时给人的说法
   authHint: string;
+  // 会话开起来了（说明登录是好的），顺带报它现在能选哪些模型。适配器拿去更新登录状态和模型列表，不用另外去问。
+  // defaultModel：agent 自己的设置用的是哪个模型（新开的会话才知道；接着原来的会话时，当时的模型可能是人选的）
+  onSetup?: (models: AcpModel[], defaultModel?: string) => void;
+}
+
+// 「没登录」：ACP 约定的错误码
+const AUTH_REQUIRED = -32000;
+
+const INIT = (clientVersion: string) => ({
+  protocolVersion: 1,
+  // 不替 agent 读写文件、不给它开终端：它用自己的工具干活，权限按它自己的审批走
+  clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+  clientInfo: { name: 'amotask', title: 'AMOTask', version: clientVersion },
+});
+
+// 不发消息、不调用模型，只在一个空的临时目录里开一个会话，看 agent 怎么答：
+// 开得起来就是登录了，结果里有它现在能选的模型；报「没登录」就是没登录；别的情况（超时、崩了）算看不出来。
+// 会话用的就是这条路，所以它说登录了，任务就真的能跑；不依赖各家命令行自己的「查登录」「列模型」命令和它们的输出格式
+export async function probeAcp(o: { name: string; launch: AcpLaunch; clientVersion: string; timeoutMs?: number }): Promise<{ auth: 'ok' | 'required' | 'unknown'; models: AcpModel[]; defaultModel?: string; error?: string }> {
+  const dir = mkdtempSync(join(tmpdir(), 'amotask-acp-'));
+  const conn = new AcpConnection(o.launch, dir, o.name);
+  const timeout = o.timeoutMs ?? 30_000;
+  try {
+    const init = await conn.request<{ agentCapabilities?: { sessionCapabilities?: { close?: unknown } } }>('initialize', INIT(o.clientVersion), timeout);
+    const r = await conn.request<SessionSetup & { sessionId: string }>('session/new', { cwd: realpathSync(dir), mcpServers: [] }, timeout);
+    // 这个会话只是用来问一下的，agent 支持关会话就关掉，不留在它的会话列表里
+    if (init?.agentCapabilities?.sessionCapabilities?.close && r?.sessionId) await conn.request('session/close', { sessionId: r.sessionId }, 5000).catch(() => {});
+    const config = Array.isArray(r?.configOptions) ? r.configOptions : [];
+    const models = modelsOf(config, { ...(r?.models ? { models: r.models } : {}) });
+    // 新开的会话用的就是 agent 自己设置里的模型
+    const current = findOption(config, 'model')?.currentValue ?? r?.models?.currentModelId;
+    const def = models.find((m) => m.id === current)?.label;
+    return { auth: 'ok', models, ...(def ? { defaultModel: def } : {}) };
+  } catch (e) {
+    if (e instanceof AcpError && e.code === AUTH_REQUIRED) return { auth: 'required', models: [] };
+    return { auth: 'unknown', models: [], error: errorText(e) };
+  } finally {
+    await conn.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 // 发给 agent 的第一条消息和之后的每一条都走 session/prompt；ACP 不能在一轮当中插话，所以 steer 是 false
@@ -326,6 +375,7 @@ export async function startAcpSession(o: AcpSessionOptions, start: StartOptions)
           const before = modelLabel();
           config = u.configOptions;
           if (modelLabel() !== before) reportSession();
+          o.onSetup?.(modelsOf(config, legacy));
         }
         return;
       case 'current_mode_update':
@@ -434,12 +484,7 @@ export async function startAcpSession(o: AcpSessionOptions, start: StartOptions)
 
   // 开会话：接着原来的对话，接不上就重新开始并说明
   const ready = (async () => {
-    const init = await conn.request<{ protocolVersion?: number; agentCapabilities?: typeof agentCaps }>('initialize', {
-      protocolVersion: 1,
-      // 不替 agent 读写文件、不给它开终端：它用自己的工具干活，权限按它自己的审批走
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-      clientInfo: { name: 'amotask', title: 'AMOTask', version: o.clientVersion },
-    }, 30_000);
+    const init = await conn.request<{ protocolVersion?: number; agentCapabilities?: typeof agentCaps }>('initialize', INIT(o.clientVersion), 30_000);
     agentCaps = init?.agentCapabilities ?? {};
     const base = { cwd, mcpServers: [] };
     let opened: SessionSetup | undefined;
@@ -458,16 +503,20 @@ export async function startAcpSession(o: AcpSessionOptions, start: StartOptions)
         }
       }
     }
+    let fresh = false;
     if (!sessionId) {
       const r = await conn.request<SessionSetup & { sessionId: string }>('session/new', base);
       sessionId = r.sessionId;
       opened = r;
+      fresh = true;
     }
     adopt(opened);
     await applyMode();
     await applyModel().catch((e) => out.push({ type: 'notice', text: `没能换成选的模型（${errorText(e)}），用 ${o.name} 自己的设置。` }));
     await applyEffort().catch((e) => out.push({ type: 'notice', text: `没能设上思考强度（${errorText(e)}），用 ${o.name} 自己的设置。` }));
     reportSession();
+    const all = modelsOf(config, legacy);
+    o.onSetup?.(all, fresh ? all.find((m) => m.id === initial.model)?.label : undefined);
   })();
 
   const prompt = (text: string, images: ImageInput[] = []) => {
@@ -480,7 +529,7 @@ export async function startAcpSession(o: AcpSessionOptions, start: StartOptions)
     return blocks;
   };
 
-  const turnError = (e: unknown) => (e instanceof AcpError && e.code === -32000 ? o.authHint : errorText(e));
+  const turnError = (e: unknown) => (e instanceof AcpError && e.code === AUTH_REQUIRED ? o.authHint : errorText(e));
 
   const runTurn = (text: string, images?: ImageInput[]) => {
     busy = true;

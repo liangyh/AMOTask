@@ -7,10 +7,11 @@ import { Markdown } from './Markdown';
 import { TerminalTab } from './Terminal';
 import { platformIcon } from './Org';
 import { Header } from './Shell';
+import { remember } from './prefs';
 import { deviceLabel, hostFor, modelsKey, prettyModel, sortItems, useAgentsFor, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
 import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS, deviceIcon, order, type IconName } from './ui';
 
-// 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
+// 任务页（D31）：对话一直在中间，改动、终端、信息在右边的面板里，面板能拖宽、能收起。审批和提问直接出现在对话里，点了就发一条命令。
 
 const TOOL_ICON: Record<string, IconName> = { 搜索: 'search', 查找文件: 'search', 搜索网页: 'search', 运行: 'terminal', 打开网页: 'comment', 交给子代理: 'spark', '交给子 agent': 'spark', 更新待办: 'check' };
 
@@ -612,11 +613,46 @@ function Title({ task, editing, onDone }: { task: Task; editing: boolean; onDone
   );
 }
 
+// 右边面板的宽度：最窄 320，对话至少留 400；两样都放不下时，面板打开就盖住对话
+const PANEL_MIN = 320;
+const CHAT_MIN = 400;
+const PANEL_DEFAULT = 460;
+const savedTab = (): TaskTab => {
+  const v = remember.get('task.panelTab');
+  return v === 'changes' || v === 'terminal' ? v : 'info';
+};
+const savedWidth = () => Number(remember.get('task.panelWidth')) || PANEL_DEFAULT;
+
 export function TaskPage({ taskId }: { taskId: string }) {
   const task = useTask(taskId);
   const view = useStore((s) => s.view);
   const open = useStore((s) => s.open);
-  const [tab, setTab] = useState<TaskTab>(view.name === 'task' && view.tab ? view.tab : 'chat');
+  // 右边的面板：看哪一页、开没开。从看板点「看改动」进来的直接开在那一页；别的按上次的样子（记在本机）
+  const asked = view.name === 'task' ? view.tab : undefined;
+  const [tab, setTab] = useState<TaskTab>(() => asked ?? savedTab());
+  const [panelOpen, setPanelOpen] = useState(() => !!asked || remember.get('task.panelOpen') !== '0');
+  // 是人点开的（或者指定了要看哪一页）：窗口窄、放不下两栏时，只有这种才盖住对话；按上次的样子自动开的不盖
+  const [chosen, setChosen] = useState(!!asked);
+  const [panelWidth, setPanelWidth] = useState(savedWidth);
+  const body = useRef<HTMLDivElement>(null);
+  const [bodyWidth, setBodyWidth] = useState(0);
+  const hasTask = !!task;
+  useEffect(() => {
+    const el = body.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBodyWidth(el.clientWidth));
+    ro.observe(el);
+    setBodyWidth(el.clientWidth);
+    return () => ro.disconnect();
+  }, [hasTask]);
+  const showPanel = (open: boolean, which?: TaskTab) => {
+    setPanelOpen(open);
+    setChosen(true);
+    remember.set('task.panelOpen', open ? '1' : '0');
+    if (!which) return;
+    setTab(which);
+    remember.set('task.panelTab', which);
+  };
   const [editing, setEditing] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const sessions = useStore((s) => s.sessions[taskId]);
@@ -640,9 +676,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 备用列表不是空的就去要（Codex 的备用列表只有「默认」一项）；要回来的不止一项才显示下拉
   const canPickModel = (agentInfo?.models.length ?? 0) > 0;
   const modelList = useStore((s) => (task ? s.models[modelsKey(task.agent, remote?.deviceId)] : undefined));
+  // 列表被清掉了（那台设备上 agent 的情况变了）也重新要
+  const noModels = !modelList;
   useEffect(() => {
-    if (task?.agent && canPickModel) void useStore.getState().loadModels(task.agent, remote?.deviceId);
-  }, [task?.agent, canPickModel, remote?.deviceId]);
+    if (task?.agent && canPickModel && noModels) void useStore.getState().loadModels(task.agent, remote?.deviceId);
+  }, [task?.agent, canPickModel, remote?.deviceId, noModels]);
   const defaultModel = modelList?.find((m) => m.isDefault)?.id ?? 'default';
   const modes = agentInfo?.permissionModes ?? [];
   // 对话里 agent 名字后面显示的模型：agent 报上来的实际模型优先，没报过就用人选的
@@ -687,11 +725,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const [switching, setSwitching] = useState<string | null>(null); // 要换成的 agent；空字符串是还没选
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
+  const project = useStore((s) => (task?.projectId ? s.projects[task.projectId] : undefined));
+  // 窗口窄、放不下两栏：面板打开时盖住对话
+  const narrow = bodyWidth > 0 && bodyWidth < CHAT_MIN + PANEL_MIN;
+  const panelShown = panelOpen && (!narrow || chosen);
+  const cover = panelShown && narrow;
   // 有新内容时滚到底
   const tail = last?.kind === 'agent' ? last.text.length : last?.kind === 'approval' || last?.kind === 'question' || last?.kind === 'tool' ? last.state : '';
   useEffect(() => {
-    if (tab === 'chat') end.current?.scrollIntoView({ block: 'end' });
-  }, [total, tail, tab]);
+    end.current?.scrollIntoView({ block: 'end' });
+  }, [total, tail, cover]);
 
   // 工具调用每结束一个、任务状态每变一次，就重新算一遍改动
   const toolsDone = items.filter((i) => i.kind === 'tool' && i.state !== 'running').length;
@@ -750,19 +793,46 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const canSwitch = (!remote || !blocked) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
-  const pad = isMac ? 'px-4' : 'px-5';
 
+  // 别的设备上的任务没有终端这一页
+  const page: TaskTab = tab === 'terminal' && remote ? 'info' : tab;
+  const width = bodyWidth ? Math.max(PANEL_MIN, Math.min(panelWidth, bodyWidth - CHAT_MIN)) : panelWidth;
+  const clampWidth = (w: number) => Math.round(Math.max(PANEL_MIN, Math.min(w, (body.current?.clientWidth ?? 0) - CHAT_MIN)));
+  const saveWidth = (w: number) => {
+    setPanelWidth(w);
+    remember.set('task.panelWidth', String(w));
+  };
+  // 拖面板左边的那条线改宽度；松手时记下来
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = e.currentTarget;
+    el.setPointerCapture(e.pointerId);
+    const right = body.current!.getBoundingClientRect().right;
+    let w = width;
+    const move = (ev: PointerEvent) => setPanelWidth((w = clampWidth(right - ev.clientX)));
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+      saveWidth(w);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+  };
   const tabButton = (key: TaskTab, label: string, count?: number) => (
     <button
       type="button"
-      aria-current={tab === key ? 'page' : undefined}
-      onClick={() => setTab(key)}
-      className={`box-border inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 ${isMac ? 'h-9' : 'h-10'} ${tab === key ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2 hover:text-fg'}`}
+      role="tab"
+      aria-selected={page === key}
+      onClick={() => showPanel(true, key)}
+      className={`box-border inline-flex items-center gap-1.5 whitespace-nowrap border-b-2 ${isMac ? 'h-9' : 'h-10'} ${page === key ? 'border-accent-fg font-semibold text-fg' : 'border-transparent text-fg2 hover:text-fg'}`}
     >
       {label}
       {!!count && <span className="inline-flex h-4 items-center rounded-full bg-bubble px-[5px] text-[11px] font-medium leading-none text-fg2">{count}</span>}
     </button>
   );
+  const fileCount = changes?.files.length ?? 0;
 
   return (
     <>
@@ -779,7 +849,19 @@ export function TaskPage({ taskId }: { taskId: string }) {
             {!editing && task.archived && <Chip>{t('task.archived')}</Chip>}
           </>
         }
-        right={
+        right={<>
+          <button
+            type="button"
+            aria-label={panelShown ? t('task.panelHide') : t('task.panelShow')}
+            title={panelShown ? t('task.panelHide') : t('task.panelShow')}
+            aria-pressed={panelShown}
+            onClick={() => showPanel(!panelShown)}
+            className={`inline-flex h-[var(--ctrl-h)] shrink-0 items-center gap-1 rounded-ctrl px-1.5 ${panelShown ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}
+          >
+            <Icon name="panel" />
+            {/* 面板收着时，有改动就把文件数写在开关上 */}
+            {!panelShown && fileCount > 0 && <span className="text-[length:var(--fs2)] tabular-nums">{fileCount}</span>}
+          </button>
           <Menu
             label={t('task.more')}
             items={[
@@ -799,52 +881,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
               ...(undelivered ? [] : [{ label: t('task.cancel'), icon: 'trash' as const, danger: true, disabled: !canCancel, onSelect: () => setCancelling(true) }]),
             ]}
           />
-        }
+        </>}
       />
-      <div className={`flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line ${pad}`}>
-        {tabButton('chat', t('task.tabChat'))}
-        {tabButton('changes', t('task.tabChanges'), changes?.files.length)}
-        {!remote && tabButton('terminal', t('task.tabTerminal'))}
-        {tabButton('info', t('task.tabInfo'))}
-        <span className="flex-1" />
-        {openError && <span role="alert" className="text-[length:var(--fs2)] text-red">{openError}</span>}
-        {showBranch && (
-          <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap text-[length:var(--fs2)] text-fg3">
-            <Icon name="branch" size={13} />
-            <Mono className="text-fg2">{workspace!.branch}</Mono>
-            {workspace!.baseBranch && <>{t('task.from')}<Mono className="text-fg2">{workspace!.baseBranch}</Mono></>}
-          </span>
-        )}
-        {workspace?.mode === 'in_place' && workspace.status === 'active' && (
-          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={13} />{t('card.inPlace')}</span>
-        )}
-        {remote ? (
-          <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg2"><Icon name={platformIcon(remoteDevice?.platform ?? '')} size={13} />{deviceName}{remoteDevice && !remoteDevice.online && <span className="text-fg3">· {t('org.offlineState')}</span>}</span>
-        ) : device && (
-          <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
-        )}
-      </div>
-
-      {tab === 'changes' ? (
-        <ChangesTab
-          task={task}
-          workspace={workspace}
-          changes={changes}
-          refresh={refresh}
-          onDone={reload}
-          agentLabel={agentLabel}
-          // 批注发回会话：会话在等下一句话（或断开了、能重新接上）时才能发
-          send={{
-            can: !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
-            run: async (text) => (await hostFor(taskId)).command('session.send', { sessionId: session!.id, text }),
-          }}
-        />
-      ) : tab === 'terminal' && !remote ? (
-        <TerminalTab taskId={taskId} workspace={workspace} onOpenSystem={() => void openIn('terminal')} />
-      ) : tab === 'info' ? (
-        <InfoTab task={task} workspace={workspace} agentLabel={agentLabel} />
-      ) : (
-        <>
+      <div ref={body} className="flex min-h-0 flex-1">
+        {/* 对话：一直在，居中。窗口窄、面板盖住它时只是藏起来，输入框里打了一半的话还在 */}
+        <section aria-label={t('task.tabChat')} className={cover ? 'hidden' : 'flex min-w-0 flex-1 flex-col'}>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
             <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
               {/* 准备中还没有会话：先把发出去的需求显示出来 */}
@@ -941,10 +982,78 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 }}
               />
               {tuneError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{tuneError}</span>}
+              {openError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{openError}</span>}
+              {/* 输入框底下一行：这个任务在哪个项目、哪台设备、哪个分支上干活。点了在右边看详情 */}
+              <button type="button" title={t('task.tabInfo')} onClick={() => showPanel(true, 'info')} className="mt-2 flex max-w-full flex-wrap items-center gap-x-4 gap-y-0.5 px-1 text-left text-[length:var(--fs2)] text-fg3 hover:text-fg2">
+                {(remote ? remote.projectName : project?.name) && <span className="inline-flex min-w-0 items-center gap-[5px]"><Icon name="folder" size={13} /><span className="truncate">{remote ? remote.projectName : project?.name}</span></span>}
+                {remote ? (
+                  <span className="inline-flex items-center gap-[5px] whitespace-nowrap"><Icon name={platformIcon(remoteDevice?.platform ?? '')} size={13} />{deviceName}{remoteDevice && !remoteDevice.online && <span>· {t('org.offlineState')}</span>}</span>
+                ) : device && (
+                  <span className="inline-flex items-center gap-[5px] whitespace-nowrap"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
+                )}
+                {showBranch && (
+                  <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                    <Icon name="branch" size={13} />
+                    <Mono className="truncate">{workspace!.branch}</Mono>
+                    {workspace!.baseBranch && <>{t('task.from')}<Mono>{workspace!.baseBranch}</Mono></>}
+                  </span>
+                )}
+                {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">{t('card.inPlace')}</span>}
+              </button>
             </div>
           </div>
-        </>
-      )}
+        </section>
+        {panelShown && (
+          <aside aria-label={t('task.panel')} style={cover ? undefined : { width }} className={`relative flex min-w-0 flex-col ${cover ? 'flex-1' : 'shrink-0 border-l border-line'}`}>
+            {!cover && (
+              <div
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={t('task.panelResize')}
+                tabIndex={0}
+                onPointerDown={drag}
+                onDoubleClick={() => saveWidth(clampWidth(PANEL_DEFAULT))}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+                  e.preventDefault();
+                  saveWidth(clampWidth(width + (e.key === 'ArrowLeft' ? 24 : -24)));
+                }}
+                className="absolute inset-y-0 -left-[3px] z-10 w-[6px] cursor-col-resize hover:bg-accent-fg/40 focus-visible:bg-accent-fg/40"
+              />
+            )}
+            <div role="tablist" aria-label={t('task.panel')} className="flex shrink-0 items-center gap-x-5 border-b border-line pl-4 pr-2">
+              {/* 窗口窄、面板盖住了对话：页签里补一个「对话」，点了回去 */}
+              {cover && (
+                <button type="button" onClick={() => showPanel(false)} className={`box-border inline-flex items-center whitespace-nowrap border-b-2 border-transparent text-fg2 hover:text-fg ${isMac ? 'h-9' : 'h-10'}`}>{t('task.tabChat')}</button>
+              )}
+              {tabButton('changes', t('task.tabChanges'), fileCount)}
+              {!remote && tabButton('terminal', t('task.tabTerminal'))}
+              {tabButton('info', t('task.tabInfo'))}
+              <span className="flex-1" />
+              <IconButton icon="x" label={cover ? t('task.panelBack') : t('task.panelHide')} onClick={() => showPanel(false)} />
+            </div>
+            {page === 'changes' ? (
+              <ChangesTab
+                task={task}
+                workspace={workspace}
+                changes={changes}
+                refresh={refresh}
+                onDone={reload}
+                agentLabel={agentLabel}
+                // 批注发回会话：会话在等下一句话（或断开了、能重新接上）时才能发
+                send={{
+                  can: !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
+                  run: async (text) => (await hostFor(taskId)).command('session.send', { sessionId: session!.id, text }),
+                }}
+              />
+            ) : page === 'terminal' ? (
+              <TerminalTab taskId={taskId} workspace={workspace} onOpenSystem={() => void openIn('terminal')} />
+            ) : (
+              <InfoTab task={task} workspace={workspace} agentLabel={agentLabel} />
+            )}
+          </aside>
+        )}
+      </div>
       {switching !== null && <SwitchAgent task={task} workspace={workspace} changes={changes} fromLabel={agentLabel} notStarted={notStarted} running={task.status === 'running' || task.status === 'needs_input'} initialTo={switching} onClose={() => setSwitching(null)} />}
       {cancelling && <CancelTask task={task} onClose={() => setCancelling(false)} />}
     </>

@@ -571,7 +571,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const p = e.payload as { session?: { id: string; taskId: string }; taskId?: string; to?: string };
         if (e.type === 'session.started' && p.session && localTask(p.session.taskId)) k.db.prepare('INSERT OR IGNORE INTO org_sessions (session_id, task_id) VALUES (?, ?)').run(p.session.id, p.session.taskId);
         else if (e.type === 'task.statusChanged') k.db.prepare('UPDATE org_local SET status = ? WHERE task_id = ?').run(p.to ?? '', p.taskId ?? '');
-        else if (e.type.startsWith('project.') && connected && !reportTimer) {
+        else if ((e.type.startsWith('project.') || e.type === 'agent.changed') && connected && !reportTimer) {
           reportTimer = true;
           later(() => {
             reportTimer = false;

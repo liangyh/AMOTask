@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { createAntigravityAdapter, describeToolCall, parseAgyModels, type AgentEvent } from '@amotask/agent-adapters';
+import { agyCommand, createAntigravityAdapter, describeToolCall, type AgentEvent } from '@amotask/agent-adapters';
 import type { Item } from '@amotask/protocol';
 import { createTestHost, type TestHost } from './index';
 
@@ -31,6 +31,8 @@ beforeEach(() => {
   process.env.FAKE_AGY_LOG = logFile;
   delete process.env.FAKE_AGY_LOGIN;
   delete process.env.FAKE_AGY_NO_MODE;
+  delete process.env.FAKE_AGY_STATUS;
+  delete process.env.FAKE_AGY_ACP;
 });
 afterEach(async () => {
   await t?.stop();
@@ -46,8 +48,8 @@ const calls = (method: string) => sent().filter((m) => m.method === method);
 const answers = () => sent().filter((m) => m.id !== undefined && !m.method).map((m) => m.result);
 const configCalls = () => calls('session/set_config_option').map((c) => [c.params.configId, c.params.value]);
 
-async function setup() {
-  t = await createTestHost({ adapters: [createAntigravityAdapter({ executable: FAKE })] });
+async function setup(adapter = createAntigravityAdapter({ executable: FAKE })) {
+  t = await createTestHost({ adapters: [adapter] });
   const p = await t.client.command('project.add', { path: repo });
   if (!p.ok) throw new Error(p.message);
   const created = await t.client.command('task.create', { title: '加重试', agent: 'antigravity', projectId: p.data.projectId, workspaceMode: 'worktree' });
@@ -83,10 +85,60 @@ test('探测：版本、登录状态、权限模式里没有自动放行；指�
   const p = await a.probe();
   expect(p.login).toBe('none');
   expect(p.detail).toContain('login');
+  // 没登录是问过会话才下的结论：login --status 说没登录之后，又开了一个空会话，会话也报没登录
+  expect(calls('session/new')).toHaveLength(1);
 
   const missing = await createAntigravityAdapter({ executable: join(repo, '没有这个程序') }).probe();
   expect(missing.installed).toBe(false);
   expect(missing.detail).toContain('antigravity.google/cli/install');
+});
+
+test('login --status 说没登录、会话却开得起来：以会话为准，算登录了；问的那个会话不在项目里开、问完就关', async () => {
+  process.env.FAKE_AGY_STATUS = 'wrong';
+  const a = createAntigravityAdapter({ executable: FAKE });
+  const p = await a.probe();
+  expect(p).toMatchObject({ installed: true, login: 'subscription' });
+  expect(p.detail).not.toContain('还没登录');
+  // 只开了一个空会话：在临时目录里，没发消息，问完关掉
+  const opened = calls('session/new');
+  expect(opened).toHaveLength(1);
+  expect(opened[0]!.params.cwd).not.toBe(repo);
+  expect(existsSync(opened[0]!.params.cwd)).toBe(false); // 临时目录用完删了
+  expect(calls('session/prompt')).toHaveLength(0);
+  expect(calls('session/close')[0]!.params).toEqual({ sessionId: 'ses_1' });
+  // 顺带知道了能选哪些模型，马上要模型列表时不用再问一次
+  expect((await a.listModels!()).map((m) => m.id)).toEqual(['default', 'gemini-a', 'gemini-b']);
+  expect(calls('session/new')).toHaveLength(1);
+});
+
+test('确认不了登录了没有（会话服务起不来）：不说成没登录，说明没能确认', async () => {
+  process.env.FAKE_AGY_STATUS = 'wrong';
+  process.env.FAKE_AGY_ACP = 'broken';
+  const p = await createAntigravityAdapter({ executable: FAKE }).probe();
+  expect(p.installed).toBe(true);
+  expect(p.login).toBeUndefined();
+  expect(p.detail).toContain('没能确认');
+});
+
+test('启动时没登录，之后登录了：会话一开起来，agent 的状态就跟着变成已登录，不用重启', async () => {
+  process.env.FAKE_AGY_LOGIN = 'none';
+  const taskId = await setup();
+  const info = async () => (await host().client.query('agent.list', {})).data.find((a) => a.id === 'antigravity')!;
+  expect(await info()).toMatchObject({ installed: true, login: 'none' });
+  // 没登录时要不到模型，用备用的；这个结果不能记住
+  expect((await host().client.query('agent.models', { agent: 'antigravity' })).data.map((m) => m.id)).toEqual(['default']);
+
+  // 人在终端里登录了。login --status 还是说没登录（真的 agy 上碰到过），会话开得起来就算数
+  delete process.env.FAKE_AGY_LOGIN;
+  process.env.FAKE_AGY_STATUS = 'wrong';
+  await host().client.command('run.start', { taskId, prompt: '等中断' });
+  const changed = await host().waitFor('agent.changed');
+  expect(changed.payload.agents.find((a) => a.id === 'antigravity')).toMatchObject({ login: 'subscription' });
+  expect(await info()).toMatchObject({ login: 'subscription' });
+  expect((await info()).detail).not.toContain('还没登录');
+  expect((await host().client.query('agent.models', { agent: 'antigravity' })).data.map((m) => m.id)).toEqual(['default', 'gemini-a', 'gemini-b']);
+  const a1 = await nextApproval(taskId);
+  await host().client.command('session.interrupt', { sessionId: a1.payload.sessionId });
 });
 
 test('完整的一轮：开会话时明确设成每次询问；批准命令和改文件，改动落在 worktree 里', async () => {
@@ -185,16 +237,19 @@ test('接不上原来的会话：说明一句，重新开一个', async () => {
   expect(calls('session/new')).toHaveLength(1);
 });
 
-test('模型列表向 agy 要；开始时选的模型、权限和思考强度交给它；中途换的马上生效，换回默认交回它原来的设置', async () => {
+test('模型列表用会话报的（不靠 agy models）；开始时选的模型、权限和思考强度交给它；中途换的马上生效，换回默认交回它原来的设置', async () => {
   const taskId = await setup();
+  // 假 agy 没有 models 这个子命令：列表是开一个空会话、从它的模型设置项里取的
   expect((await host().client.query('agent.models', { agent: 'antigravity' })).data).toEqual([
-    { id: 'default', label: '默认', description: '跟随 Antigravity 自己的设置', isDefault: true, main: true },
-    { id: 'gemini-a-high', label: 'Gemini A (High)', description: '', isDefault: false, main: true },
+    // 「默认」后面带的是 Antigravity 自己的设置现在用的模型
+    { id: 'default', label: 'Gemini B', description: '跟随 Antigravity 自己的设置', isDefault: true, main: true },
+    { id: 'gemini-a', label: 'Gemini A', description: '', isDefault: false, main: true },
     { id: 'gemini-b', label: 'Gemini B', description: '', isDefault: false, main: true },
   ]);
+  expect(calls('session/prompt')).toHaveLength(0);
 
-  // gemini-a-high 在会话的设置项里叫 gemini-a（按前缀认）；「很高」是 Antigravity 的 Extra
-  await host().client.command('run.start', { taskId, prompt: '等中断', model: 'gemini-a-high', permissionMode: 'accept-edits', effort: 'xhigh' });
+  // 列表里的 id 就是会话认的写法，原样交回去；「很高」是 Antigravity 的 Extra
+  await host().client.command('run.start', { taskId, prompt: '等中断', model: 'gemini-a', permissionMode: 'accept-edits', effort: 'xhigh' });
   const a1 = await nextApproval(taskId);
   const sessionId = a1.payload.sessionId;
   expect(configCalls()).toEqual([['mode', 'accept-edits'], ['model', 'gemini-a'], ['thought_level', 'extra']]);
@@ -203,6 +258,10 @@ test('模型列表向 agy 要；开始时选的模型、权限和思考强度交
   expect((await host().client.command('session.configure', { sessionId, model: 'default', permissionMode: 'plan', effort: 'default' })).ok).toBe(true);
   // Host 按模型、权限模式、思考强度的顺序交，每一项都等 agy 回了才返回
   expect(configCalls().slice(3)).toEqual([['model', 'gemini-b'], ['mode', 'plan'], ['thought_level', 'medium']]);
+  // 界面收到的最后一次会话更新里，实际在用的模型已经是换过之后的（对话里 agent 名字后面显示的就是它）
+  await host().waitFor('session.updated', (e) => e.payload.session.id === sessionId && e.payload.session.activeModel === 'Gemini B');
+  const updates = host().events.filter((e) => e.type === 'session.updated') as { payload: { session: { model: string | null; activeModel: string | null } } }[];
+  expect(updates.at(-1)!.payload.session).toMatchObject({ model: null, activeModel: 'Gemini B', permissionMode: 'plan' });
   await host().client.command('session.interrupt', { sessionId });
 });
 
@@ -223,8 +282,24 @@ test('没登录、这一轮出错：错误说成人话', async () => {
   expect(failed.at(-1)).toMatchObject({ type: 'turn', outcome: 'failed', error: '额度用完了' });
 });
 
-test('整理 agy models 的输出、把工具调用说成人话', () => {
-  expect(parseAgyModels('ID   NAME\ngemini-4-neon-high     Gemini 4 Neon (High)\n\nnot a row\n').map((m) => m.id)).toEqual(['default', 'gemini-4-neon-high']);
+test('登录提示里的命令：装在平常的位置只写 agy，别处才写完整路径；两条登录的路都写上', async () => {
+  // Homebrew 装的在 /opt/homebrew/bin：终端里直接敲 agy 就行，不写成完整路径
+  const brew = join(repo, 'homebrew', 'bin');
+  expect(agyCommand(join(brew, 'agy'), [brew], 'darwin')).toBe('agy');
+  expect(agyCommand(join(brew, 'agy.exe'), [brew.toUpperCase()], 'win32')).toBe('agy');
+  // 不在这些目录里的，写完整路径；路径里有空格要加引号，能直接粘贴
+  const odd = join(repo, 'my tools', 'agy');
+  expect(agyCommand(odd, [brew], 'darwin')).toBe(`'${odd}'`);
+  // 名字不是 agy 的（别的版本、包了一层的脚本）也写完整路径
+  expect(agyCommand(join(brew, 'agy-nightly'), [brew], 'darwin')).toContain('agy-nightly');
+
+  process.env.FAKE_AGY_LOGIN = 'none';
+  const p = await createAntigravityAdapter({ executable: FAKE }).probe();
+  expect(p.detail).toMatch(/运行 .*fake-agy\.mjs'? login 登录一次（或者直接运行 .*fake-agy\.mjs'?，按它的提示登录）/);
+  expect(p.detail).not.toContain('重启');
+});
+
+test('把工具调用说成人话', () => {
   const cwd = join(repo, 'w');
   expect(describeToolCall({ toolCallId: 'a', kind: 'read', locations: [{ path: join(cwd, 'src', 'a.ts') }] }, cwd)).toEqual({ verb: '读取', target: join('src', 'a.ts') });
   expect(describeToolCall({ toolCallId: 'b', kind: 'edit', title: 'Edit', locations: [{ path: join(cwd, 'a.ts') }], content: [{ type: 'diff', path: join(cwd, 'a.ts'), oldText: 'x\ny\n', newText: 'x\nz\nw\n' }] }, cwd))
