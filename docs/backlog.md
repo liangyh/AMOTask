@@ -37,6 +37,7 @@
 | 桌面应用里组织相关的系统通知、托盘上的数字、主机退出前的提醒 | 桌面壳没有自动测试；这几处只过了类型检查和构建，没在桌面应用里看过 |
 | 组织相关界面在 Windows 样式下的全部页面、浅色下的样子 | 浏览器里用 `?platform=win` 看过「加入组织」「设备与成员」「需要你」和看板，别的没逐页看 |
 | 很长的会话、很多设备时主机的表现 | 主机把每条会话内容都存一份、把组织任务的每次变化广播给所有在线设备，只在几个任务、两三台设备的规模上跑过 |
+| Antigravity 适配器（`agy acp`） | 2026-12-14 写完，只用说 ACP 的假 `agy`（`packages/testkit/src/fixtures/fake-agy.mjs`）测过。开发机上装的是 Antigravity 桌面版 2.39，没装 `agy` 命令行，真的 Antigravity 一轮都没跑过。按官方文档写的、没核对过的地方：`agy --version` 和 `agy models` 的输出格式；`agy login --status` 的退出码（用 API key 或 ADC 登录时会怎么报不知道）；`agy acp` 的 `initialize` 里报不报 `loadSession`、`promptCapabilities.image`；模式、模型、思考强度是不是用 `session/set_config_option` 设、设置项的 id 和值叫什么（文档写的是 `mode`、`model`、`thought_level`）；`session/request_permission` 给的选项有没有 `allow_once` 和 `reject_once`；`agy models` 给的模型名能不能直接交给会话的模型设置（现在还会按前缀认，比如 `gemini-4-neon-high` 认成 `gemini-4-neon`）；第一次在一个目录里用时要不要先信任这个目录；Windows 上 `%LOCALAPPDATA%\agy\bin` 这个安装位置 |
 
 ## 已知的缺口
 
@@ -61,6 +62,11 @@
 - Codex 的计划模式（只出方案、不动手）没有提供，它的权限模式里只有「只读」。
 - 每个 Codex 会话一个 `codex app-server` 进程，跟着 Host 退出，Host 重启后用 `thread/resume` 接上。architecture.md 原来设想的「app-server 比 Host 活得久、新 Host 接管」没做。
 - Codex app-server 的接口按 0.162.1 写，没有按版本分支。Codex 改了接口，会话里会出现「Codex 返回了错误」。
+- Antigravity 不提供「本次会话内总是允许」：ACP 的 allow_always 会不会写进 Antigravity 自己的权限设置说不准，不能保证只在这次会话里有效。也不提供它的 auto 模式（它自己判断哪些命令安全、直接放行）和跳过所有审批。
+- Antigravity 拒绝时写的理由交不过去（ACP 的拒绝不带理由，一轮当中也不能插话），会话里会说明，要人在这一轮结束后自己再发。
+- Antigravity 不会向人提问、不能插话（ACP 不支持在一轮当中追加消息）；它的思考过程、计划、子 agent 先不显示。
+- Antigravity 的「最近打开过的仓库」没有读：它的项目记录里没有路径，命令行也没有能列出工作区的命令。
+- 每个 Antigravity 会话一个 `agy acp` 进程，跟着 Host 退出。
 - 项目设置只存在这台电脑上。团队想共用 setup 脚本，现在只能把脚本放进仓库，再在项目设置里写上怎么跑它。
 - mac 菜单栏右边图标太多时，托盘图标会被挤到刘海后面看不见（开发机上实际碰到了：图标在 x=825，正好在刘海下面）。应用没法决定图标放在哪；窗口关了可以点 Dock 图标再打开。桌面壳启动 3 秒后会在输出里记下图标的位置，方便查。
 

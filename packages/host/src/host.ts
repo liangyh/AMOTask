@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { createClaudeAdapter, createCodexAdapter, createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
+import { createAntigravityAdapter, createClaudeAdapter, createCodexAdapter, createFakeAdapter, type AgentAdapter } from '@amotask/agent-adapters';
 import { createKernel, type KernelHandle } from '@amotask/kernel';
 import { createOrg, destroyHub, hubExists, startHub, type HubHandle } from '@amotask/hub';
 import { deviceModule, orgModule, projectModule, runModule, sessionModule, taskModule, terminalModule, workspaceModule, type GhRunner, type Opener } from '@amotask/modules';
@@ -80,7 +80,7 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
   if (process.platform !== 'win32') chmodSync(tokenFile, 0o600);
 
   // 接一种新的 agent：在这里加一个适配器。演示 agent 一直留着，没装任何 agent 时也能把流程走一遍。
-  const adapters = opts.adapters ?? [createClaudeAdapter(), createCodexAdapter({ clientVersion: pkg.version }), createFakeAdapter()];
+  const adapters = opts.adapters ?? [createClaudeAdapter(), createCodexAdapter({ clientVersion: pkg.version }), createAntigravityAdapter({ clientVersion: pkg.version }), createFakeAdapter()];
   // 新任务默认用第一个装好的 agent
   const installed = await Promise.all(adapters.map((a) => a.probe().then((p) => p.installed, () => false)));
   const defaultAgent = adapters.find((_, i) => installed[i])?.id ?? adapters.at(-1)!.id;

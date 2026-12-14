@@ -104,6 +104,8 @@
 - [x] 只装了桌面版也能用（2026-12-14，macOS 和 Windows）：找不到命令行版时，用 Claude 桌面版自带的 Claude Code（`~/Library/Application Support/Claude/claude-code/` 下最新的、校验过的那份）和 ChatGPT 桌面版自带的 Codex（`ChatGPT.app` 里的 `codex-cli`，按包里 `codex-package.json` 写的入口）；装了命令行版的仍然优先用命令行版。Claude 的登录状态改成问 `claude auth status`（老版本没有这个命令时还看配置文件）；用的是桌面版自带的程序又没登录时，提示里给出能直接粘贴进终端的完整命令。Windows 上：Claude 桌面版自带的在 `%LOCALAPPDATA%\Claude-Data\<包名>\claude-code\<版本>\<哈希>\claude.exe`（早先的版本在 `%APPDATA%\Claude\claude-code`），Codex 桌面版会把自带的 `codex.exe` 拷到 `%LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\`，每份问一次版本号（`--version`，同一份程序只问一次），挑最新的；顺带补上官方安装脚本装的 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`。`claude auth status` 在 Windows 上把账号登录报成 `oauth_token`，也算订阅；登录提示里的完整命令按 PowerShell 写
 - [x] 和设计稿对齐的几处：任务编号和看得懂的分支名、路径缩成 `~`、对话里显示在用的模型、收尾时删除远端分支、搜索也搜会话内容、mac 侧栏也有「设置」；设置里 Git 和 gh 挪到「通用」的「这台电脑上的工具」，Agent 分页只列 agent
 
+- [x] Antigravity 适配器（2026-12-14，见[决策记录](decisions.md) D26）：用本机装好的 Antigravity 命令行（`agy`）和现有登录，会话走它官方的 ACP 服务（`agy acp`）。ACP 的部分单独写成通用的客户端（`acp.ts`），以后别的说 ACP 的 agent 可以接着用。流式输出、审批（选 allow_once 或 reject_once）、中断（`session/cancel`）、Host 重启后用 `session/load` 接着原来的会话；模型列表向 `agy models` 要；开会话时明确设成「每次询问」，设不上就不开始。权限模式三种：每次询问、自动允许改文件、先做计划。不会向人提问、不能插话。Antigravity 桌面版不带 `agy`，没装时设置里给出安装命令。只用假的 `agy` 测过，没用真的跑过，见 [backlog.md](backlog.md)
+
 还没做：
 
 - [ ] 完整的内嵌终端和终端兜底（PTY 适配器）
@@ -142,7 +144,7 @@
 
 ## M4 协作与编排
 
-没开始，按需排期：权限细化、评论、任务依赖和队列、无界面 Host、ACP、网页端和移动端。不做 agent 拆子任务和协调者带工人的编排（[决策记录](decisions.md) D22）。
+没开始，按需排期：权限细化、评论、任务依赖和队列、无界面 Host、ACP（通用的客户端已经随 Antigravity 适配器写好，还差按配置接任意 ACP agent）、网页端和移动端。不做 agent 拆子任务和协调者带工人的编排（[决策记录](decisions.md) D22）。
 
 ## 怎么更新这份文档
 
