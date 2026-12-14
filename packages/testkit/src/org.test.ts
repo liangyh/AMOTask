@@ -24,7 +24,9 @@ const boot = async (): Promise<TestHost> => {
 };
 afterEach(async () => {
   for (const h of hosts.splice(0)) await h.stop().catch(() => {});
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  // Host 停下的时候，它为了上报项目而起的 git 可能还没退出（重启后一连上主机就会查一遍项目的 git 情况）。
+  // Windows 上这种进程占着仓库目录，这时删会报 EPERM：隔一会儿再试，等它退出
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
 });
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
