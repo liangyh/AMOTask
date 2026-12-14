@@ -248,17 +248,20 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
       pendingTimer = false;
       if (!link || !connected) return;
       link.request('pending', {}).then((list) => {
+        if (stopped) return;
         pending = list;
         k.events.append('org.pendingChanged', {});
       }, () => {});
     }, 80);
   };
   const onNotice = (method: string, raw: unknown): void => {
-    if (!membership()) return;
+    if (stopped || !membership()) return;
     if (method === 'directory') {
       directory = raw as HubNotices['directory'];
       setKv('directory', JSON.stringify(directory));
       changed();
+      // 哪些审批和提问轮到我答，取决于各台设备的策略和主人是谁：有人改了策略（比如收紧成只有主人能答），这里也要跟着变
+      refreshPending();
     } else if (method === 'task') {
       const { task } = raw as HubNotices['task'];
       const had = cachedTask(task.task.id);
@@ -286,7 +289,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     if (pumping) return;
     pumping = true;
     try {
-      while (connected && uplink && link) {
+      while (connected && uplink && link && !stopped) {
         const batch = k.events.since(cursor, 300);
         if (!batch.length) break;
         const upTo = batch.at(-1)!.seq;
@@ -325,14 +328,14 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   const flushOutbox = async (): Promise<void> => {
     const rows = k.db.prepare('SELECT id, kind, data FROM org_outbox ORDER BY id').all() as { id: number; kind: string; data: string }[];
     for (const row of rows) {
-      if (!link || !connected) return;
+      if (!link || !connected || stopped) return;
       try {
         if (row.kind === 'dispatch') {
           const d = JSON.parse(row.data) as { deviceId: string; task: DispatchRequest };
           saveTask((await link.request('dispatch', d)).task);
         } else await link.request('delivery', JSON.parse(row.data) as HubMethods['delivery'][0]);
       } catch (e) {
-        if (['hub_offline', 'timeout'].includes(codeOf(e))) return; // 又断了：留着下次再发
+        if (stopped || ['hub_offline', 'timeout'].includes(codeOf(e))) return; // 又断了：留着下次再发
         // 主机不接受（比如那台设备的主人没放开）：在任务板上写明没送成的原因
         if (row.kind === 'dispatch') {
           const d = JSON.parse(row.data) as { task: DispatchRequest };
@@ -340,6 +343,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
           if (t) saveTask({ ...t, delivery: 'rejected', reason: messageOf(e) });
         }
       }
+      if (stopped) return;
       k.db.prepare('DELETE FROM org_outbox WHERE id = ?').run(row.id);
     }
   };
@@ -349,8 +353,10 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     const l = link;
     const m = membership();
     if (!l || !m) return;
-    const r = await l.request('sync', { report: await report(), policy: policy() });
-    if (link !== l || !membership()) return;
+    const mine = await report();
+    if (stopped || link !== l) return; // 等的这一会儿 Host 在停了、或者换了连接：数据库可能已经关了，不再往下做
+    const r = await l.request('sync', { report: mine, policy: policy() });
+    if (stopped || link !== l || !membership()) return;
     k.db.prepare('UPDATE org_membership SET org_name = ?, member_name = ?, role = ? WHERE id = 1').run(r.org.name, r.me.name, r.me.role);
     directory = r.directory;
     setKv('directory', JSON.stringify(directory));
@@ -366,10 +372,12 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     cursor = r.cursor ?? k.events.head();
     pinned = cursor;
     if (r.cursor === null) await l.request('events', { events: [], upTo: cursor });
+    if (stopped || link !== l) return;
     uplink = true;
     for (const taskId of watched) void l.request('watch', { taskId, on: true }).catch(() => {});
     changed();
     await flushOutbox();
+    if (stopped || link !== l) return;
     changed();
     void pump();
     refreshPending();
@@ -387,7 +395,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         connected = up;
         if (up) {
           failures = 0;
-          return void sync().catch((e) => console.error('[org] 和主机同步出错', e));
+          return void sync().catch((e) => !stopped && console.error('[org] 和主机同步出错', e));
         }
         uplink = false;
         if (problem?.code === 'removed') return forget();

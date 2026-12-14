@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { createOrg, startHub } from '@amotask/hub';
 import { RemoteClient, type CommandResult, type DeviceReport, type OrgState } from '@amotask/protocol';
 import { newIdentity } from '@amotask/protocol/node';
@@ -11,6 +11,9 @@ import { createTestHost, type TestHost } from './index';
 
 // M3 组网：几台真的 Host（各有各的数据目录），在回环地址上用真的连接组成一个组织。
 // 创建和加入、派发、远程对话和审批、收尾、设备策略、排队和补传、审计，都只用命令和查询来验证。
+
+// 每个测试要起两三台 Host、建 git 仓库、走配对：Windows 的 CI 上比 mac 慢十倍左右，默认的 15 秒不够
+vi.setConfig({ testTimeout: 90_000 });
 
 const hosts: TestHost[] = [];
 const dirs: string[] = [];
@@ -43,7 +46,8 @@ const must = async <T>(p: Promise<CommandResult>): Promise<T> => {
   if (!r.ok) throw new Error(`${r.code}: ${r.message}`);
   return r.data as T;
 };
-const until = async (what: string, fn: () => Promise<unknown> | unknown, ms = 8000): Promise<void> => {
+const SLOW = 30_000; // 等一件事最多等这么久（慢的机器上也够）
+const until = async (what: string, fn: () => Promise<unknown> | unknown, ms = SLOW): Promise<void> => {
   const end = Date.now() + ms;
   for (;;) {
     if (await fn()) return;
@@ -178,7 +182,7 @@ test('甲给乙的电脑派任务：在乙那里建任务、干活，甲实时�
   expect(await onB.command('run.start', { taskId, prompt: '登录接口偶发 502，加上重试' })).toEqual({ ok: true, data: {} });
 
   // 乙那边的 agent 要跑命令：甲这边实时收到，「等我处理」里也有
-  const asked = await a.waitFor('org.remoteEvent', (e) => e.payload.taskId === taskId && e.payload.event.type === 'approval.requested');
+  const asked = await a.waitFor('org.remoteEvent', (e) => e.payload.taskId === taskId && e.payload.event.type === 'approval.requested', SLOW);
   const { sessionId, itemId } = asked.payload.event.payload as { sessionId: string; itemId: string };
   await until('甲的待处理里有这个审批', async () => (await a.client.query('org.pending', {})).data.some((p) => p.item.id === itemId));
   expect((await a.client.query('org.pending', {})).data[0]).toMatchObject({ taskId, deviceId: bId, item: { kind: 'approval', state: 'pending', command: 'npm test -- auth' } });
@@ -256,9 +260,9 @@ test('主机不在线：本机照常，派发先记在本机，执行设备的�
 
   // 本机功能照常：乙在自己电脑上把这个任务做到待审阅
   await must(b.client.command('run.start', { taskId: first, prompt: '主机不在的时候干的活' }));
-  const ask = await b.waitFor('approval.requested', (e) => e.payload.taskId === first);
+  const ask = await b.waitFor('approval.requested', (e) => e.payload.taskId === first, SLOW);
   await must(b.client.command('approval.respond', { sessionId: ask.payload.sessionId, itemId: ask.payload.itemId, decision: 'approve' }));
-  await b.waitFor('task.statusChanged', (e) => e.payload.taskId === first && e.payload.to === 'in_review');
+  await b.waitFor('task.statusChanged', (e) => e.payload.taskId === first && e.payload.to === 'in_review', SLOW);
   // 丙看到的是上次同步的内容
   expect(await orgTask(c, first)).toMatchObject({ task: { status: 'backlog' } });
 
@@ -291,7 +295,7 @@ test('别人派来的任务默认要主人点接受：接受后才建任务；�
   expect(await orgTask(a, taskId)).toMatchObject({ delivery: 'pending' });
   // 乙那里还没有这个任务，只是在等他处理
   expect((await b.client.query('task.get', { taskId })).data).toBeNull();
-  await b.waitFor('org.incomingChanged');
+  await b.waitFor('org.incomingChanged', () => true, SLOW);
   expect((await b.client.query('org.incoming', {})).data).toMatchObject([{ taskId, title: '等乙接受', workspaceMode: 'worktree', from: { name: '陈屿' } }]);
 
   await must(b.client.command('org.accept', { taskId, accept: true }));
@@ -346,11 +350,14 @@ test('设备策略把关：不相干的人动不了别人的任务，权限模�
 
   // 开始第一个；乙规定别人的任务同时只能跑一个，第二个开始不了
   await must(onB.command('run.start', { taskId, prompt: '开始' }));
-  const asked = await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId);
+  const asked = await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW);
   const second = (await must<{ taskId: string }>(dispatch(a, bId, projectId, '第二个'))).taskId;
   expect(await onB.command('run.start', { taskId: second, prompt: '也开始' })).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('最多跑 1 个') });
 
-  // 乙收紧成只有自己能答审批：甲答不了，乙在自己电脑上答
+  // 乙收紧成只有自己能答审批：甲答不了，乙在自己电脑上答。
+  // 先等甲的待处理里确实有它、之前的刷新都落定：要验证的是乙的策略一改，甲的待处理跟着变，而不是碰巧赶上别的刷新
+  await until('甲的待处理里有这个审批', async () => (await a.client.query('org.pending', {})).data.some((p) => p.item.id === asked.payload.itemId));
+  await new Promise((r) => setTimeout(r, 300));
   await must(b.client.command('org.setPolicy', { approvals: 'owner' }));
   const answer = { sessionId: asked.payload.sessionId, itemId: asked.payload.itemId, decision: 'approve' as const };
   expect(await onB.command('approval.respond', answer)).toMatchObject({ ok: false, code: 'not_permitted' });
