@@ -340,10 +340,10 @@ const modelLabel = (id: string, list: ModelOption[] | undefined) => {
   if (m?.isDefault || (!m && id === 'default')) return m?.label ? t('model.defaultIs', { model: m.label }) : t('model.default');
   return m?.label ?? id[0]!.toUpperCase() + id.slice(1);
 };
-const modeLabel = (id: string) => ({ default: t('mode.default'), acceptEdits: t('mode.acceptEdits'), plan: t('mode.plan') } as Record<string, string>)[id] ?? id;
 
 // 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示；模型列表还没取到时也先不显示
-export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: string[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
+// 权限模式的名字和说明由 agent 的适配器给，各家不一样
+export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: { id: string; label: string; description: string }[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false }: {
@@ -466,7 +466,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
             <Popup small icon="spark" label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
           )}
           {tuning && tuning.modes.length > 1 && !closed && (
-            <Popup small icon="shield" label={t('composer.mode')} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m, label: modeLabel(m) }))} />
+            <Popup small icon="shield" label={t('composer.mode')} title={tuning.modes.find((m) => m.id === tuning.mode)?.description} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m.id, label: m.label }))} />
           )}
           <span className="flex-1" />
           {working && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
@@ -607,8 +607,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
   const agentInfo = agents.find((a) => a.id === task?.agent);
-  // 模型列表向 agent 实时要（Claude Code 按账号给）；agent 声明了能选模型才去要
-  const canPickModel = (agentInfo?.models.length ?? 0) > 1;
+  // 模型列表向 agent 实时要（按账号和 agent 自己的配置给）；agent 声明了能选模型才去要
+  // 备用列表不是空的就去要（Codex 的备用列表只有「默认」一项）；要回来的不止一项才显示下拉
+  const canPickModel = (agentInfo?.models.length ?? 0) > 0;
   const modelList = useStore((s) => (task ? s.models[task.agent] : undefined));
   useEffect(() => {
     if (task?.agent && canPickModel) void useStore.getState().loadModels(task.agent);
@@ -625,7 +626,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
   };
   const runStart = async (text: string, attachments?: string[]) =>
-    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0] ? { permissionMode: startMode } : {}) });
+    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}) });
   const [tuneError, setTuneError] = useState<string | null>(null);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
   const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
@@ -817,7 +818,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   models: modelOptions,
                   modes,
                   model: currentModel,
-                  mode: notStarted ? startMode || modes[0] || '' : session?.permissionMode ?? modes[0] ?? '',
+                  mode: notStarted ? startMode || modes[0]?.id || '' : session?.permissionMode ?? modes[0]?.id ?? '',
                   onModel: (v) => (notStarted ? setStartModel(v) : void configure({ model: v })),
                   onMode: (v) => (notStarted ? setStartMode(v) : void configure({ permissionMode: v })),
                 }}

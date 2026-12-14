@@ -1,11 +1,12 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModelChoice, type StartOptions } from './types';
+import { isRepo } from './util';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -112,15 +113,6 @@ function claudeConfig(): { oauthAccount?: unknown; projects?: Record<string, { l
   return null;
 }
 
-// 是一个普通的 git 仓库（.git 是目录）。worktree 的 .git 是个文件，会被排除：任务的 worktree 不该出现在「最近的仓库」里
-const isRepo = (p: string) => {
-  try {
-    return statSync(join(p, '.git')).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
 // Claude Code 给的模型列表整理成界面用的：
 // 「默认」那一项写明它现在指向哪个模型；和默认指向同一个模型的其他项（比如 opus 这个别名）不重复列；
 // 每个系列（Opus、Fable、Sonnet、Haiku）第一次出现的算主要的，其余的是老版本，按系列排在后面
@@ -156,7 +148,15 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
     label: 'Claude Code',
     // models 是备用的：平时模型列表向 Claude Code 实时要（listModels），要不到时才用这几个别名。
     // 权限模式不提供「跳过所有审批」，审批是这个应用的核心
-    capabilities: { needsProject: true, questions: true, resume: true, steer: true, models: ['default', 'fable', 'opus', 'sonnet', 'haiku'], permissionModes: ['default', 'acceptEdits', 'plan'], images: true },
+    capabilities: {
+      needsProject: true, questions: true, resume: true, steer: true, images: true,
+      models: ['default', 'fable', 'opus', 'sonnet', 'haiku'],
+      permissionModes: [
+        { id: 'default', label: '每次询问', description: '改文件、跑命令之前都问你' },
+        { id: 'acceptEdits', label: '自动允许改文件', description: '改文件不问你，跑命令还是要问' },
+        { id: 'plan', label: '只做计划，不改文件', description: '只读代码、出方案，不动文件' },
+      ],
+    },
 
     async probe(): Promise<AgentAvailability> {
       const exe = findClaude(opts.executable);
@@ -165,7 +165,8 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       // 登录了没有：配置里有账号信息就是用订阅登录的；没有但设了 API key 也能用
       const config = claudeConfig();
       const login = config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined;
-      return { installed: true, version, ...(login ? { login } : {}), detail: `用本机的 Claude Code（${exe}）和你现有的登录` };
+      // 没登录时 detail 说清楚怎么登录，界面直接显示它
+      return { installed: true, version, ...(login ? { login } : {}), detail: login === 'none' ? '还没登录。在终端里运行 claude 登录一次，再重启 AMOTask' : `用本机的 Claude Code（${exe}）和你现有的登录` };
     },
 
     // 向 Claude Code 要它现在能选的模型（按账号、订阅和设置）。只启动它问一句，不发消息、不调用模型，问完就关

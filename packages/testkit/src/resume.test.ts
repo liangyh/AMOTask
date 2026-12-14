@@ -178,6 +178,24 @@ test('agent 干活途中插话：支持的 agent 收得到，消息记进会话�
   expect((await t.client.query('agent.list', {})).data[0]).toMatchObject({ steer: true });
 });
 
+test('同一个 agent 进程上接着聊第二轮：这一轮结束后会话回到空闲，不会一直停在运行中', async () => {
+  // 第一轮做完后 agent 进程还在（像 Claude Code、Codex 那样），第二条消息直接交给它
+  const agent = recorder(false, (_n, push) => done(push), false, (_text, push) => done(push));
+  t = await createTestHost({ adapters: [agent] });
+  const taskId = await create('聊两轮');
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  const [s] = await sessionOf(taskId);
+  expect(s!.status).toBe('idle');
+
+  const mark = lastSeq();
+  expect((await t.client.command('session.send', { sessionId: s!.id, text: '再改一点' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review' && e.seq > mark);
+  expect(agent.starts).toHaveLength(1);
+  expect((await sessionOf(taskId))[0]!.status).toBe('idle');
+  // 第三条消息也照常交给它，不会被当成「干活途中插话」拒掉（这个 agent 不支持插话）
+  expect((await t.client.command('session.send', { sessionId: s!.id, text: '最后一点' })).ok).toBe(true);
+});
+
 test('不支持插话的 agent，干活途中发消息会被拒绝', async () => {
   const agent = recorder(true, (_n, push) => push({ type: 'tool', ref: 't', verb: '读取', target: 'a.ts', state: 'running' }));
   t = await createTestHost({ adapters: [agent] });
@@ -305,7 +323,7 @@ test('切模型和权限：开始时带上的会交给 agent；中途换的当�
   const set: string[] = [];
   const agent = recorder(true, (_n, push) => done(push));
   agent.capabilities.models = ['default', 'opus', 'sonnet'];
-  agent.capabilities.permissionModes = ['default', 'acceptEdits', 'plan'];
+  agent.capabilities.permissionModes = [{ id: 'default', label: '每次询问' }, { id: 'acceptEdits', label: '自动允许改文件' }, { id: 'plan', label: '只做计划' }];
   const start = agent.start.bind(agent);
   agent.start = async (o) => {
     const s = await start(o);
@@ -320,7 +338,7 @@ test('切模型和权限：开始时带上的会交给 agent；中途换的当�
     return orig(o);
   };
   t = await createTestHost({ adapters: [agent] });
-  expect((await t.client.query('agent.list', {})).data[0]).toMatchObject({ models: ['default', 'opus', 'sonnet'], permissionModes: ['default', 'acceptEdits', 'plan'] });
+  expect((await t.client.query('agent.list', {})).data[0]).toMatchObject({ models: ['default', 'opus', 'sonnet'], permissionModes: [{ id: 'default', label: '每次询问', description: '' }, { id: 'acceptEdits', label: '自动允许改文件', description: '' }, { id: 'plan', label: '只做计划', description: '' }] });
 
   const created = await t.client.command('task.create', { title: '换模型' });
   if (!created.ok) throw new Error(created.message);

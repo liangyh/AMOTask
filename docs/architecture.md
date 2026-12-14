@@ -359,9 +359,12 @@ interface AgentSession {
 | | Claude Agent SDK | Codex app-server | ACP |
 |---|---|---|---|
 | 流式输出 | `query()` 返回的消息流 | `turn/start` 之后的通知 | `session/update` 通知 |
-| 审批 | `canUseTool` 回调 | `item/commandExecution/requestApproval`、`item/fileChange/requestApproval` | `session/request_permission` |
+| 审批 | `canUseTool` 回调 | `item/commandExecution/requestApproval`、`item/fileChange/requestApproval`、`item/permissions/requestApproval` | `session/request_permission` |
+| 提问 | `AskUserQuestion` 工具（也走 `canUseTool`） | `item/tool/requestUserInput`（实验接口） | — |
+| 插话 | 往输入流里再推一条消息 | `turn/steer` | — |
 | 工作目录 | `cwd` 选项 | 开线程时指定 | 开会话时指定 |
-| 恢复 | `resume` 传会话 id | 恢复线程 | 取决于 agent 是否支持 |
+| 恢复 | `resume` 传会话 id | `thread/resume` 传线程 id | 取决于 agent 是否支持 |
+| 模型列表 | `supportedModels()` | `model/list`，默认的是 `config/read` 里的 `model` | — |
 
 远程任务在查看端也是一个适配器（`remote`）：它把另一台设备上的会话事件转成同样的归一化事件，所以远程任务和本机任务用同一个任务页。这是 AMO Studio 远程会话的做法。
 
@@ -369,14 +372,18 @@ interface AgentSession {
 
 - **Claude 必须显式传 `permissionMode: "default"`**。不传时 CLI 默认是 auto，由分类器代人审批，审批卡片不会出现。
 - **同一个会话同一时刻只能有一个写者**。Host 和终端里的 CLI 同时写同一个会话，两家都会悄悄丢数据。「在终端打开」要么共享同一个服务进程（Codex 的 `--remote`），要么交接后界面变只读、终端关闭再收回（Claude）。
-- **Codex 的 app-server 要比 Host 活得久**，新 Host 起来后接管它们，Host 重启才不会打断 Codex 会话。Claude 会话空闲时关掉进程，下一条消息用 `resume` 拉起。
+- **Codex 的 app-server 现在和 Claude 一样跟着 Host 走**（已实现）：每个会话起一个 `codex app-server` 子进程，通过 stdio 说 JSON-RPC；Host 退出时 stdio 断开，它自己退出。Host 重启后下一条消息用 `thread/resume` 接上原来的线程，接不上就重新开一个并明说。原来设想的「app-server 比 Host 活得久、新 Host 接管」没做，记在 backlog 里。
 - **断开的会话，发一条消息就接上**（已实现）。会话没有在跑的 agent 进程时（Host 重启过、进程退出了、上次没启动成），`session.send` 会重新起一个 agent，还是同一个会话、同一份会话内容。agent 声明了 `resume` 并且之前报过自己的会话编号，就用它接上原来的对话；否则重新开始，并在会话里明说它不记得前面的内容。任务跟着从「失败」或「待审阅」回到「进行中」。任务收尾时会话被标成 `closed`，之后不能再发。
 - **「本次会话内总是允许」由 agent 自己说放行什么**（已实现）。适配器在审批事件里带一句 `always` 说明，界面才显示这个按钮。Claude 这边用的是 SDK 给的放行建议，原样交回但把生效范围改成只在这次会话里，不写进用户或项目的设置文件；建议里有看不懂的、或会放开太多的内容（比如切到跳过权限的模式），就不提供这个选项。
 - **干活途中插话**（已实现）。适配器声明了 `steer` 的 agent，在它干活途中也能发消息；界面按这个声明决定输入框能不能用，Host 也按它把关。实测 Claude Code 会把途中收到的消息并进当前这一轮，只有一次回合结束，所以不需要额外处理回合。agent 在等审批或提问时不能插话，要先处理它。
 - **agent 的回复按 Markdown 显示，但不全信**。内容是 agent 生成的：不渲染原始 HTML，链接只认 http 和 https（桌面壳也只把这两种交给系统打开），图片不加载、只显示成文字。
 - **需要人批准的 MCP 工具要显式标成要询问**。Codex 的 auto 模式对声明为非破坏性的工具不征求批准。
+- **Codex 也要把审批方式写明**（已实现）。和 Claude 一样不跟随用户自己的 Codex 配置（那可能是自动放行、或交给 `auto_review` 子 agent 审）：开线程时明确传 `approvalPolicy`、`sandbox` 和 `approvalsReviewer: "user"`。默认的「每次询问」是 `untrusted` 加 `workspace-write` 沙箱；不提供 `danger-full-access` 或 `never`。
+- **权限模式的名字由适配器给**（已实现）。各家的模式不是一回事（Claude 的「自动允许改文件」和 Codex 的「工作目录里自动干活」放开的东西不同），所以 `capabilities.permissionModes` 是带名字和说明的列表，界面照着显示，不在界面里认模式的 id。
+- Codex 只能在两轮之间换模型和权限，中途换的下一轮开始时生效；换回「默认」时要把 Codex 配置里的模型明确交回去，否则线程会一直用上次选的。Codex 的拒绝不带理由，人写了理由就用 `turn/steer` 作为插话告诉它。
+- 用 npm 装的 `codex` 是一个 node 脚本。从桌面应用拉起的 Host 的 PATH 里往往没有 node，所以适配器认出是 node 脚本时用 Host 自己的运行时（`process.execPath`）去跑它；Windows 上的 `codex.cmd` 也是这样绕过 shell。
 - Claude Agent SDK 默认用本机 Claude Code 的登录，不需要用户另外配置 key。用 `pathToClaudeCodeExecutable` 指向用户装的 `claude`，不把它的二进制打进安装包：SDK 是 Anthropic 的专有许可，AMO Studio 和 Orca 都不随包分发。
-- Codex app-server 的方法名随版本变化，以所装版本生成的 schema 为准，适配器启动时先探测版本。AMO Studio 的 `protocol` 包里有从本机 CLI 生成类型的脚本。
+- Codex app-server 的方法名随版本变化，以所装版本生成的 schema 为准（`codex app-server generate-ts --out <目录>`）。现在的适配器按 0.162.1 写，没有按版本分支；接口变了会以「Codex 返回了错误」的形式出现在会话里。
 - ACP 目前有 v1 和 v2 两版协议，行为有差别（例如 v2 里一轮结束改由状态通知报告）。它的价值是一个适配器覆盖 Gemini CLI、Copilot、Cursor 等多种 agent，但放在 M4，等前两个适配器把接口磨稳。
 - PTY 适配器不产生结构化事件，任务页里直接显示终端。它保证任何 CLI agent 都能用。
 

@@ -139,17 +139,20 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         }
       };
 
+      // 每个事件都按数据库里现在的会话来处理：发消息、换模型时改的是另一份读出来的记录，
+      // 一直拿着启动时那份，会以为状态没变而漏写（比如第二轮结束时不回到空闲）
       const pump = async (s: SessionRow, l: Live) => {
+        const now = () => getSession(s.id) ?? s;
         try {
           for await (const e of l.agent.events) {
             // 这个 agent 已经被摘掉了（会话结束了，或者换了新的 agent）：它之后吐的事件不再算数
             if (live.get(s.id) !== l) break;
-            onAgentEvent(s, l, e);
+            onAgentEvent(now(), l, e);
           }
         } catch (err) {
           if (live.get(s.id) !== l) return;
           console.error(`[session] ${s.id} 的事件流出错`, err);
-          onAgentEvent(s, l, { type: 'turn', outcome: 'failed', error: err instanceof Error ? err.message : String(err) });
+          onAgentEvent(now(), l, { type: 'turn', outcome: 'failed', error: err instanceof Error ? err.message : String(err) });
         } finally {
           // 只摘掉自己：会话重新接上之后，这个位置上可能已经是新的 agent 了
           if (live.get(s.id) === l) live.delete(s.id);
@@ -231,7 +234,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         // 只记 agent 认得的模型和权限模式；选的是「默认」就不记
         const picked = p.model ? (await modelsOf(adapter)).find((m) => m.id === p.model) : undefined;
         const model = picked && !picked.isDefault ? picked.id : null;
-        const mode = p.permissionMode && adapter.capabilities.permissionModes?.includes(p.permissionMode) && p.permissionMode !== adapter.capabilities.permissionModes[0] ? p.permissionMode : null;
+        const modes = adapter.capabilities.permissionModes?.map((m) => m.id) ?? [];
+        const mode = p.permissionMode && modes.includes(p.permissionMode) && p.permissionMode !== modes[0] ? p.permissionMode : null;
         const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, active_model: null, created_at: Date.now() };
         k.db
           .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, model, permission_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -321,7 +325,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           if (!picked) throw new CommandError('unsupported', `这个 agent 不支持模型「${p.model}」`);
           model = picked.isDefault ? null : picked.id;
         }
-        const mode = pick(p.permissionMode, caps?.permissionModes, '权限模式');
+        const mode = pick(p.permissionMode, caps?.permissionModes?.map((m) => m.id), '权限模式');
         const l = live.get(s.id);
         if (model !== undefined) {
           s.model = model;
@@ -447,7 +451,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
       agents = await Promise.all(
         [...adapters.values()].map(async (a) => {
           const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
-          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: a.capabilities.permissionModes ?? [], images: !!a.capabilities.images };
+          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: (a.capabilities.permissionModes ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), images: !!a.capabilities.images };
         }),
       );
 

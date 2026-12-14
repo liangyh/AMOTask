@@ -113,7 +113,8 @@ export const AgentInfoSchema = z.object({
   steer: z.boolean().default(false), // 干活途中能插话
   models: z.array(z.string()).default([]), // 能选模型时不是空的（具体列表用 agent.models 查，这里只是 agent 自带的备用列表）
   login: z.enum(['subscription', 'apiKey', 'none']).nullable().default(null), // 登录了没有；看不出来是 null
-  permissionModes: z.array(z.string()).default([]), // 能选的权限模式（id）；空的就不显示
+  // 能选的权限模式，第一个是默认；名字和说明由 agent 的适配器给（各家不一样）。空的就不显示
+  permissionModes: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().default('') })).default([]),
   images: z.boolean().default(false), // 能不能附上图片
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;

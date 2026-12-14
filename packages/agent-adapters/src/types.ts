@@ -19,9 +19,12 @@ export interface AgentCapabilities {
   resume: boolean; // Host 重启后能接着原来的会话
   steer: boolean; // 干活途中能插话
   models?: string[]; // 能选的模型；第一个是默认（跟随 agent 自己的设置）
-  permissionModes?: string[]; // 能选的权限模式；第一个是默认
+  // 能选的权限模式；第一个是默认。各家的模式不一样，名字和说明由适配器给，界面照着显示
+  permissionModes?: ModeChoice[];
   images?: boolean; // 消息里能不能带图片
 }
+
+export interface ModeChoice { id: string; label: string; description?: string }
 
 // listModels 给的一项：id 是交给 agent 的写法，label 是好读的名字；isDefault 是「跟随 agent 自己的设置」；main 为 false 的是老版本
 export interface ModelChoice { id: string; label: string; description?: string; isDefault?: boolean; main?: boolean }

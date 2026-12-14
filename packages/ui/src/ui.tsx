@@ -91,12 +91,12 @@ export function IconButton({ icon, label, filled, className = '', ...rest }: But
 
 // 下拉控件：样子照设计稿（mac 是上下双箭头的弹出按钮，Windows 是单个向下箭头的组合框），
 // 底下是系统原生的 select，弹出的菜单由系统画，键盘和读屏都不用另外处理。
-export function Popup<V extends string>({ value, options, onChange, label, icon, small, block, mono, disabled, className = '' }: {
-  value: V; options: { value: V; label: string; group?: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; className?: string;
+export function Popup<V extends string>({ value, options, onChange, label, icon, small, block, mono, disabled, title, className = '' }: {
+  value: V; options: { value: V; label: string; group?: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; title?: string; className?: string;
 }) {
   const current = options.find((o) => o.value === value)?.label ?? '';
   return (
-    <span className={`relative ${block ? 'flex w-full' : 'inline-flex'} min-w-0 items-center justify-between gap-2 rounded-ctrl border border-line bg-raised pl-2.5 ${isMac ? 'pr-1.5' : 'pr-2.5'} ${small ? 'h-[calc(var(--ctrl-h)-4px)] text-[length:var(--fs2)]' : 'h-[var(--ctrl-h)]'} ${disabled ? 'opacity-50' : ''} ${className}`}>
+    <span title={title} className={`relative ${block ? 'flex w-full' : 'inline-flex'} min-w-0 items-center justify-between gap-2 rounded-ctrl border border-line bg-raised pl-2.5 ${isMac ? 'pr-1.5' : 'pr-2.5'} ${small ? 'h-[calc(var(--ctrl-h)-4px)] text-[length:var(--fs2)]' : 'h-[var(--ctrl-h)]'} ${disabled ? 'opacity-50' : ''} ${className}`}>
       <span className="inline-flex min-w-0 items-center gap-1.5">
         {icon && <span className="flex text-fg3"><Icon name={icon} size={14} /></span>}
         <span className={`truncate ${mono ? 'font-mono text-xs' : ''}`}>{current}</span>

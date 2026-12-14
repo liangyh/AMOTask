@@ -68,7 +68,7 @@ function Detected({ show }: { show: 'agents' | 'tools' }) {
           a.label,
           !a.installed
             ? (a.detail ?? t('settings.agentMissing'))
-            : [a.version && a.version !== '0' ? a.version : '', a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? t('welcome.notLoggedIn', { agent: a.label }) : a.detail].filter(Boolean).join(' · '),
+            : [a.version && a.version !== '0' ? a.version : '', a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? a.detail || t('welcome.notLoggedIn', { agent: a.label }) : a.detail].filter(Boolean).join(' · '),
           i === 0,
         ),
       )}

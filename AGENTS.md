@@ -4,7 +4,7 @@
 
 ## 这是什么
 
-AMOTask：跨 Windows 和 macOS 的多任务编排桌面应用。在应用里建任务，交给本机的 AI agent（现在是 Claude Code）处理，对话、审批、提问都在任务里完成；每个任务可以在独立的 worktree 里干活，做完合并并清理。以后要支持多人、多设备，把任务派给指定的设备。
+AMOTask：跨 Windows 和 macOS 的多任务编排桌面应用。在应用里建任务，交给本机的 AI agent（现在是 Claude Code 和 Codex）处理，对话、审批、提问都在任务里完成；每个任务可以在独立的 worktree 里干活，做完合并并清理。以后要支持多人、多设备，把任务派给指定的设备。
 
 动手之前先读这几份：
 
@@ -67,7 +67,7 @@ AMOTask：跨 Windows 和 macOS 的多任务编排桌面应用。在应用里建
 - **每个行为变化都要有测试**。测试放在 `packages/testkit/src`，用真的 Host、真的 git 仓库（临时目录里现建的），agent 用按剧本走的替身，不调用模型。
 - **测试要能在 Windows 上过**。别假设路径分隔符和换行符；测试里的临时仓库要关掉 `core.autocrlf`。
 - **界面改动要实际看一眼**。启动测试用的 Host（`.claude/launch.json` 里的 `amotask-host-test`，数据在 `.data-test/`，和正在用的数据分开），在浏览器里走一遍，不要只靠类型检查。
-- **会花钱或有副作用的验证，先说再做**。用真的 Claude Code 验证会消耗用户的订阅额度；打开终端、弹窗口会打扰到正在用电脑的人。
+- **会花钱或有副作用的验证，先说再做**。用真的 Claude Code 或 Codex 验证会消耗用户的订阅额度；打开终端、弹窗口会打扰到正在用电脑的人。
 - **如实说明验证到了哪一步**。没验证的写进 [docs/backlog.md](docs/backlog.md) 的「做了但没验证过的」，不要说成做完了。
 - **做完一项功能，更新 [docs/roadmap.md](docs/roadmap.md)**；产品上有新的决定，在 [docs/decisions.md](docs/decisions.md) 末尾加一条，写明是谁定的。
 - **提交和推送都等人说了再做**。提交信息用中文，格式是 `类型: 做了什么`（`feat`、`fix`、`test`、`docs`、`ci`），正文用列表说明改了什么、为什么。目前直接提交在 `main` 上。

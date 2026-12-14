@@ -8,7 +8,7 @@ import { useStore, useTilde } from './store';
 import { Button, Icon, Ring } from './ui';
 
 // 首次启动，照设计稿的 welcome：没有侧栏的窗口，列出这台电脑上检测到了什么，选一个项目，然后开始用。
-// 「最近用过的仓库」来自各个 agent 自己的记录（现在是 Claude Code），选了就在开始时添加成项目。
+// 「最近用过的仓库」来自各个 agent 自己的记录（Claude Code、Codex），选了就在开始时添加成项目。
 
 export const isWelcomed = () => remember.get('welcomed') === '1';
 
@@ -102,7 +102,7 @@ export function Welcome({ onDone }: { onDone(): void }) {
                 check(
                   a.installed && a.login !== 'none',
                   a.label,
-                  !a.installed ? t('welcome.agentMissing') : a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? t('welcome.notLoggedIn', { agent: a.label }) : t('welcome.agentFound', { version: a.version ?? '' }),
+                  !a.installed ? t('welcome.agentMissing') : a.login === 'subscription' ? t('welcome.loggedIn') : a.login === 'apiKey' ? t('welcome.apiKey') : a.login === 'none' ? a.detail || t('welcome.notLoggedIn', { agent: a.label }) : t('welcome.agentFound', { version: a.version ?? '' }),
                 ),
               )}
             </div>

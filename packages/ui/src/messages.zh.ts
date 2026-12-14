@@ -225,9 +225,6 @@ export const zh = {
   'model.default': '默认模型',
   'model.defaultIs': '默认（{model}）',
   'model.older': '更早的版本',
-  'mode.default': '每次询问',
-  'mode.acceptEdits': '自动允许改文件',
-  'mode.plan': '只做计划，不改文件',
 
   // ---------- 审批 ----------
   'approval.pending': '等你批准',
@@ -438,7 +435,7 @@ export const zh = {
   'welcome.agentFound': '找到了 {version}，用你现有的登录',
   'welcome.loggedIn': '已登录，用你现有的订阅',
   'welcome.apiKey': '用环境变量里的 API key',
-  'welcome.notLoggedIn': '还没登录。在终端里运行 claude 登录一次，再重启 AMOTask',
+  'welcome.notLoggedIn': '还没登录。在终端里登录一次 {agent}，再重启 AMOTask',
   'welcome.projectHintRecent': '来自 {agent} 最近打开过的仓库',
   'welcome.agentMissing': '没找到。不影响先用演示 agent 走一遍流程',
   'welcome.project': '先在哪个项目里干活',
