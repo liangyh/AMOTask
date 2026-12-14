@@ -36,12 +36,29 @@ export function findProgram(names: string[], extraDirs: string[], explicit: (str
   return candidates.find((c): c is string => !!c && existsSync(c)) ?? null;
 }
 
-// 比较两个点分的版本号（2.1.345 和 2.1.40），数字逐段比较；看不懂的段当 0
+// 比较两个版本号（2.1.345 和 2.1.40、0.167.0-alpha.3.2 和 0.167.0），按 semver 的规则：
+// 主体逐段按数字比；主体一样时，正式版比预发布版（带 -alpha 之类的）新；都是预发布版时，后缀逐段比，数字按数字、别的按字母。
+// 看不懂的段当 0
 export function compareVersions(a: string, b: string): number {
-  const pa = a.split('.').map((s) => Number.parseInt(s, 10) || 0);
-  const pb = b.split('.').map((s) => Number.parseInt(s, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+  const parse = (v: string) => {
+    const dash = v.indexOf('-');
+    const core = (dash < 0 ? v : v.slice(0, dash)).split('.').map((s) => Number.parseInt(s, 10) || 0);
+    return { core, pre: dash < 0 ? [] : v.slice(dash + 1).split('.') };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+    const d = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
+    if (d) return d;
+  }
+  if (!pa.pre.length || !pb.pre.length) return pb.pre.length - pa.pre.length;
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === undefined || y === undefined) return x === undefined ? -1 : 1;
+    const nx = /^\d+$/.test(x) ? Number(x) : null;
+    const ny = /^\d+$/.test(y) ? Number(y) : null;
+    const d = nx !== null && ny !== null ? nx - ny : nx !== null ? -1 : ny !== null ? 1 : x < y ? -1 : x > y ? 1 : 0;
     if (d) return d;
   }
   return 0;

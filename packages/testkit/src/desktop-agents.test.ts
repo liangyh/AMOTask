@@ -1,8 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, parseClaudeAuthStatus, runInTerminal, shellPath } from '@amotask/agent-adapters';
+import { compareVersions, findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, parseClaudeAuthStatus, runInTerminal, shellPath } from '@amotask/agent-adapters';
 
 // 只装了桌面版的电脑：Claude 桌面版和 ChatGPT 桌面版里各自带着完整的命令行程序。
 // 照它们在 macOS 上的目录结构，在临时目录里摆一份空文件，看适配器能不能找到对的那个。
@@ -115,20 +115,49 @@ test('Windows 上 Claude 桌面版自带的 Claude Code：在 Claude-Data 的包
   expect(findWindowsDesktopClaude(env)).toBe(newest);
 });
 
-test('Windows 上 Codex 桌面版自带的 Codex：%LOCALAPPDATA%\\OpenAI\\Codex\\bin 下取最近更新的那份', () => {
+test('Windows 上 Codex 桌面版自带的 Codex：%LOCALAPPDATA%\\OpenAI\\Codex\\bin 下挑版本号最新的那份，不看修改时间', () => {
   const env = { LOCALAPPDATA: join(root, 'Local') };
-  expect(findWindowsDesktopCodex(env)).toBeNull();
-  expect(findWindowsDesktopCodex({})).toBeNull();
+  // 版本号由替身给（真的会跑 codex.exe --version）：按文件所在的目录名查
+  const table: Record<string, string | null> = {};
+  const versionOf = (exe: string) => table[basename(dirname(exe))] ?? null;
+  expect(findWindowsDesktopCodex(env, versionOf)).toBeNull();
+  expect(findWindowsDesktopCodex({}, versionOf)).toBeNull();
 
   const bin = join(env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
-  const older = join(bin, 'f00d', 'codex.exe');
-  const newer = join(bin, '0abc', 'codex.exe');
-  touch(older);
-  touch(newer);
+  const at = (hash: string, version: string | null, mtime: string) => {
+    const exe = join(bin, hash, 'codex.exe');
+    touch(exe);
+    utimesSync(exe, new Date(mtime), new Date(mtime));
+    table[hash] = version;
+    return exe;
+  };
   mkdirSync(join(bin, 'beef'), { recursive: true }); // 空目录跳过
-  utimesSync(older, new Date('2026-12-01'), new Date('2026-12-01'));
-  utimesSync(newer, new Date('2026-12-10'), new Date('2026-12-10'));
-  expect(findWindowsDesktopCodex(env)).toBe(newer);
+
+  // 版本新的那份修改时间反而更早（拷贝时保留了打包时间、或者桌面版降级过）：照样按版本挑
+  const newer = at('0abc', '0.167.0', '2026-12-01');
+  at('f00d', '0.166.2', '2026-12-10');
+  expect(findWindowsDesktopCodex(env, versionOf)).toBe(newer);
+
+  // 预发布版排在同号的正式版前面
+  at('a1a1', '0.167.0-alpha.3.2', '2026-12-12');
+  expect(findWindowsDesktopCodex(env, versionOf)).toBe(newer);
+
+  // 问不出版本的排在后面；全都问不出时按修改时间
+  at('dead', null, '2026-12-13');
+  expect(findWindowsDesktopCodex(env, versionOf)).toBe(newer);
+  for (const k of Object.keys(table)) table[k] = null;
+  expect(findWindowsDesktopCodex(env, versionOf)).toBe(join(bin, 'dead', 'codex.exe'));
+});
+
+test('比较版本号：数字逐段比，正式版比同号的预发布版新，预发布后缀逐段比', () => {
+  expect(compareVersions('2.1.345', '2.1.40')).toBeGreaterThan(0);
+  expect(compareVersions('2.1', '2.1.0')).toBe(0);
+  expect(compareVersions('0.167.0', '0.167.0-alpha.3.2')).toBeGreaterThan(0);
+  expect(compareVersions('0.167.0-alpha.3.2', '0.166.9')).toBeGreaterThan(0);
+  expect(compareVersions('0.167.0-alpha.10', '0.167.0-alpha.9')).toBeGreaterThan(0);
+  expect(compareVersions('0.167.0-beta.1', '0.167.0-alpha.9')).toBeGreaterThan(0);
+  expect(compareVersions('0.167.0-alpha.3.2', '0.167.0-alpha.3')).toBeGreaterThan(0);
+  expect(compareVersions('0.167.0-alpha', '0.167.0-1')).toBeGreaterThan(0); // 数字段比字母段旧
 });
 
 test('没登录时给的命令：mac 上路径有空格才加单引号；Windows 上按 PowerShell 写，并写明在 PowerShell 里运行', () => {

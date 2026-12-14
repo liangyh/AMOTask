@@ -1,11 +1,11 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process';
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModeChoice, type ModelChoice, type StartOptions } from './types';
-import { EFFORT_LEVELS, findProgram, firstLine, isRepo, runInTerminal, stripAnsi, subdirs } from './util';
+import { compareVersions, EFFORT_LEVELS, findProgram, firstLine, isRepo, runInTerminal, stripAnsi, subdirs } from './util';
 
 // Codex 适配器：驱动本机装好的 Codex（`codex app-server`，Codex 自己的桌面版和编辑器插件用的也是它），用的是用户自己的登录。
 // 通信是一行一条的 JSON-RPC：我们发请求（开线程、开一轮、插话、中断），Codex 发通知（消息、工具调用、一轮结束），
@@ -32,16 +32,43 @@ const desktopCodex = () => (process.platform === 'darwin' ? findDesktopCodex() :
 
 // Windows 上的 Codex 桌面版（应用商店装的 OpenAI.Codex）：程序本身在 WindowsApps 里，外部程序不方便直接执行；
 // 但桌面版会把自带的 codex.exe 连同它要用的几个小程序拷到 %LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\，更新后多出一个新目录。
-// 取最近更新的那个。这是桌面版内部的安装结构，没有公开承诺过，以后可能会变。登录和桌面版共用（都在 ~/.codex 里）
-export function findWindowsDesktopCodex(env: { LOCALAPPDATA?: string } = process.env): string | null {
+// 挑版本号最新的那个：每份跑一次 --version。不按修改时间挑，因为拷贝时会保留原来的修改时间，比的其实是打包时间，
+// 桌面版降级或者以后拷贝时不保留时间就会挑错。问不出版本的排在后面，它们之间再按修改时间。
+// 这是桌面版内部的安装结构，没有公开承诺过，以后可能会变。登录和桌面版共用（都在 ~/.codex 里）
+export function findWindowsDesktopCodex(env: { LOCALAPPDATA?: string } = process.env, versionOf: (exe: string) => string | null = cachedCodexVersion): string | null {
   if (!env.LOCALAPPDATA) return null;
   const root = join(env.LOCALAPPDATA, 'OpenAI', 'Codex', 'bin');
   const found = subdirs(root)
     .map((d) => join(root, d, 'codex.exe'))
     .filter((f) => existsSync(f))
-    .map((f) => ({ f, mtime: statSync(f).mtimeMs }));
-  found.sort((a, b) => b.mtime - a.mtime);
+    .map((f) => ({ f, version: versionOf(f), mtime: mtimeOf(f) }));
+  found.sort((a, b) =>
+    (a.version && b.version ? compareVersions(b.version, a.version) : Number(!!b.version) - Number(!!a.version)) || b.mtime - a.mtime);
   return found[0]?.f ?? null;
+}
+
+const mtimeOf = (f: string) => {
+  try {
+    return statSync(f).mtimeMs;
+  } catch {
+    return 0;
+  }
+};
+
+// 问一份 codex.exe 的版本号（codex --version 输出「codex-cli 0.167.0-alpha.3.2」）。
+// findCodex 每次开会话、要模型列表都会调，所以按「路径 + 修改时间」记下来，同一份程序只问一次
+const versions = new Map<string, string | null>();
+function cachedCodexVersion(exe: string): string | null {
+  const key = `${exe}|${mtimeOf(exe)}`;
+  if (!versions.has(key)) {
+    let v: string | null = null;
+    try {
+      const out = execFileSync(exe, ['--version'], { encoding: 'utf8', timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      v = /(\d+\.\d+\.\d+\S*)/.exec(out)?.[1] ?? null;
+    } catch { /* 跑不起来就当问不出版本 */ }
+    versions.set(key, v);
+  }
+  return versions.get(key) ?? null;
 }
 
 // macOS 上 ChatGPT 桌面版自带的 Codex：ChatGPT.app/Contents/Resources/codex-cli/ 是一个完整的 Codex 包，
