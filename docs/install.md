@@ -15,10 +15,9 @@
 | 电脑 | 下载哪个 |
 |---|---|
 | Apple 芯片的 Mac（M1 及以后） | `AMOTask-版本号-mac-arm64.dmg` |
-| Intel 芯片的 Mac | `AMOTask-版本号-mac-x64.dmg` |
 | Windows（64 位） | `AMOTask-版本号-windows-setup.exe` |
 
-不确定 Mac 是哪种芯片：点左上角苹果菜单 →「关于本机」，看「芯片」那一行。
+Intel 芯片的 Mac 不提供安装包。
 
 ## 为什么第一次打开会被系统拦下
 

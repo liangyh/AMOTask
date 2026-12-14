@@ -82,7 +82,7 @@ npm run cli -- stop --data .data
 | `npm run verify` | 类型检查、依赖规则检查、测试、构建 |
 | `npm test` | 只跑测试 |
 | `npm run check:deps` | 只查依赖规则 |
-| `npm run package` | 打安装包到 `release/`：mac 出 Apple 芯片和 Intel 两个 dmg，Windows 出安装程序。还没有证书，mac 用临时签名；第一次打包会下载对应的 Electron |
+| `npm run package` | 打安装包到 `release/`：mac 出 Apple 芯片的 dmg（不出 Intel 的），Windows 出安装程序。还没有证书，mac 用临时签名；第一次打包会下载对应的 Electron |
 | `npm run release:version -- 0.1.0` | 改版本号（根目录、桌面应用、锁文件） |
 
 ## 发布
