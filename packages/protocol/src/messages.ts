@@ -17,12 +17,22 @@ export const commandDefs = {
     result: z.object({ projectId: z.string() }),
   },
   'project.configure': {
-    // 改项目设置：setup 脚本、要复制的被忽略文件、开始前要不要 git fetch。只记在 AMOTask 里，不往项目目录里写东西
-    payload: z.object({ projectId: z.string(), setupScript: z.string().max(20_000).optional(), include: z.string().max(20_000).optional(), fetch: z.boolean().optional() }),
+    // 改项目设置：setup 脚本、要复制的被忽略文件、开始前要不要 git fetch、新建任务时预先选的 agent 和基线分支（空字符串是不指定）。
+    // 只记在 AMOTask 里，不往项目目录里写东西
+    payload: z.object({
+      projectId: z.string(), setupScript: z.string().max(20_000).optional(), include: z.string().max(20_000).optional(), fetch: z.boolean().optional(),
+      defaultAgent: z.string().max(100).optional(), baseBranch: z.string().max(500).optional(),
+    }),
     result: z.object({}),
   },
   'project.remove': {
+    // 只是从列表里拿掉，不动磁盘上的任何东西。界面用 run.removeProject，它会先检查还有没有没结束的任务
     payload: z.object({ projectId: z.string() }),
+    result: z.object({}),
+  },
+  'task.delete': {
+    // 彻底删除一个已归档的任务（只删任务这一条；会话和工作区的记录由 run.deleteTask 先删掉）
+    payload: z.object({ taskId: z.string() }),
     result: z.object({}),
   },
   'task.create': {
@@ -74,7 +84,18 @@ export const commandDefs = {
   'run.start': {
     // 开始一个还在待办的任务（或者上次没开始成、还没有会话的失败任务）：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
-    payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    result: z.object({}),
+  },
+  'run.removeProject': {
+    // 从 AMOTask 里移除一个项目：项目下还有没结束的任务就不让移除。只是从列表里拿掉，不动磁盘上的文件夹
+    payload: z.object({ projectId: z.string() }),
+    result: z.object({}),
+  },
+  'run.deleteTask': {
+    // 彻底删除一个已归档的任务：会话内容、附上的图片、工作区的记录、任务本身。不能恢复。
+    // 不动 git：留着的任务分支还在仓库里
+    payload: z.object({ taskId: z.string() }),
     result: z.object({}),
   },
   'run.draftCommit': {
@@ -119,8 +140,18 @@ export const commandDefs = {
     result: z.object({}),
   },
   'session.start': {
-    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional(), model: z.string().optional(), permissionMode: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional(), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
     result: z.object({ sessionId: z.string() }),
+  },
+  'session.purge': {
+    // 删掉一个任务的所有会话、会话内容和附上的图片（彻底删除任务时用）。还有 agent 在跑的会话不能删
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
+  },
+  'workspace.forget': {
+    // 删掉一个任务的工作区记录（彻底删除任务时用）。工作区还在用的不能删；不动 git 和磁盘上的目录
+    payload: z.object({ taskId: z.string() }),
+    result: z.object({}),
   },
   'session.send': {
     payload: z.object({ sessionId: z.string(), text: z.string().min(1), attachments: z.array(z.string()).max(5).optional() }),
@@ -136,8 +167,8 @@ export const commandDefs = {
     result: z.object({}),
   },
   'session.configure': {
-    // 换模型或权限模式。agent 正在跑就当场换；没在跑就记下，下次接上时用。null 是换回 agent 自己的默认。
-    payload: z.object({ sessionId: z.string(), model: z.string().nullable().optional(), permissionMode: z.string().nullable().optional() }),
+    // 换模型、权限模式或思考强度。agent 正在跑就交给它（有的 agent 下一轮才生效）；没在跑就记下，下次接上时用。null 是换回 agent 自己的默认。
+    payload: z.object({ sessionId: z.string(), model: z.string().nullable().optional(), permissionMode: z.string().nullable().optional(), effort: z.string().nullable().optional() }),
     result: z.object({}),
   },
   'session.interrupt': {
@@ -172,6 +203,9 @@ export const eventDefs = {
   'task.updated': z.object({ task: TaskSchema }),
   'task.archived': z.object({ taskId: z.string() }),
   'task.unarchived': z.object({ task: TaskSchema }),
+  'task.deleted': z.object({ taskId: z.string() }),
+  'session.purged': z.object({ taskId: z.string() }),
+  'workspace.forgotten': z.object({ taskId: z.string() }),
   'task.statusChanged': z.object({ taskId: z.string(), from: TaskStatusSchema, to: TaskStatusSchema }),
   'run.commitDrafted': z.object({ taskId: z.string(), message: z.string() }),
   'workspace.ready': z.object({ workspace: WorkspaceSchema }),

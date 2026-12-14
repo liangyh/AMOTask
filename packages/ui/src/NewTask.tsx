@@ -27,11 +27,12 @@ export function NewTask() {
   const projectList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
 
   const [title, setTitle] = useState('');
-  // 只记人选过的，显示的值每次现算：agent 列表后到时也能选上
-  const [picked, setAgent] = useState(() => remember.get('agent'));
-  const agent = usable.find((a) => a.id === picked)?.id ?? usable[0]?.id ?? '';
   // 看板正在看某个项目时，就预先选它；不然沿用上次选的项目
   const [projectId, setProjectId] = useState(() => (projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (projectList[0]?.id ?? '')));
+  // agent 的显示值每次现算（agent 列表后到时也能选上）：这次对话框里人选的 → 项目设置里的默认 → 设置里的默认（人上次选的）→ 第一个装好的
+  const [pickedHere, setAgent] = useState('');
+  const projectAgent = usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
+  const agent = usable.find((a) => a.id === pickedHere)?.id ?? projectAgent ?? usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '';
   const [mode, setMode] = useState<WorkspaceMode | ''>('');
   const [modeMissing, setModeMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,7 +64,9 @@ export function NewTask() {
       const info = await (await host()).query('project.git', { projectId }).then((r) => r.data, () => null);
       if (stale || !info) return;
       setGitInfo(info);
-      setBase(info.current ?? info.defaultBranch ?? info.branches[0] ?? '');
+      // 项目设置里指定了基线分支（而且现在还在）就用它，不然用项目目录当前所在的分支
+      const preferred = useStore.getState().projects[projectId]?.baseBranch;
+      setBase(preferred && info.branches.includes(preferred) ? preferred : (info.current ?? info.defaultBranch ?? info.branches[0] ?? ''));
     })();
     return () => {
       stale = true;
@@ -102,7 +105,8 @@ export function NewTask() {
     });
     setBusy(false);
     if (!r.ok) return setError(r.message);
-    remember.set('agent', agent);
+    // 只记人在这里亲手选的 agent：用了项目的默认，不该改掉设置里的默认
+    if (pickedHere) remember.set('agent', pickedHere);
     remember.set('project', projectId);
     close();
     useStore.getState().open({ name: 'task', taskId: r.data.taskId });
@@ -176,6 +180,7 @@ export function NewTask() {
           <div className="min-w-0 flex-[1_1_200px]">
             {label(t('newTask.agent'))}
             <Popup block icon="spark" label={t('newTask.agent')} value={agent} onChange={setAgent} options={usable.map((a) => ({ value: a.id, label: a.label }))} />
+            {!pickedHere && projectAgent && <span className="mt-1 block text-[length:var(--fs2)] text-fg3">{t('newTask.projectAgent')}</span>}
           </div>
         </div>
         {missingProject && <span className="-mt-2 text-[length:var(--fs2)] text-amber">{t('newTask.needsProject', { agent: chosenAgent?.label ?? '' })}</span>}

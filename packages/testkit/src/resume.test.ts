@@ -364,6 +364,44 @@ test('切模型和权限：开始时带上的会交给 agent；中途换的当�
   expect(starts.at(-1)).toEqual({ model: 'sonnet', permissionMode: undefined });
 });
 
+test('思考强度：开始时带上的交给 agent，中途换的当场交给它，换回第一个就是用默认；断开重连时沿用', async () => {
+  const set: (string | null)[] = [];
+  const starts: (string | undefined)[] = [];
+  const agent = recorder(true, (_n, push) => done(push));
+  agent.capabilities.efforts = [{ id: 'default', label: '思考：默认' }, { id: 'low', label: '思考：低' }, { id: 'high', label: '思考：高' }];
+  const start = agent.start.bind(agent);
+  agent.start = async (o) => {
+    starts.push(o.effort);
+    const s = await start(o);
+    s.setEffort = async (e) => void set.push(e);
+    return s;
+  };
+  t = await createTestHost({ adapters: [agent] });
+  expect((await t.client.query('agent.list', {})).data[0]!.efforts.map((e) => e.id)).toEqual(['default', 'low', 'high']);
+
+  const created = await t.client.command('task.create', { title: '想深一点' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  expect((await t.client.command('run.start', { taskId, prompt: '干活', effort: 'high' })).ok).toBe(true);
+  await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
+  expect(starts).toEqual(['high']);
+  const [s] = await sessionOf(taskId);
+  expect(s).toMatchObject({ effort: 'high' });
+
+  expect((await t.client.command('session.configure', { sessionId: s!.id, effort: 'low' })).ok).toBe(true);
+  expect((await t.client.command('session.configure', { sessionId: s!.id, effort: 'default' })).ok).toBe(true);
+  expect(set).toEqual(['low', null]);
+  expect((await sessionOf(taskId))[0]).toMatchObject({ effort: null });
+  expect(await t.client.command('session.configure', { sessionId: s!.id, effort: 'ultra' })).toMatchObject({ ok: false, code: 'unsupported' });
+
+  await t.client.command('session.configure', { sessionId: s!.id, effort: 'low' });
+  await t.restart();
+  const mark = lastSeq();
+  await t.client.command('session.send', { sessionId: s!.id, text: '接着干' });
+  await t.waitFor('task.statusChanged', (e) => e.seq > mark && e.payload.to === 'in_review');
+  expect(starts.at(-1)).toBe('low');
+});
+
 test('最近用过的仓库：汇总各个 agent 给的，去掉重复；没装的 agent 不算', async () => {
   const a = recorder(true, () => {});
   a.recentProjects = async () => ['/a/web', '/a/api'];

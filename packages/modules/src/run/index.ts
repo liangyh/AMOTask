@@ -37,7 +37,7 @@ export function runModule(): Module {
       // 准备工作区可能要很久（git fetch、复制文件、setup 脚本），这段不排在事件队列里，免得别的任务的状态变化跟着等；
       // 前后改任务状态、启动会话还是排在队里。没开始成时任务标为失败；人取消了准备，任务回到待办。
       type Begun = { ok: true } | { ok: false; code: string; message: string };
-      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; attachments?: string[] } = {}): Promise<Begun> => {
+      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; effort?: string; attachments?: string[] } = {}): Promise<Begun> => {
         const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
         // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录；worktree 带上项目设置
         let cwd: string | undefined;
@@ -143,10 +143,40 @@ export function runModule(): Module {
           await queueUp(t, step);
           return t;
         });
-        const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
+        const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
         if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
         return {};
       });
+
+      // 移除项目：项目下还有没结束的任务就不让移除，免得任务找不到自己的项目。只是从列表里拿掉，不动磁盘上的文件夹
+      k.commands.register('run.removeProject', 'run', (p, ctx) =>
+        serial(async () => {
+          const tasks = (await query<Task[]>('task.list', { includeArchived: true })) ?? [];
+          const open = tasks.filter((t) => t.projectId === p.projectId && t.status !== 'done' && t.status !== 'cancelled');
+          if (open.length) {
+            const names = open.slice(0, 3).map((t) => `「${t.title}」`).join('、');
+            throw new CommandError('has_open_tasks', `这个项目下还有 ${open.length} 个任务没结束：${names}${open.length > 3 ? ' 等' : ''}。先收尾或放弃它们，再移除项目`);
+          }
+          const removed = await send(`${ctx.commandId}:remove`, 'project.remove', { projectId: p.projectId });
+          if (!removed.ok) throw new CommandError(removed.code, removed.message);
+          return {};
+        }),
+      );
+
+      // 彻底删除一个已归档的任务：会话内容和附上的图片 → 工作区的记录 → 任务本身。不动 git，留着的分支还在仓库里
+      k.commands.register('run.deleteTask', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (!task.archived) throw new CommandError('not_archived', '只有已归档的任务可以彻底删除');
+          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+          for (const [name, type] of [['sessions', 'session.purge'], ['workspace', 'workspace.forget'], ['task', 'task.delete']] as const) {
+            const r = await step(name, type, { taskId: task.id });
+            if (!r.ok) throw new CommandError(r.code, r.message);
+          }
+          return {};
+        }),
+      );
 
       // 让 agent 起草提交信息：就是在任务的会话里问它一句，等这一轮结束时取它的回答（见上面 turnCompleted 的处理）。
       // 问的话和它的回答都留在对话里，看得见。

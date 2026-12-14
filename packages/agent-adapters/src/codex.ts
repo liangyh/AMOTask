@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModeChoice, type ModelChoice, type StartOptions } from './types';
-import { findProgram, firstLine, isRepo, stripAnsi } from './util';
+import { EFFORT_LEVELS, findProgram, firstLine, isRepo, stripAnsi } from './util';
 
 // Codex 适配器：驱动本机装好的 Codex（`codex app-server`，Codex 自己的桌面版和编辑器插件用的也是它），用的是用户自己的登录。
 // 通信是一行一条的 JSON-RPC：我们发请求（开线程、开一轮、插话、中断），Codex 发通知（消息、工具调用、一轮结束），
@@ -359,7 +359,7 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
     id: 'codex',
     label: 'Codex',
     // models 是备用的：平时模型列表向 Codex 实时要（listModels）
-    capabilities: { needsProject: true, questions: true, resume: true, steer: true, images: true, models: ['default'], permissionModes: MODES },
+    capabilities: { needsProject: true, questions: true, resume: true, steer: true, images: true, models: ['default'], permissionModes: MODES, efforts: EFFORT_LEVELS },
 
     async probe(): Promise<AgentAvailability> {
       const exe = findCodex(opts.executable);
@@ -413,6 +413,8 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
       let ended = false;
       let model = start.model ?? null;
       let modelReset = false; // 换回了默认：下一轮要把 Codex 配置里的模型明确交回去
+      let effort = start.effort && start.effort !== 'default' ? start.effort : null;
+      let effortReset = false; // 同上，思考强度
       let mode = start.permissionMode ?? null;
       const approvals = new Map<string, { id: number | string; method: string; params: any }>();
       const questions = new Map<string, { id: number | string }>();
@@ -592,11 +594,17 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
           try {
             await ready;
             const { sandbox, approvalPolicy } = policyOf(mode);
+            // 换回了默认的：按 Codex 配置里的值明确交回去，不然线程会一直用上次选的
             let pick = model;
-            if (!pick && modelReset) pick = (await server.request<{ config?: { model?: string | null } }>('config/read', { cwd }).catch(() => null))?.config?.model ?? null;
-            modelReset = false;
+            let eff = effort;
+            if ((!pick && modelReset) || (!eff && effortReset)) {
+              const config = (await server.request<{ config?: { model?: string | null; model_reasoning_effort?: string | null } }>('config/read', { cwd }).catch(() => null))?.config;
+              if (!pick && modelReset) pick = config?.model ?? null;
+              if (!eff && effortReset) eff = config?.model_reasoning_effort ?? null;
+            }
+            modelReset = effortReset = false;
             const r = await server.request<{ turn: { id: string; status: string } }>('turn/start', {
-              threadId, input: textInput(text, images), approvalPolicy, sandboxPolicy: sandboxPolicy(sandbox), ...(pick ? { model: pick } : {}),
+              threadId, input: textInput(text, images), approvalPolicy, sandboxPolicy: sandboxPolicy(sandbox), ...(pick ? { model: pick } : {}), ...(eff ? { effort: eff } : {}),
             });
             if (busy && r.turn.status === 'inProgress') turnId ??= r.turn.id;
           } catch (e) {
@@ -629,6 +637,10 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
         },
         async setPermissionMode(m) {
           mode = m;
+        },
+        async setEffort(e) {
+          effort = e && e !== 'default' ? e : null;
+          effortReset = !effort;
         },
         async respond(ref, decision, o) {
           const p = approvals.get(ref);

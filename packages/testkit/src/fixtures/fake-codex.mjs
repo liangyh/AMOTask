@@ -145,7 +145,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         nextCursor: null,
       });
     case 'config/read':
-      return reply({ config: { model: 'gpt-b' }, origins: {}, layers: null });
+      return reply({ config: { model: 'gpt-b', model_reasoning_effort: 'medium' }, origins: {}, layers: null });
     case 'thread/start':
       threadId = 'thr_1';
       cwd = p.cwd ?? cwd;

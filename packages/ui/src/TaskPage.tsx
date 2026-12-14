@@ -343,7 +343,8 @@ const modelLabel = (id: string, list: ModelOption[] | undefined) => {
 
 // 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示；模型列表还没取到时也先不显示
 // 权限模式的名字和说明由 agent 的适配器给，各家不一样
-export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: { id: string; label: string; description: string }[]; model: string; mode: string; onModel(v: string): void; onMode(v: string): void }
+type Choice = { id: string; label: string; description: string };
+export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false }: {
@@ -467,6 +468,9 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           )}
           {tuning && tuning.modes.length > 1 && !closed && (
             <Popup small icon="shield" label={t('composer.mode')} title={tuning.modes.find((m) => m.id === tuning.mode)?.description} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m.id, label: m.label }))} />
+          )}
+          {tuning && tuning.efforts.length > 1 && !closed && (
+            <Popup small label={t('composer.effort')} title={tuning.efforts.find((m) => m.id === tuning.effort)?.description} value={tuning.effort} onChange={tuning.onEffort} options={tuning.efforts.map((m) => ({ value: m.id, label: m.label }))} />
           )}
           <span className="flex-1" />
           {working && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
@@ -620,13 +624,15 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const usingModel = session?.activeModel ? prettyModel(session.activeModel) : session?.model ? modelLabel(session.model, modelList) : null;
   const [startModel, setStartModel] = useState('');
   const [startMode, setStartMode] = useState('');
+  const efforts = agentInfo?.efforts ?? [];
+  const [startEffort, setStartEffort] = useState('');
   // 开始任务。人在准备过程中点了取消，不算出错：输入框里的话留着，再发一次就重新准备
   const start = async (text: string, attachments?: string[]): Promise<Result> => {
     const r = await runStart(text, attachments);
     return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
   };
   const runStart = async (text: string, attachments?: string[]) =>
-    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}) });
+    (await host()).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
   const [tuneError, setTuneError] = useState<string | null>(null);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
   const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
@@ -634,7 +640,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
     ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.main ? {} : { group: t('model.older') }) })),
     ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
   ];
-  const configure = async (change: { model?: string; permissionMode?: string }) => {
+  const configure = async (change: { model?: string; permissionMode?: string; effort?: string }) => {
     if (!session) return;
     const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
     setTuneError(r.ok ? null : r.message);
@@ -821,6 +827,9 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   mode: notStarted ? startMode || modes[0]?.id || '' : session?.permissionMode ?? modes[0]?.id ?? '',
                   onModel: (v) => (notStarted ? setStartModel(v) : void configure({ model: v })),
                   onMode: (v) => (notStarted ? setStartMode(v) : void configure({ permissionMode: v })),
+                  efforts,
+                  effort: notStarted ? startEffort || efforts[0]?.id || '' : session?.effort ?? efforts[0]?.id ?? '',
+                  onEffort: (v) => (notStarted ? setStartEffort(v) : void configure({ effort: v })),
                 }}
               />
               {tuneError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{tuneError}</span>}

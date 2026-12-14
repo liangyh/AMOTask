@@ -166,6 +166,22 @@ function apply(e: EventEnvelope) {
         ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}),
       };
     }
+    if (is(e, 'task.deleted')) {
+      // 彻底删除了：两份里都拿掉；正开着它的话回到看板
+      const { [e.payload.taskId]: _a, ...archived } = s.archived;
+      const { [e.payload.taskId]: _t, ...tasks } = s.tasks;
+      return { archived, tasks, ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}) };
+    }
+    if (is(e, 'session.purged')) {
+      const gone = s.sessions[e.payload.taskId] ?? [];
+      const { [e.payload.taskId]: _s, ...sessions } = s.sessions;
+      const items = Object.fromEntries(Object.entries(s.items).filter(([sid]) => !gone.some((x) => x.id === sid)));
+      return { sessions, items };
+    }
+    if (is(e, 'workspace.forgotten')) {
+      const { [e.payload.taskId]: _w, ...workspaces } = s.workspaces;
+      return { workspaces };
+    }
     if (is(e, 'task.unarchived')) {
       const { [e.payload.task.id]: _back, ...archived } = s.archived;
       return { archived, tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };

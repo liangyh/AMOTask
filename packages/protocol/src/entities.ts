@@ -54,6 +54,9 @@ export const ProjectSchema = z.object({
   setupScript: z.string().default(''), // 建好 worktree 之后在里面跑的命令，比如 npm install；空的就不跑
   include: z.string().default(''), // 要从项目目录复制到 worktree 的被 git 忽略的文件，写法和 .gitignore 一样；和项目里的 .worktreeinclude 一起算
   fetch: z.boolean().default(true), // 开始前先 git fetch，看本地的基线分支是不是落后了
+  // 新建任务时预先选好的（建的时候还能改）。空的是不指定：agent 用设置里的默认，基线用项目目录当前所在的分支
+  defaultAgent: z.string().default(''),
+  baseBranch: z.string().default(''),
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
@@ -115,6 +118,8 @@ export const AgentInfoSchema = z.object({
   login: z.enum(['subscription', 'apiKey', 'none']).nullable().default(null), // 登录了没有；看不出来是 null
   // 能选的权限模式，第一个是默认；名字和说明由 agent 的适配器给（各家不一样）。空的就不显示
   permissionModes: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().default('') })).default([]),
+  // 能选的思考强度，第一个是默认（跟随 agent 自己的设置）；空的就不显示
+  efforts: z.array(z.object({ id: z.string(), label: z.string(), description: z.string().default('') })).default([]),
   images: z.boolean().default(false), // 能不能附上图片
 });
 export type AgentInfo = z.infer<typeof AgentInfoSchema>;
@@ -171,6 +176,7 @@ export const SessionSchema = z.object({
   agentRef: z.string().nullable(), // agent 自己的会话 id，恢复会话时用
   model: z.string().nullable().default(null), // 用哪个模型；null 是跟随 agent 自己的设置
   permissionMode: z.string().nullable().default(null), // 权限模式；null 是 agent 的默认（每次询问）
+  effort: z.string().nullable().default(null), // 思考强度；null 是跟随 agent 自己的设置
   activeModel: z.string().nullable().default(null), // agent 报上来的、实际在用的模型（比如 claude-opus-5-5）；没报过是 null
   createdAt: z.number(),
 });

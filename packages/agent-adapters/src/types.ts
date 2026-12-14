@@ -21,6 +21,7 @@ export interface AgentCapabilities {
   models?: string[]; // 能选的模型；第一个是默认（跟随 agent 自己的设置）
   // 能选的权限模式；第一个是默认。各家的模式不一样，名字和说明由适配器给，界面照着显示
   permissionModes?: ModeChoice[];
+  efforts?: ModeChoice[]; // 能选的思考强度；第一个是默认（跟随 agent 自己的设置）
   images?: boolean; // 消息里能不能带图片
 }
 
@@ -37,6 +38,7 @@ export interface StartOptions {
   resume?: string; // agent 自己的会话 id，恢复时用
   model?: string; // 不给就跟随 agent 自己的设置
   permissionMode?: string; // 不给就是默认（每次询问）
+  effort?: string; // 思考强度；不给就跟随 agent 自己的设置
   images?: ImageInput[]; // 第一条消息附上的图片
 }
 
@@ -62,6 +64,7 @@ export interface AgentSession {
   // 会话中途换模型、换权限模式（声明了 models / permissionModes 的 agent 才有）
   setModel?(model: string | null): Promise<void>;
   setPermissionMode?(mode: string | null): Promise<void>;
+  setEffort?(effort: string | null): Promise<void>; // 声明了 efforts 的 agent 才有
 }
 
 export interface AgentAdapter {

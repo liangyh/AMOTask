@@ -183,7 +183,7 @@ test('接不上原来的线程：说明一句，重新开一个', async () => {
   expect(calls('thread/start')).toHaveLength(1);
 });
 
-test('模型列表向 Codex 要；开始时选的模型和权限交给 Codex，中途换的下一轮生效', async () => {
+test('模型列表向 Codex 要；开始时选的模型、权限和思考强度交给 Codex，中途换的下一轮生效', async () => {
   const taskId = await setup();
   // 「默认」写明指向 Codex 配置里的 gpt-b，它不再单列；藏起来的不列
   expect((await host().client.query('agent.models', { agent: 'codex' })).data).toEqual([
@@ -191,15 +191,15 @@ test('模型列表向 Codex 要；开始时选的模型和权限交给 Codex，�
     { id: 'gpt-a', label: 'GPT A', description: '快', isDefault: false, main: true },
   ]);
 
-  await host().client.command('run.start', { taskId, prompt: '给登录加重试', model: 'gpt-a', permissionMode: 'auto' });
+  await host().client.command('run.start', { taskId, prompt: '给登录加重试', model: 'gpt-a', permissionMode: 'auto', effort: 'high' });
   const a1 = await nextApproval(taskId);
   const sessionId = a1.payload.sessionId;
   expect(calls('thread/start')[0]!.params).toMatchObject({ model: 'gpt-a', approvalPolicy: 'on-request', sandbox: 'workspace-write' });
-  expect(calls('turn/start')[0]!.params).toMatchObject({ model: 'gpt-a', approvalPolicy: 'on-request' });
+  expect(calls('turn/start')[0]!.params).toMatchObject({ model: 'gpt-a', approvalPolicy: 'on-request', effort: 'high' });
 
   // 中途换回默认模型、改成只读：这一轮不变，下一轮开始时带上
-  expect((await host().client.command('session.configure', { sessionId, model: 'default', permissionMode: 'readOnly' })).ok).toBe(true);
-  expect((await host().client.query('session.byTask', { taskId })).data[0]).toMatchObject({ model: null, permissionMode: 'readOnly' });
+  expect((await host().client.command('session.configure', { sessionId, model: 'default', permissionMode: 'readOnly', effort: 'default' })).ok).toBe(true);
+  expect((await host().client.query('session.byTask', { taskId })).data[0]).toMatchObject({ model: null, permissionMode: 'readOnly', effort: null });
   let before = lastSeq();
   await host().client.command('session.interrupt', { sessionId });
   await host().waitFor('session.turnCompleted', (e) => e.payload.sessionId === sessionId && e.seq > before);
@@ -207,7 +207,7 @@ test('模型列表向 Codex 要；开始时选的模型和权限交给 Codex，�
   await host().client.command('session.send', { sessionId, text: '继续' });
   await nextApproval(taskId, before);
   // 换回默认：把 Codex 配置里的模型明确交回去，不然线程会一直用上次选的
-  expect(calls('turn/start').at(-1)!.params).toMatchObject({ model: 'gpt-b', approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
+  expect(calls('turn/start').at(-1)!.params).toMatchObject({ model: 'gpt-b', effort: 'medium', approvalPolicy: 'on-request', sandboxPolicy: { type: 'readOnly', networkAccess: false } });
   await host().client.command('session.interrupt', { sessionId });
 });
 

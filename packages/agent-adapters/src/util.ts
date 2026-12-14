@@ -53,5 +53,15 @@ export function firstLine(file: string, max = 256 * 1024): string | null {
   }
 }
 
+// 思考强度。Claude Code 和 Codex 都是这五档（具体模型不支持的档，agent 会自己降下来）；第一项「默认」是跟随 agent 自己的设置
+export const EFFORT_LEVELS = [
+  { id: 'default', label: '思考：默认', description: '跟随 agent 自己的设置' },
+  { id: 'low', label: '思考：低', description: '想得少、回得快，适合简单的活' },
+  { id: 'medium', label: '思考：中' },
+  { id: 'high', label: '思考：高' },
+  { id: 'xhigh', label: '思考：很高', description: '适合写代码和需要很多步的活' },
+  { id: 'max', label: '思考：最高', description: '最慢、最费额度，留给最难的问题' },
+];
+
 // 去掉终端颜色控制符
 export const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');

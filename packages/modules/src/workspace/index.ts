@@ -505,6 +505,16 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         return r ? toWorkspace(r) : null;
       });
 
+      // 彻底删除任务时删掉工作区的记录。不动 git，也不动磁盘上的目录（收尾时已经清理过了）
+      k.commands.register('workspace.forget', 'workspace', (p, ctx) => {
+        const r = get(p.taskId);
+        if (r?.status === 'active') throw new CommandError('not_finished', '工作区还在用，先收尾或放弃任务');
+        if (preparing.has(p.taskId)) throw new CommandError('busy', '工作区正在准备，先取消');
+        for (const table of ['workspaces', 'workspace_problems', 'workspace_prep']) k.db.prepare(`DELETE FROM ${table} WHERE task_id = ?`).run(p.taskId);
+        ctx.emit('workspace.forgotten', { taskId: p.taskId });
+        return {};
+      });
+
       k.queries.register('workspace.list', () => (k.db.prepare('SELECT * FROM workspaces ORDER BY created_at').all() as unknown as Row[]).map(toWorkspace));
 
       k.commands.register('workspace.cancelPrepare', 'workspace', async (p) => {

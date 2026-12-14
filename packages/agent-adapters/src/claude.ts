@@ -6,7 +6,7 @@ import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModelChoice, type StartOptions } from './types';
-import { isRepo } from './util';
+import { EFFORT_LEVELS, isRepo } from './util';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -96,6 +96,8 @@ function describeAlways(list: PermissionUpdate[] | undefined): string | undefine
   return parts.length ? parts.join('、') : undefined;
 }
 
+const EFFORTS = EFFORT_LEVELS.slice(1).map((e) => e.id);
+
 // 能切换到的权限模式。跳过审批的模式（bypassPermissions、dontAsk、auto）不让切
 const SAFE_MODES = ['default', 'acceptEdits', 'plan'];
 
@@ -156,6 +158,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
         { id: 'acceptEdits', label: '自动允许改文件', description: '改文件不问你，跑命令还是要问' },
         { id: 'plan', label: '只做计划，不改文件', description: '只读代码、出方案，不动文件' },
       ],
+      efforts: EFFORT_LEVELS,
     },
 
     async probe(): Promise<AgentAvailability> {
@@ -247,6 +250,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
           // 必须明确写 default：不写的话 CLI 可能用 auto，由分类器代人审批，审批卡片就不会出现
           permissionMode: (start.permissionMode && SAFE_MODES.includes(start.permissionMode) ? start.permissionMode : 'default') as 'default',
           ...(start.model && start.model !== 'default' ? { model: start.model } : {}),
+          ...(start.effort && EFFORTS.includes(start.effort) ? { effort: start.effort as 'high' } : {}),
           // 和在终端里用 Claude Code 一样：读用户和项目的 CLAUDE.md、设置、已经允许过的命令
           settingSources: ['user', 'project', 'local'],
           systemPrompt: { type: 'preset', preset: 'claude_code' },
@@ -368,6 +372,10 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
         },
         async setPermissionMode(mode) {
           await q.setPermissionMode((mode && SAFE_MODES.includes(mode) ? mode : 'default') as 'default');
+        },
+        // 只在这次会话里生效（flag 设置层），不写进用户的设置文件；null 是回到模型的默认强度
+        async setEffort(effort) {
+          await q.applyFlagSettings({ effortLevel: effort && EFFORTS.includes(effort) ? (effort as 'high') : null });
         },
         async respond(ref, decision, opts) {
           const p = approvals.get(ref);

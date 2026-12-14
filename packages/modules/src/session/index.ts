@@ -1,5 +1,5 @@
 import type { AgentAdapter, AgentEvent, AgentSession } from '@amotask/agent-adapters';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
 import { newId, type AgentInfo, type Item, type ModelOption, type Session, type SessionStatus } from '@amotask/protocol';
@@ -7,11 +7,11 @@ import { newId, type AgentInfo, type Item, type ModelOption, type Session, type 
 // session 模块：agent 会话、会话内容、审批、提问。
 // 它不知道任务的状态机，也不知道 git；也不知道背后是哪家的 agent，只认适配器吐出来的归一化事件。
 
-interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; model: string | null; permission_mode: string | null; active_model: string | null; created_at: number }
+interface SessionRow { id: string; task_id: string; agent: string; status: string; cwd: string | null; agent_ref: string | null; model: string | null; permission_mode: string | null; effort: string | null; active_model: string | null; created_at: number }
 interface ItemRow { id: string; session_id: string; seq: number; at: number; data: string }
 
 const toSession = (r: SessionRow): Session => ({
-  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, model: r.model, permissionMode: r.permission_mode, activeModel: r.active_model ?? null, createdAt: r.created_at,
+  id: r.id, taskId: r.task_id, agent: r.agent, status: r.status as SessionStatus, cwd: r.cwd, agentRef: r.agent_ref, model: r.model, permissionMode: r.permission_mode, effort: r.effort ?? null, activeModel: r.active_model ?? null, createdAt: r.created_at,
 });
 
 // 分配式的 Omit：对联合类型的每个成员分别去掉键，保住各自的字段
@@ -54,6 +54,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         `ALTER TABLE sessions ADD COLUMN model TEXT`,
         `ALTER TABLE sessions ADD COLUMN permission_mode TEXT`,
         `ALTER TABLE sessions ADD COLUMN active_model TEXT`,
+        `ALTER TABLE sessions ADD COLUMN effort TEXT`,
       ]);
 
       const getSession = (id: string) => k.db.prepare('SELECT * FROM sessions WHERE id = ?').get(id) as SessionRow | undefined;
@@ -179,6 +180,11 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         mkdirSync(opts.attachmentsDir, { recursive: true });
         writeFileSync(join(opts.attachmentsDir, `${id}.json`), JSON.stringify(img));
       };
+      const removeImage = (id: string) => {
+        if (!/^att_[A-Za-z0-9]+$/.test(id)) return;
+        if (!opts.attachmentsDir) return void memory.delete(id);
+        rmSync(join(opts.attachmentsDir, `${id}.json`), { force: true });
+      };
       const loadImage = (id: string): { mediaType: string; data: string } | null => {
         if (!/^att_[A-Za-z0-9]+$/.test(id)) return null;
         if (!opts.attachmentsDir) return memory.get(id) ?? null;
@@ -236,17 +242,19 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         const model = picked && !picked.isDefault ? picked.id : null;
         const modes = adapter.capabilities.permissionModes?.map((m) => m.id) ?? [];
         const mode = p.permissionMode && modes.includes(p.permissionMode) && p.permissionMode !== modes[0] ? p.permissionMode : null;
-        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, active_model: null, created_at: Date.now() };
+        const efforts = adapter.capabilities.efforts?.map((m) => m.id) ?? [];
+        const effort = p.effort && efforts.includes(p.effort) && p.effort !== efforts[0] ? p.effort : null;
+        const row: SessionRow = { id: newId('sess'), task_id: p.taskId, agent: p.agent, status: 'running', cwd: p.cwd ?? null, agent_ref: null, model, permission_mode: mode, effort, active_model: null, created_at: Date.now() };
         k.db
-          .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, model, permission_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.model, row.permission_mode, row.created_at);
+          .prepare('INSERT INTO sessions (id, task_id, agent, status, cwd, model, permission_mode, effort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.model, row.permission_mode, row.effort, row.created_at);
         const att = imagesOf(p.attachments, adapter);
         ctx.emit('session.started', { session: toSession(row) });
         appendItem(row.id, { kind: 'user', text: p.prompt, ...(att.meta ? { attachments: att.meta } : {}) }, ctx.commandId);
 
         let agent: AgentSession;
         try {
-          agent = await adapter.start({ prompt: p.prompt, cwd: p.cwd, ...(model ? { model } : {}), ...(mode ? { permissionMode: mode } : {}), ...(att.images ? { images: att.images } : {}) });
+          agent = await adapter.start({ prompt: p.prompt, cwd: p.cwd, ...(model ? { model } : {}), ...(mode ? { permissionMode: mode } : {}), ...(effort ? { effort } : {}), ...(att.images ? { images: att.images } : {}) });
         } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           appendItem(row.id, { kind: 'notice', text: `${adapter.label} 没能启动：${message}` });
@@ -290,7 +298,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           setStatus(s, 'running', ctx.commandId);
           let agent: AgentSession;
           try {
-            agent = await adapter.start({ prompt: p.text, cwd: s.cwd ?? undefined, ...(resume ? { resume } : {}), ...(att.images ? { images: att.images } : {}), ...(s.model ? { model: s.model } : {}), ...(s.permission_mode ? { permissionMode: s.permission_mode } : {}) });
+            agent = await adapter.start({ prompt: p.text, cwd: s.cwd ?? undefined, ...(resume ? { resume } : {}), ...(att.images ? { images: att.images } : {}), ...(s.model ? { model: s.model } : {}), ...(s.permission_mode ? { permissionMode: s.permission_mode } : {}), ...(s.effort ? { effort: s.effort } : {}) });
           } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
             appendItem(s.id, { kind: 'notice', text: `${adapter.label} 没能启动：${message}` });
@@ -326,6 +334,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           model = picked.isDefault ? null : picked.id;
         }
         const mode = pick(p.permissionMode, caps?.permissionModes?.map((m) => m.id), '权限模式');
+        const effort = pick(p.effort, caps?.efforts?.map((m) => m.id), '思考强度');
         const l = live.get(s.id);
         if (model !== undefined) {
           s.model = model;
@@ -335,7 +344,11 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           s.permission_mode = mode;
           if (l?.agent.setPermissionMode) await l.agent.setPermissionMode(mode);
         }
-        k.db.prepare('UPDATE sessions SET model = ?, permission_mode = ? WHERE id = ?').run(s.model, s.permission_mode, s.id);
+        if (effort !== undefined) {
+          s.effort = effort;
+          if (l?.agent.setEffort) await l.agent.setEffort(effort);
+        }
+        k.db.prepare('UPDATE sessions SET model = ?, permission_mode = ?, effort = ? WHERE id = ?').run(s.model, s.permission_mode, s.effort, s.id);
         k.events.append('session.updated', { session: toSession(s) });
         return {};
       });
@@ -362,6 +375,22 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           }
           setStatus(s, 'closed', ctx.commandId);
         }
+        return {};
+      });
+
+      // 彻底删除任务时：删掉它的会话、会话内容和附上的图片。还有 agent 在跑的不能删
+      k.commands.register('session.purge', 'session', (p, ctx) => {
+        const rows = k.db.prepare('SELECT * FROM sessions WHERE task_id = ?').all(p.taskId) as unknown as SessionRow[];
+        if (rows.some((s) => live.has(s.id))) throw new CommandError('session_live', '这个任务还有 agent 在跑，先结束它');
+        for (const s of rows) {
+          for (const r of k.db.prepare('SELECT data FROM items WHERE session_id = ?').all(s.id) as { data: string }[]) {
+            const item = JSON.parse(r.data) as Item;
+            if (item.kind === 'user') for (const a of item.attachments ?? []) removeImage(a.id);
+          }
+          k.db.prepare('DELETE FROM items WHERE session_id = ?').run(s.id);
+          k.db.prepare('DELETE FROM sessions WHERE id = ?').run(s.id);
+        }
+        ctx.emit('session.purged', { taskId: p.taskId });
         return {};
       });
 
@@ -451,9 +480,27 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
       agents = await Promise.all(
         [...adapters.values()].map(async (a) => {
           const p = await a.probe().catch((e) => ({ installed: false, detail: String(e) }) as const);
-          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: (a.capabilities.permissionModes ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), images: !!a.capabilities.images };
+          return { id: a.id, label: a.label, installed: p.installed, ...('version' in p && p.version ? { version: p.version } : {}), ...(p.detail ? { detail: p.detail } : {}), needsProject: a.capabilities.needsProject, login: 'login' in p && p.login ? p.login : null, steer: a.capabilities.steer, models: a.capabilities.models ?? [], permissionModes: (a.capabilities.permissionModes ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), efforts: (a.capabilities.efforts ?? []).map((m) => ({ id: m.id, label: m.label, description: m.description ?? '' })), images: !!a.capabilities.images };
         }),
       );
+
+      // 没人用的附件：上传了但最后没发出去（在输入框里去掉了、页面关了）。放了一天以上、哪条消息都没带它的就删掉
+      if (opts.attachmentsDir && existsSync(opts.attachmentsDir)) {
+        const used = new Set<string>();
+        for (const r of k.db.prepare(`SELECT data FROM items WHERE json_extract(data, '$.kind') = 'user'`).all() as { data: string }[]) {
+          const item = JSON.parse(r.data) as Item;
+          if (item.kind === 'user') for (const a of item.attachments ?? []) used.add(a.id);
+        }
+        const dayAgo = Date.now() - 24 * 3600_000;
+        for (const f of readdirSync(opts.attachmentsDir)) {
+          const m = /^(att_[A-Za-z0-9]+)\.json$/.exec(f);
+          if (!m || used.has(m[1]!)) continue;
+          const file = join(opts.attachmentsDir, f);
+          try {
+            if (statSync(file).mtimeMs < dayAgo) rmSync(file, { force: true });
+          } catch { /* 删不掉下次再说 */ }
+        }
+      }
 
       // Host 重启后，上次还在跑的会话已经没有 agent 进程了：标成中断，让任务状态跟着变。
       // 之后人再发一条消息，session.send 会重新起 agent，能接上原来的对话就接上。

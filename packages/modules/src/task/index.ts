@@ -99,6 +99,16 @@ export function taskModule(opts: { defaultAgent: string }): Module {
         return {};
       });
 
+      // 彻底删除：只删已归档的。会话和工作区的记录由 run.deleteTask 先删掉
+      k.commands.register('task.delete', 'task', (p, ctx) => {
+        const row = get(p.taskId);
+        if (!row) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+        if (!row.archived) throw new CommandError('not_archived', '只有已归档的任务可以彻底删除');
+        k.db.prepare('DELETE FROM tasks WHERE id = ?').run(p.taskId);
+        ctx.emit('task.deleted', { taskId: p.taskId });
+        return {};
+      });
+
       k.commands.register('task.move', 'task', (p, ctx) => {
         const row = get(p.taskId);
         if (!row) throw new CommandError('not_found', `没有任务 ${p.taskId}`);

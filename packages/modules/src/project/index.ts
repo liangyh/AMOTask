@@ -33,9 +33,10 @@ async function inspect(path: string): Promise<ProjectGit> {
   return { isGit: true, hasCommits: !!head, current: current || null, defaultBranch, branches, remote: remote || null, worktreeInclude };
 }
 
-interface Row { id: string; name: string; path: string; is_git: number; created_at: number; setup_script: string; include: string; fetch: number }
+interface Row { id: string; name: string; path: string; is_git: number; created_at: number; setup_script: string; include: string; fetch: number; default_agent: string; base_branch: string }
 const toProject = (r: Row): Project => ({
   id: r.id, name: r.name, path: r.path, isGit: r.is_git === 1, createdAt: r.created_at, setupScript: r.setup_script ?? '', include: r.include ?? '', fetch: r.fetch !== 0,
+  defaultAgent: r.default_agent ?? '', baseBranch: r.base_branch ?? '',
 });
 
 export function projectModule(): Module {
@@ -53,6 +54,8 @@ export function projectModule(): Module {
         `ALTER TABLE projects ADD COLUMN setup_script TEXT NOT NULL DEFAULT ''`,
         `ALTER TABLE projects ADD COLUMN include TEXT NOT NULL DEFAULT ''`,
         `ALTER TABLE projects ADD COLUMN fetch INTEGER NOT NULL DEFAULT 1`,
+        `ALTER TABLE projects ADD COLUMN default_agent TEXT NOT NULL DEFAULT ''`,
+        `ALTER TABLE projects ADD COLUMN base_branch TEXT NOT NULL DEFAULT ''`,
       ]);
 
       k.commands.register('project.add', 'project', (p, ctx) => {
@@ -63,7 +66,7 @@ export function projectModule(): Module {
         const had = k.db.prepare('SELECT * FROM projects WHERE path = ?').get(path) as Row | undefined;
         if (had) return { projectId: had.id };
         const project: Project = {
-          id: newId('proj'), name: p.name?.trim() || basename(path), path, isGit: existsSync(join(path, '.git')), createdAt: Date.now(), setupScript: '', include: '', fetch: true,
+          id: newId('proj'), name: p.name?.trim() || basename(path), path, isGit: existsSync(join(path, '.git')), createdAt: Date.now(), setupScript: '', include: '', fetch: true, defaultAgent: '', baseBranch: '',
         };
         k.db
           .prepare('INSERT INTO projects (id, name, path, is_git, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -76,8 +79,13 @@ export function projectModule(): Module {
       k.commands.register('project.configure', 'project', (p, ctx) => {
         const r = k.db.prepare('SELECT * FROM projects WHERE id = ?').get(p.projectId) as Row | undefined;
         if (!r) throw new CommandError('not_found', `没有项目 ${p.projectId}`);
-        const next: Row = { ...r, setup_script: p.setupScript ?? r.setup_script, include: p.include ?? r.include, fetch: p.fetch === undefined ? r.fetch : p.fetch ? 1 : 0 };
-        k.db.prepare('UPDATE projects SET setup_script = ?, include = ?, fetch = ? WHERE id = ?').run(next.setup_script, next.include, next.fetch, r.id);
+        const next: Row = {
+          ...r, setup_script: p.setupScript ?? r.setup_script, include: p.include ?? r.include, fetch: p.fetch === undefined ? r.fetch : p.fetch ? 1 : 0,
+          default_agent: p.defaultAgent?.trim() ?? r.default_agent, base_branch: p.baseBranch?.trim() ?? r.base_branch,
+        };
+        k.db
+          .prepare('UPDATE projects SET setup_script = ?, include = ?, fetch = ?, default_agent = ?, base_branch = ? WHERE id = ?')
+          .run(next.setup_script, next.include, next.fetch, next.default_agent, next.base_branch, r.id);
         ctx.emit('project.updated', { project: toProject(next) });
         return {};
       });

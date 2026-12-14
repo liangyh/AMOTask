@@ -284,11 +284,11 @@ type CommandResult =
 
 | 模块 | 负责 | 接受的命令（举例） | 发出的事件（举例） |
 |---|---|---|---|
-| `project` | 项目登记、仓库探测、项目配置 | `project.add`、`project.configure` | `project.added` |
-| `task` | 任务和看板的状态机 | `task.create`、`task.update`、`task.move`、`task.archive` | `task.created`、`task.statusChanged` |
-| `run` | 一次执行的编排：排队、并发上限，把准备工作区、启动会话、收尾串起来 | `run.dispatch`、`run.accept`、`run.cancel`、`run.retry` | `run.statusChanged` |
+| `project` | 项目登记、仓库探测、项目配置（含新建任务时预先选的 agent 和基线分支） | `project.add`、`project.configure`、`project.remove` | `project.added`、`project.updated`、`project.removed` |
+| `task` | 任务和看板的状态机 | `task.create`、`task.update`、`task.move`、`task.archive`、`task.delete` | `task.created`、`task.statusChanged`、`task.deleted` |
+| `run` | 一次执行的编排：排队、并发上限，把准备工作区、启动会话、收尾串起来；移除项目、彻底删除任务这类跨模块的流程也在这里 | `run.dispatch`、`run.accept`、`run.cancel`、`run.retry`、`run.removeProject`、`run.deleteTask` | `run.statusChanged` |
 | `workspace` | worktree 和分支的创建、对比、提交、合并、清理（§5.6） | `workspace.prepare`、`workspace.finish`、`workspace.cleanup` | `workspace.ready`、`workspace.finished`、`workspace.finishFailed` |
-| `session` | agent 会话：适配器、会话内容、审批、提问、切模型和权限、附上的图片（§5.5） | `session.start`、`session.send`、`session.interrupt`、`session.configure`、`approval.respond`、`question.answer`、`attachment.add` | `session.itemAppended`、`approval.requested`、`question.asked`、`session.turnCompleted` |
+| `session` | agent 会话：适配器、会话内容、审批、提问、切模型、权限和思考强度、附上的图片（§5.5） | `session.start`、`session.send`、`session.interrupt`、`session.configure`、`session.purge`、`approval.respond`、`question.answer`、`attachment.add` | `session.itemAppended`、`approval.requested`、`question.asked`、`session.turnCompleted` |
 | `terminal` | 在任务目录里跑一次性的命令（已实现；完整的终端以后用 PTY 适配器） | `terminal.run`、`terminal.kill` | `terminal.started`、`terminal.exited` |
 | `inbox` | 「需要你」：从别的模块的事件里汇总出等人处理的事 | 无，只读 | `inbox.changed` |
 | `device` | 本机设备身份、能力上报、设备策略 | `device.setPolicy`、`device.rename` | `device.policyChanged` |
@@ -449,7 +449,7 @@ Windows 上的已知坑：删除 worktree 前要先结束它下面的所有子�
 
 取消时停掉正在跑的 git 或脚本，删掉建了一半的 worktree 和分支，任务回到待办。准备这段不排在 `run` 模块的事件队列里，免得一个任务的 setup 让别的任务的状态变化跟着等。项目设置只存在 AMOTask 的数据库里，不往项目目录里写东西；原地模式不做这四步。
 
-还没做：分支模式、rebase 合并、项目的默认基线和默认 agent。
+还没做：分支模式、rebase 合并。项目的默认基线和默认 agent 已经做了（记在项目设置里，界面新建任务时预先选好，D21）。
 
 **Host 重启之后**（已实现）。正在跑的会话标成中断，任务跟着变成失败，发一条消息能接上（§5.5）。停在半路上的：排队中、准备中的任务回到待办，`workspace` 模块按 `workspace_prep` 里记下的路径删掉建了一半的 worktree 和分支；收尾中的，改动还没处理就回到待审阅，已经处理了就把清理做完、标成完成，分支一律留着。
 
