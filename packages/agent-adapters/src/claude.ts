@@ -6,7 +6,7 @@ import { delimiter, isAbsolute, join, relative } from 'node:path';
 import { query, type PermissionResult, type PermissionUpdate, type SDKMessage, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModelChoice, type StartOptions } from './types';
-import { EFFORT_LEVELS, isRepo } from './util';
+import { compareVersions, EFFORT_LEVELS, isRepo, shellPath, subdirs } from './util';
 
 // Claude Code 适配器：用官方的 Agent SDK 驱动本机装好的 Claude Code，用的是用户自己的登录。
 // Claude 特有的东西（消息格式、审批回调、AskUserQuestion）都关在这个文件里，翻译成归一化事件再出去。
@@ -26,8 +26,44 @@ export function findClaude(explicit?: string): string | null {
     ...(win ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
   ];
   const candidates = [explicit, process.env.CLAUDE_CODE_EXECUTABLE, ...dirs.flatMap((d) => names.map((n) => join(d, n)))];
-  return candidates.find((c): c is string => !!c && existsSync(c)) ?? null;
+  // 命令行版优先；都没有时，用 Claude 桌面版自带的那一份（只装了桌面版的电脑）
+  return candidates.find((c): c is string => !!c && existsSync(c)) ?? (process.platform === 'darwin' ? findDesktopClaude(home) : null);
 }
+
+// macOS 上 Claude 桌面版自带的 Claude Code：
+// ~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude
+// 这是桌面版内部的安装结构，没有公开承诺过，以后可能会变。桌面版更新后会删掉旧版本，所以每次都重新找，挑最新的；
+// 下载校验完的目录里有 .verified，优先用这种，没下载完的不要拿来跑
+export function findDesktopClaude(home = homedir()): string | null {
+  const root = join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
+  const found = subdirs(root).flatMap((version) =>
+    subdirs(join(root, version)).map((hash) => {
+      const dir = join(root, version, hash);
+      return { version, verified: existsSync(join(dir, '.verified')), exe: join(dir, 'claude.app', 'Contents', 'MacOS', 'claude') };
+    }),
+  ).filter((c) => existsSync(c.exe));
+  found.sort((a, b) => Number(b.verified) - Number(a.verified) || compareVersions(b.version, a.version));
+  return found[0]?.exe ?? null;
+}
+
+// `claude auth status` 的输出（JSON）→ 登录方式。看不懂（老版本没有这个命令）给 undefined，由调用方退回去看配置文件
+export function parseClaudeAuthStatus(out: string): 'subscription' | 'apiKey' | 'none' | undefined {
+  let s: { loggedIn?: unknown; authMethod?: unknown };
+  try {
+    s = JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+  } catch {
+    return undefined;
+  }
+  if (typeof s.loggedIn !== 'boolean') return undefined;
+  if (!s.loggedIn) return 'none';
+  return s.authMethod === 'claude.ai' ? 'subscription' : 'apiKey';
+}
+
+const authStatus = (exe: string) =>
+  new Promise<string>((resolve) => {
+    execFile(exe, ['auth', 'status'], { timeout: 8000 }, (_err, stdout) => resolve(stdout ?? ''));
+  });
+
 
 const versionOf = (exe: string) =>
   new Promise<string | undefined>((resolve) => {
@@ -184,12 +220,18 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
     async probe(): Promise<AgentAvailability> {
       const exe = findClaude(opts.executable);
       if (!exe) return { installed: false, detail: '没有找到 Claude Code。装好并登录后重启 AMOTask。' };
-      const version = await versionOf(exe);
-      // 登录了没有：配置里有账号信息就是用订阅登录的；没有但设了 API key 也能用
+      const [version, status] = await Promise.all([versionOf(exe), authStatus(exe)]);
+      // 登录了没有：先问 Claude Code 自己（auth status，不调用模型）；老版本没有这个命令时，
+      // 退回看配置：有账号信息就是用订阅登录的，没有但设了 API key 也能用。
+      // 只装了桌面版时配置里可能有账号信息，但桌面版的登录不一定给它自带的程序单独用，所以以 auth status 为准
       const config = claudeConfig();
-      const login = config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined;
-      // 没登录时 detail 说清楚怎么登录，界面直接显示它
-      return { installed: true, version, ...(login ? { login } : {}), detail: login === 'none' ? '还没登录。在终端里运行 claude 登录一次，再重启 AMOTask' : `用本机的 Claude Code（${exe}）和你现有的登录` };
+      const login = parseClaudeAuthStatus(status)
+        ?? (config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined);
+      const desktop = exe === findDesktopClaude();
+      // 没登录时 detail 说清楚怎么登录，界面直接显示它。用的是桌面版自带的程序时，终端里没有 claude 这个命令，给完整路径
+      const howToLogin = desktop ? `在终端里运行 ${shellPath(exe)} auth login 登录一次，再重启 AMOTask` : '在终端里运行 claude 登录一次，再重启 AMOTask';
+      const source = desktop ? `Claude 桌面版自带的 Claude Code（${exe}）` : `本机的 Claude Code（${exe}）`;
+      return { installed: true, version, ...(login ? { login } : {}), detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },
 
     // 向 Claude Code 要它现在能选的模型（按账号、订阅和设置）。只启动它问一句，不发消息、不调用模型，问完就关

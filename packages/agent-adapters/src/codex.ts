@@ -1,11 +1,11 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Answer, Question } from '@amotask/protocol';
 import { EventQueue, type AgentAdapter, type AgentAvailability, type AgentEvent, type AgentSession, type ImageInput, type ModeChoice, type ModelChoice, type StartOptions } from './types';
-import { EFFORT_LEVELS, findProgram, firstLine, isRepo, stripAnsi } from './util';
+import { EFFORT_LEVELS, findProgram, firstLine, isRepo, shellPath, stripAnsi } from './util';
 
 // Codex 适配器：驱动本机装好的 Codex（`codex app-server`，Codex 自己的桌面版和编辑器插件用的也是它），用的是用户自己的登录。
 // 通信是一行一条的 JSON-RPC：我们发请求（开线程、开一轮、插话、中断），Codex 发通知（消息、工具调用、一轮结束），
@@ -19,8 +19,28 @@ export function findCodex(explicit?: string): string | null {
   if (explicit) return existsSync(explicit) ? explicit : null;
   const win = process.platform === 'win32';
   const appData = process.env.APPDATA;
-  return findProgram(win ? ['codex.exe', 'codex.cmd'] : ['codex'], win && appData ? [join(appData, 'npm')] : [], [process.env.CODEX_EXECUTABLE]);
+  // 命令行版优先；都没有时，用 ChatGPT 桌面版自带的那一份（只装了桌面版的电脑）
+  return findProgram(win ? ['codex.exe', 'codex.cmd'] : ['codex'], win && appData ? [join(appData, 'npm')] : [], [process.env.CODEX_EXECUTABLE])
+    ?? (process.platform === 'darwin' ? findDesktopCodex() : null);
 }
+
+// macOS 上 ChatGPT 桌面版自带的 Codex：ChatGPT.app/Contents/Resources/codex-cli/ 是一个完整的 Codex 包，
+// 包里的 codex-package.json 写明入口（现在是 bin/codex，一个 sh 小脚本，转去执行包里的原生程序）。
+// 这是桌面版内部的安装结构，没有公开承诺过，以后可能会变。登录和桌面版共用（都在 ~/.codex 里）
+export function findDesktopCodex(appDirs = ['/Applications', join(homedir(), 'Applications')]): string | null {
+  for (const apps of appDirs) {
+    const pkg = join(apps, 'ChatGPT.app', 'Contents', 'Resources', 'codex-cli');
+    let entry = join('bin', 'codex');
+    try {
+      const m = JSON.parse(readFileSync(join(pkg, 'codex-package.json'), 'utf8')) as { entrypoint?: unknown };
+      if (typeof m.entrypoint === 'string' && m.entrypoint && !isAbsolute(m.entrypoint)) entry = m.entrypoint;
+    } catch { /* 没有清单就按现在的结构找 */ }
+    const exe = join(pkg, entry);
+    if (existsSync(exe)) return exe;
+  }
+  return null;
+}
+
 
 // 用 npm 装的 codex 是一个 node 脚本（bin/codex.js），它做的事只是按平台找到包里自带的原生程序，再把参数原样交过去。
 // 适配器照同样的规则直接找到原生程序启动：不需要系统的 node（从桌面应用拉起的 Host 往往找不到），
@@ -400,7 +420,11 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
       const [v, s] = await Promise.all([run(exe, ['--version']), run(exe, ['login', 'status'])]);
       const ver = /(\d+\.\d+\.\d+\S*)/.exec(v.out)?.[1];
       const login = !s.ok ? 'none' : /api key/i.test(s.out) ? 'apiKey' : 'subscription';
-      return { installed: true, ...(ver ? { version: ver } : {}), login, detail: login === 'none' ? '还没登录。在终端里运行 codex login 登录一次，再重启 AMOTask' : `用本机的 Codex（${exe}）和你现有的登录` };
+      // 用的是 ChatGPT 桌面版自带的程序时，终端里没有 codex 这个命令：让人在桌面版里登录，或者给完整路径
+      const desktop = exe === findDesktopCodex();
+      const howToLogin = desktop ? `在 ChatGPT 桌面版里登录 Codex，或者在终端里运行 ${shellPath(exe)} login 登录一次，再重启 AMOTask` : '在终端里运行 codex login 登录一次，再重启 AMOTask';
+      const source = desktop ? `ChatGPT 桌面版自带的 Codex（${exe}）` : `本机的 Codex（${exe}）`;
+      return { installed: true, ...(ver ? { version: ver } : {}), login, detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },
 
     // 向 Codex 要它现在能选的模型（按账号和配置）。只启动它问两句，不开会话、不调用模型，问完就关

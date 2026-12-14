@@ -36,6 +36,29 @@ export function findProgram(names: string[], extraDirs: string[], explicit: (str
   return candidates.find((c): c is string => !!c && existsSync(c)) ?? null;
 }
 
+// 比较两个点分的版本号（2.1.345 和 2.1.40），数字逐段比较；看不懂的段当 0
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((s) => Number.parseInt(s, 10) || 0);
+  const pb = b.split('.').map((s) => Number.parseInt(s, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+// 在 macOS 和 Linux 的终端里能直接粘贴的路径：有空格（比如 Application Support）或别的特殊字符就加单引号
+export const shellPath = (p: string) => (/^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+
+// 列出目录里的子目录名，读不到给空
+export function subdirs(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+  } catch {
+    return [];
+  }
+}
+
 // 读文件的第一行（最多读 max 字节）。读不到给 null
 export function firstLine(file: string, max = 256 * 1024): string | null {
   let fd: number | undefined;
