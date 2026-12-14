@@ -4,13 +4,13 @@ import { join } from 'node:path';
 import { CommandError, migrate, type Kernel, type Module, type Policy } from '@amotask/kernel';
 import {
   DevicePolicySchema, ORIGIN_ALLOWED, commandDefs, isCommandType, isQueryType, newId, normalizeHubAddress, normalizeRemote,
-  type AgentInfo, type CommandEnvelope, type CommandResult, type CommandType, type DeviceInfo, type DeviceMethods, type DevicePolicy, type DeviceReport, type Directory, type DiscoveredOrg, type DispatchRequest,
-  type EventEnvelope, type HubMethods, type HubNotices, type Incoming, type JoinRequest, type JoinResult, type MemberRole, type OrgState, type OrgTask, type Project, type ProjectGit, type RemotePending, type Task,
+  type AgentInfo, type ApplyResult, type CommandEnvelope, type CommandResult, type CommandType, type DeviceInfo, type DeviceMethods, type DevicePolicy, type DeviceReport, type Directory, type DiscoveredOrg, type DispatchRequest,
+  type EventEnvelope, type HubMethods, type HubNotices, type Incoming, type JoinApplication, type JoinRequest, type JoinResult, type MemberRole, type OrgState, type OrgTask, type Project, type ProjectGit, type RemotePending, type Task,
 } from '@amotask/protocol';
-import { newIdentity, type Identity } from '@amotask/protocol/node';
+import { newIdentity, pairingCode, type Identity } from '@amotask/protocol/node';
 
 // org 模块：这台设备和组织的关系，见 docs/architecture.md §5.7–§5.9。
-// - 创建组织（这台设备成为主机，Host 在同一个进程里启动 Hub）、凭邀请码加入、退出；
+// - 创建组织（这台设备成为主机，Host 在同一个进程里启动 Hub）、申请加入（等所有者或管理员批准，这期间隔几秒问一次结果）、处理别人的加入申请、退出；
 // - 向主机上报这台设备的能力（装了哪些 agent、配置了哪些项目）和派发策略；
 // - 把别人经主机派来的任务、转来的命令交给本机的命令总线（origin 是 hub），让不让由设备策略决定（policy）；
 // - 把组织任务在本机发生的事件按序号传给主机，断线后从上次传到的地方接着传；
@@ -30,8 +30,9 @@ export interface OrgNet {
     onNotice(m: string, p: unknown): void;
     onStatus(connected: boolean, problem?: { code: string; message: string }): void;
   }): OrgLink;
-  join(o: { address: string; code: string; request: JoinRequest }): Promise<JoinResult>;
-  discover(): Promise<DiscoveredOrg[]>;
+  // 申请加入，或者问申请的结果。hubKey 给了就必须是这台主机，不然不继续
+  apply(o: { address: string; identity: Identity; request: JoinRequest; hubKey?: string }): Promise<ApplyResult>;
+  discover(deep?: boolean): Promise<DiscoveredOrg[]>; // deep：连附近的其他网段一起找
 }
 // 内嵌的 Hub，由 host 用 hub 包装配进来。只有组织的主机才会用到
 export interface OrgHub {
@@ -41,9 +42,11 @@ export interface OrgHub {
   stop(): Promise<void>;
   destroy(): Promise<void>;
 }
-export interface OrgOptions { dataDir: string; version: string; net: OrgNet; hub: OrgHub }
+export interface OrgOptions { dataDir: string; version: string; net: OrgNet; hub: OrgHub; pollMs?: number } // pollMs：申请发出后隔多久问一次结果；测试里给短的
 
 interface Membership { org_id: string; org_name: string; member_id: string; member_name: string; role: string; device_id: string; hub_address: string; hub_key: string; is_host: number }
+// 发出去的加入申请。hubKey 是第一次连上时主机亮出的公钥：之后问结果、批准后连接，都只认这一把
+interface StoredApplication { orgId: string; orgName: string; address: string; hubKey: string; memberName: string; at: number; state: 'pending' | 'rejected' }
 interface IncomingData { task: DispatchRequest; from: { memberId: string; name: string }; projectName: string }
 
 // 能经主机转给别的设备的命令（建任务走派发，不在这里）
@@ -63,6 +66,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   let failures = 0;
   let directory: Directory = { members: [], devices: [] };
   let pending: RemotePending[] = [];
+  let requests: JoinApplication[] = []; // 等批准的加入申请（主机告诉的）
   let agents: AgentInfo[] = [];
   let off: (() => void) | null = null;
   // 往主机传事件：cursor 是已经传到的本机事件序号；同步之后才知道从哪里接着传
@@ -85,6 +89,19 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   const kv = (key: string) => (k.db.prepare('SELECT value FROM org_kv WHERE key = ?').get(key) as { value: string } | undefined)?.value;
   const setKv = (key: string, value: string) => k.db.prepare('INSERT INTO org_kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
   const policy = (): DevicePolicy => DevicePolicySchema.parse(JSON.parse(kv('policy') ?? '{}'));
+  const application = (): StoredApplication | null => {
+    const v = kv('application');
+    return v ? (JSON.parse(v) as StoredApplication) : null;
+  };
+  const setApplication = (a: StoredApplication | null) => {
+    if (a) setKv('application', JSON.stringify(a));
+    else k.db.prepare(`DELETE FROM org_kv WHERE key = 'application'`).run();
+  };
+  const setRequests = (list: JoinApplication[]) => {
+    if (JSON.stringify(list) === JSON.stringify(requests)) return;
+    requests = list;
+    k.events.append('org.requestsChanged', {});
+  };
   const localTask = (taskId: string) => k.db.prepare('SELECT created_by, status FROM org_local WHERE task_id = ?').get(taskId) as { created_by: string; status: string } | undefined;
   const sessionTask = (sessionId: string) => (k.db.prepare('SELECT task_id FROM org_sessions WHERE session_id = ?').get(sessionId) as { task_id: string } | undefined)?.task_id ?? null;
   const cachedTask = (taskId: string) => {
@@ -123,14 +140,20 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
 
   const state = (): OrgState => {
     const m = membership();
-    if (!m) return { org: null, me: null, isHost: false, connected: false, hubAddress: '', addresses: [], members: [], devices: [], policy: policy(), outbox: 0 };
+    if (!m) {
+      const a = application();
+      return {
+        org: null, me: null, isHost: false, connected: false, hubAddress: '', addresses: [], members: [], devices: [], policy: policy(), outbox: 0,
+        application: a ? { orgId: a.orgId, orgName: a.orgName, address: a.address, memberName: a.memberName, code: pairingCode(a.hubKey, identity().publicKey), state: a.state, at: a.at } : null,
+      };
+    }
     const port = /:(\d+)$/.exec(m.hub_address)?.[1] ?? '';
     // 主机上：别的设备手动填地址时可以填这些（这台电脑在各个网络里的地址）
     const addresses = m.is_host ? Object.values(networkInterfaces()).flatMap((list) => (list ?? []).filter((a) => a.family === 'IPv4' && !a.internal).map((a) => `${a.address}:${port}`)) : [];
     return {
       org: { id: m.org_id, name: m.org_name }, me: { memberId: m.member_id, name: m.member_name, role: m.role as MemberRole, deviceId: m.device_id },
       // 连不上主机时不知道别的设备在不在线：都按离线显示，不拿上次同步的状态当现在的
-      isHost: !!m.is_host, connected, hubAddress: m.hub_address, addresses, members: directory.members, devices: connected ? directory.devices : directory.devices.map((d) => ({ ...d, online: false })), policy: policy(), outbox: outboxCount(),
+      isHost: !!m.is_host, connected, hubAddress: m.hub_address, addresses, members: directory.members, devices: connected ? directory.devices : directory.devices.map((d) => ({ ...d, online: false })), policy: policy(), outbox: outboxCount(), application: null,
     };
   };
   const changed = () => void k.events.append('org.changed', { state: state() });
@@ -256,7 +279,8 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   };
   const onNotice = (method: string, raw: unknown): void => {
     if (stopped || !membership()) return;
-    if (method === 'directory') {
+    if (method === 'requests') setRequests((raw as HubNotices['requests']).requests ?? []);
+    else if (method === 'directory') {
       directory = raw as HubNotices['directory'];
       setKv('directory', JSON.stringify(directory));
       changed();
@@ -360,6 +384,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     k.db.prepare('UPDATE org_membership SET org_name = ?, member_name = ?, role = ? WHERE id = 1').run(r.org.name, r.me.name, r.me.role);
     directory = r.directory;
     setKv('directory', JSON.stringify(directory));
+    setRequests(r.requests ?? []);
     // 任务板以主机的为准；还在本机等着发出去的留着
     const waiting = new Set((k.db.prepare(`SELECT data FROM org_outbox WHERE kind = 'dispatch'`).all() as { data: string }[]).map((x) => (JSON.parse(x.data) as { task: DispatchRequest }).task.id));
     const now = new Set(r.tasks.map((t) => t.task.id));
@@ -406,11 +431,20 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     });
     link = mine;
   };
+  // 在局域网里找一个组织现在的地址：先在本网段找，没有再把附近的网段也问一遍
+  const locate = async (orgId: string): Promise<string | null> => {
+    for (const deep of [false, true]) {
+      const found = (await opts.net.discover(deep).catch(() => [])).find((o) => o.orgId === orgId);
+      if (found || stopped) return found?.address ?? null;
+    }
+    return null;
+  };
   const relocate = async () => {
     const m = membership();
     if (!m) return;
-    const found = (await opts.net.discover().catch(() => [])).find((o) => o.orgId === m.org_id);
-    if (!found || found.address === m.hub_address || !membership()) return;
+    const address = await locate(m.org_id);
+    const found = address ? { address } : null;
+    if (stopped || !found || found.address === m.hub_address || !membership()) return;
     k.db.prepare('UPDATE org_membership SET hub_address = ? WHERE id = 1').run(found.address);
     link?.setAddress(found.address); // 换了地址也要对得上加入时记下的主机公钥，才会连上
   };
@@ -426,6 +460,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     k.db.prepare(`DELETE FROM org_kv WHERE key = 'directory'`).run();
     directory = { members: [], devices: [] };
     pending = [];
+    setRequests([]);
     watched.clear();
     for (const t of tasks) k.events.append('org.taskRemoved', { taskId: t.task.id });
     k.events.append('org.pendingChanged', {});
@@ -451,6 +486,63 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   // 等第一次同步完成（刚创建、刚加入时）
   const waitSynced = async () => {
     for (let i = 0; i < 100 && !(connected && uplink); i++) await new Promise((r) => setTimeout(r, 50));
+  };
+
+  // ---------- 申请加入 ----------
+  // 批准了：记下自己在组织里的身份，像别的设备一样连主机
+  const enter = (j: JoinResult, address: string) => {
+    k.db.prepare('INSERT INTO org_membership (id, org_id, org_name, member_id, member_name, role, device_id, hub_address, hub_key, is_host, joined_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)')
+      .run(j.org.id, j.org.name, j.member.id, j.member.name, j.member.role, j.deviceId, address, j.hubKey, Date.now());
+    setApplication(null);
+    connect();
+  };
+  let appReport: DeviceReport | null = null; // 申请里带的设备能力：等批准的这段时间不用每次都重新查
+  const applyTo = async (a: { address: string; memberName: string; hubKey?: string }, cancel = false): Promise<ApplyResult> => {
+    const id = identity();
+    appReport ??= await report();
+    return opts.net.apply({ address: a.address, identity: id, ...(a.hubKey ? { hubKey: a.hubKey } : {}), request: { memberName: a.memberName, device: { publicKey: id.publicKey, report: appReport }, ...(cancel ? { cancel: true } : {}) } });
+  };
+  // 申请发出去之后隔几秒问一次结果，批准了就加入；Host 重启后接着问
+  let polling = false;
+  let pollFails = 0;
+  const schedulePoll = () => {
+    if (polling || stopped) return;
+    polling = true;
+    later(() => {
+      polling = false;
+      void checkApplication();
+    }, opts.pollMs ?? 3000);
+  };
+  const checkApplication = async (): Promise<void> => {
+    const a = application();
+    if (!a || a.state !== 'pending' || membership()) return;
+    try {
+      const r = await applyTo(a);
+      // 等的这一会儿：Host 可能在停了（数据库已经关了），人也可能撤回了、换了一个组织申请
+      if (stopped) return;
+      const now = application();
+      if (membership() || !now || now.at !== a.at) return;
+      pollFails = 0;
+      if (r.state === 'joined') {
+        enter(r, a.address);
+        await waitSynced();
+        return void (!stopped && changed());
+      }
+      if (r.state === 'rejected') {
+        setApplication({ ...a, state: 'rejected' });
+        return changed();
+      }
+    } catch {
+      if (stopped) return;
+      // 主机不在线就接着等。连着几次都连不上：它可能换了地址，在局域网里再找一找（换了地址也只认记下的那把公钥）
+      if (++pollFails % 5 === 0) {
+        const address = await locate(a.orgId);
+        if (stopped) return;
+        const now = application();
+        if (address && now && now.at === a.at && address !== now.address) setApplication({ ...now, address });
+      }
+    }
+    schedulePoll();
   };
 
   return {
@@ -503,28 +595,60 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const { port } = await opts.hub.start();
         k.db.prepare('INSERT INTO org_membership (id, org_id, org_name, member_id, member_name, role, device_id, hub_address, hub_key, is_host, joined_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
           .run(made.orgId, p.name, made.memberId, p.memberName, 'owner', made.deviceId, `127.0.0.1:${port}`, made.hubKey, Date.now());
+        // 之前向别的组织发过申请：自己建了组织，那个申请就不要了
+        const old = application();
+        setApplication(null);
+        if (old?.state === 'pending') void applyTo(old, true).catch(() => {});
         connect();
         await waitSynced();
-        return { orgId: made.orgId, invite: await ask('invite.create', { forMe: false }) };
+        return { orgId: made.orgId };
       });
 
       k.commands.register('org.join', 'org', async (p) => {
         if (membership()) throw new CommandError('already_in_org', '这台设备已经在一个组织里了，先退出才能加入别的');
         const address = normalizeHubAddress(p.address);
         if (!address) throw new CommandError('bad_address', '主机地址不对');
-        let joined: JoinResult;
+        appReport = null; // 重新申请时带上现在的设备能力
+        let r: ApplyResult;
         try {
-          joined = await opts.net.join({ address, code: p.code, request: { memberName: p.memberName, device: { publicKey: identity().publicKey, report: await report() } } });
+          r = await applyTo({ address, memberName: p.memberName });
+          // 上一次的申请被拒绝了，主机这回只是把结果告诉我们：再发一次才是新的申请
+          if (r.state === 'rejected') r = await applyTo({ address, memberName: p.memberName });
         } catch (e) {
           throw new CommandError(codeOf(e), messageOf(e));
         }
         if (membership()) throw new CommandError('already_in_org', '这台设备已经在一个组织里了');
-        k.db.prepare('INSERT INTO org_membership (id, org_id, org_name, member_id, member_name, role, device_id, hub_address, hub_key, is_host, joined_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)')
-          .run(joined.org.id, joined.org.name, joined.member.id, joined.member.name, joined.member.role, joined.deviceId, address, joined.hubKey, Date.now());
-        connect();
-        await waitSynced();
+        // 这台设备之前已经被批准过（比如申请发出后重装了界面）：直接就在组织里了
+        if (r.state === 'joined') {
+          enter(r, address);
+          await waitSynced();
+          changed();
+          return { orgId: r.org.id, orgName: r.org.name, state: 'joined' as const };
+        }
+        if (r.state !== 'pending') throw new CommandError('join_failed', '主机没有收下这次申请，再试一次');
+        // 一次只向一个组织申请：之前发给别的组织的撤回
+        const old = application();
+        if (old?.state === 'pending' && old.orgId !== r.org.id) void applyTo(old, true).catch(() => {});
+        setApplication({ orgId: r.org.id, orgName: r.org.name, address, hubKey: r.hubKey, memberName: p.memberName, at: Date.now(), state: 'pending' });
+        pollFails = 0;
         changed();
-        return { orgId: joined.org.id, orgName: joined.org.name };
+        schedulePoll();
+        return { orgId: r.org.id, orgName: r.org.name, state: 'pending' as const };
+      });
+
+      k.commands.register('org.cancelJoin', 'org', async () => {
+        const a = application();
+        if (!a) return {};
+        setApplication(null);
+        changed();
+        // 告诉主机一声，免得那边一直留着这个申请；主机不在线也不要紧，没人批准它就一直不算数
+        if (a.state === 'pending') await applyTo(a, true).catch(() => {});
+        return {};
+      });
+
+      k.commands.register('org.resolveRequest', 'org', async (p) => {
+        await ask('request.resolve', { requestId: p.requestId, approve: p.approve, ...(p.asMine ? { asMine: true } : {}) });
+        return {};
       });
 
       k.commands.register('org.leave', 'org', async (p) => {
@@ -541,8 +665,6 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         forget();
         return {};
       });
-
-      k.commands.register('org.invite', 'org', (p) => ask('invite.create', { forMe: !!p.forMe }));
 
       k.commands.register('org.setPolicy', 'org', async (p) => {
         if (!membership()) throw new CommandError('no_org', '这台设备还没有加入组织');
@@ -664,12 +786,12 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         taskId: r.taskId, title: r.task.title, projectId: r.task.projectId ?? null, projectName: r.projectName, agent: r.task.agent ?? '',
         workspaceMode: r.task.workspaceMode ?? null, baseBranch: r.task.baseBranch ?? null, from: r.from, at: r.at,
       })));
-      k.queries.register('org.invite', async () => (link && connected ? link.request('invite.get', {}) : null));
+      k.queries.register('org.requests', () => requests);
       k.queries.register('org.audit', async (p) => {
         if (!link || !connected) throw new Error('现在连不上组织的主机，看不了审计记录');
         return link.request('audit', { limit: p.limit ?? 200 });
       });
-      k.queries.register('org.discover', () => opts.net.discover());
+      k.queries.register('org.discover', (p) => opts.net.discover(!!p.deep));
       k.queries.register('org.remoteQuery', async (p) => {
         const m = membership();
         if (!m) throw new Error('这台设备还没有加入组织');
@@ -689,7 +811,11 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
       if (saved) directory = JSON.parse(saved) as Directory;
       agents = (await query<AgentInfo[]>('agent.list', {})) ?? [];
       const m = membership();
-      if (!m) return;
+      if (!m) {
+        // 上次发的加入申请还没有结果：接着问
+        if (application()?.state === 'pending') schedulePoll();
+        return;
+      }
       if (m.is_host) {
         // 这台设备是主机：先把 Hub 起来，再像别的设备一样连它
         if (!opts.hub.exists()) return void console.error('[org] 这台设备是组织的主机，但数据目录里找不到组织的数据（hub.db）');

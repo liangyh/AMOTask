@@ -452,6 +452,38 @@ function recentFromSessions(): string[] {
 
 const DENIED_NOTE = (note: string) => `我拒绝了刚才那个操作，原因：${note}`;
 
+// Codex 配置里是不是指定了别的模型服务（公司自建的 API 网关、Azure、本地模型这些），是的话给出它的名字。
+// 这种用法不用登录 ChatGPT 账号，codex login status 会说「Not logged in」，但 Codex 是能用的：
+// 桌面版、命令行和我们拉起的 app-server 读的是同一份配置（CODEX_HOME，默认 ~/.codex）。
+// 只认 config.toml 顶层的 model_provider（或者顶层 profile 指向的那一组里的），而且要有对应的 [model_providers.<名字>]
+export function codexCustomProvider(home = process.env.CODEX_HOME || join(homedir(), '.codex')): string | null {
+  let text: string;
+  try {
+    text = readFileSync(join(home, 'config.toml'), 'utf8');
+  } catch {
+    return null;
+  }
+  // 够用的 TOML 读法：按 [段名] 分段，每段里只取「键 = "字符串"」
+  const sections = new Map<string, Map<string, string>>([['', new Map()]]);
+  let current = sections.get('')!;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    const head = /^\[\s*([^\[\]]+?)\s*\]\s*(#.*)?$/.exec(line);
+    if (head) {
+      const name = head[1]!.replace(/["']/g, '').replace(/\s*\.\s*/g, '.');
+      current = sections.get(name) ?? new Map();
+      sections.set(name, current);
+      continue;
+    }
+    const kv = /^([\w-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/.exec(line);
+    if (kv) current.set(kv[1]!, kv[2] ?? kv[3] ?? '');
+  }
+  const top = sections.get('')!;
+  const profile = top.get('profile');
+  const provider = (profile ? sections.get(`profiles.${profile}`)?.get('model_provider') : undefined) ?? top.get('model_provider');
+  return provider && provider !== 'openai' && sections.has(`model_providers.${provider}`) ? provider : null;
+}
+
 export function createCodexAdapter(opts: { executable?: string; clientVersion?: string } = {}): AgentAdapter {
   const version = opts.clientVersion ?? '0.0.0';
   return {
@@ -466,13 +498,15 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
       // codex login status：登录了退出码是 0，并说明是用账号还是 API key
       const [v, s] = await Promise.all([run(exe, ['--version']), run(exe, ['login', 'status'])]);
       const ver = /(\d+\.\d+\.\d+\S*)/.exec(v.out)?.[1];
-      const login = !s.ok ? 'none' : /api key/i.test(s.out) ? 'apiKey' : 'subscription';
+      // 没登录账号，但配置里指定了别的模型服务（API 网关）：算能用，走的是 API 渠道
+      const gateway = s.ok ? null : codexCustomProvider();
+      const login = gateway ? 'apiKey' : !s.ok ? 'none' : /api key/i.test(s.out) ? 'apiKey' : 'subscription';
       // 用的是 ChatGPT 桌面版自带的程序时，终端里没有 codex 这个命令：让人在桌面版里登录，或者给完整路径
       const desktop = exe === desktopCodex();
       const app = process.platform === 'win32' ? 'Codex 桌面版' : 'ChatGPT 桌面版';
       const howToLogin = desktop ? `在${app}里登录 Codex，或者${runInTerminal(exe, 'login')} 登录一次，再重启 AMOTask` : '在终端里运行 codex login 登录一次，再重启 AMOTask';
       const source = desktop ? `${app}自带的 Codex（${exe}）` : `本机的 Codex（${exe}）`;
-      return { installed: true, ...(ver ? { version: ver } : {}), login, detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
+      return { installed: true, ...(ver ? { version: ver } : {}), login, detail: gateway ? `用${source}和 Codex 配置里的模型服务「${gateway}」` : login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },
 
     // 向 Codex 要它现在能选的模型（按账号和配置）。只启动它问两句，不开会话、不调用模型，问完就关

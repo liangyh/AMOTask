@@ -6,11 +6,11 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { createOrg, startHub } from '@amotask/hub';
 import { RemoteClient, type CommandResult, type DeviceReport, type OrgState } from '@amotask/protocol';
 import { newIdentity } from '@amotask/protocol/node';
-import { connectHub, discoverHubs } from '@amotask/transports';
+import { applyHub, connectHub, discoverHubs, sweepTargets } from '@amotask/transports';
 import { createTestHost, type TestHost } from './index';
 
 // M3 组网：几台真的 Host（各有各的数据目录），在回环地址上用真的连接组成一个组织。
-// 创建和加入、派发、远程对话和审批、收尾、设备策略、排队和补传、审计，都只用命令和查询来验证。
+// 创建、申请加入和批准、派发、远程对话和审批、收尾、设备策略、排队和补传、审计，都只用命令和查询来验证。
 
 // 每个测试要起两三台 Host、建 git 仓库、走配对：Windows 的 CI 上比 mac 慢十倍左右，默认的 15 秒不够
 vi.setConfig({ testTimeout: 90_000 });
@@ -59,15 +59,35 @@ const stateOf = async (h: TestHost): Promise<OrgState> => (await h.client.query(
 const tasksOf = async (h: TestHost) => (await h.client.query('org.tasks', {})).data;
 const orgTask = async (h: TestHost, taskId: string) => (await tasksOf(h)).find((t) => t.task.id === taskId);
 
-// 一台设备创建组织，返回邀请码和主机地址
+const requestsOf = async (h: TestHost) => (await h.client.query('org.requests', {})).data;
+
+// 一台设备创建组织，返回主机地址
 async function found(h: TestHost, memberName = '陈屿') {
-  const r = await must<{ orgId: string; invite: { code: string } }>(h.client.command('org.create', { name: '星图工作室', memberName }));
-  return { orgId: r.orgId, code: r.invite.code, address: (await stateOf(h)).hubAddress };
+  const r = await must<{ orgId: string }>(h.client.command('org.create', { name: '星图工作室', memberName }));
+  return { orgId: r.orgId, address: (await stateOf(h)).hubAddress, host: h };
 }
-const joinOrg = (h: TestHost, org: { address: string; code: string }, memberName: string) => h.client.command('org.join', { address: org.address, code: org.code, memberName });
+type Org = Awaited<ReturnType<typeof found>>;
+const applyTo = (h: TestHost, org: { address: string }, memberName: string) => h.client.command('org.join', { address: org.address, memberName });
+const requestFrom = async (approver: TestHost, memberName: string): Promise<string> => {
+  let id = '';
+  await until(`收到「${memberName}」的加入申请`, async () => (id = (await requestsOf(approver)).find((x) => x.memberName === memberName)?.id ?? ''));
+  return id;
+};
+const inOrg = (h: TestHost) => until('进了组织并连上主机', async () => {
+  const st = await stateOf(h);
+  return !!st.org && st.connected;
+});
+// 申请加入，主机上的所有者批准，等申请的那台设备进了组织
+async function joinOrg(h: TestHost, org: Org, memberName: string): Promise<CommandResult> {
+  const r = await applyTo(h, org, memberName);
+  if (!r.ok) return r;
+  await must(org.host.client.command('org.resolveRequest', { requestId: await requestFrom(org.host, memberName), approve: true }));
+  await inOrg(h);
+  return r;
+}
 const allow = (h: TestHost, policy: Record<string, unknown> = {}) => must(h.client.command('org.setPolicy', { dispatch: 'org', accept: 'auto', ...policy }));
 
-// 常用的场面：甲创建组织，乙加入并放开「全组织都能派、自动接受」，乙那边有一个 git 项目
+// 常用的场面：甲创建组织，乙加入并设成「全组织都能派、自动接受」，乙那边有一个 git 项目
 async function pair(policy: Record<string, unknown> = {}) {
   const a = await boot();
   const b = await boot();
@@ -79,27 +99,42 @@ async function pair(policy: Record<string, unknown> = {}) {
   const bId = (await stateOf(b)).me!.deviceId;
   await until('甲看到乙的项目和策略', async () => {
     const d = (await stateOf(a)).devices.find((x) => x.id === bId);
-    return d?.projects.some((p) => p.id === projectId) && d.policy.dispatch === 'org';
+    return d?.projects.some((p) => p.id === projectId) && d.policy.accept === (policy.accept ?? 'auto');
   });
   return { a, b, org, repo, projectId, bId, onB: new RemoteClient(a.client, bId) };
 }
 const dispatch = (from: TestHost, deviceId: string, projectId: string, title = '给登录加重试') =>
   from.client.command('org.dispatch', { deviceId, title, projectId, workspaceMode: 'worktree', agent: 'fake' });
 
-test('创建组织，另一台设备凭邀请码加入：两边都看到成员、设备、在线状态和上报的能力', async () => {
+test('创建组织，另一台设备申请加入、所有者批准：两边都看到成员、设备、在线状态和上报的能力', async () => {
   const a = await boot();
   const b = await boot();
   const org = await found(a);
-  expect(org.code).toMatch(/^[A-Z2-9]{8}$/);
-  expect(await stateOf(a)).toMatchObject({ org: { name: '星图工作室' }, me: { name: '陈屿', role: 'owner' }, isHost: true, connected: true });
+  expect(await stateOf(a)).toMatchObject({ org: { name: '星图工作室' }, me: { name: '陈屿', role: 'owner' }, isHost: true, connected: true, application: null });
 
-  // 邀请码怎么输都行：小写、带横线
-  const joined = await joinOrg(b, { ...org, code: `${org.code.slice(0, 4)}-${org.code.slice(4)}`.toLowerCase() }, '林夏');
-  expect(joined).toMatchObject({ ok: true, data: { orgName: '星图工作室' } });
+  // 乙填上名字发出申请：还不算加入，等批准
+  expect(await applyTo(b, org, '林夏')).toMatchObject({ ok: true, data: { orgName: '星图工作室', state: 'pending' } });
+  const waiting = await stateOf(b);
+  expect(waiting).toMatchObject({ org: null, application: { orgId: org.orgId, orgName: '星图工作室', memberName: '林夏', state: 'pending' } });
+  expect((await stateOf(a)).members).toHaveLength(1);
+  // 甲那边看到申请：谁、哪台设备，核对码和乙那边显示的一样
+  const requestId = await requestFrom(a, '林夏');
+  expect(await requestsOf(a)).toMatchObject([{ id: requestId, memberName: '林夏', deviceName: expect.any(String), code: waiting.application!.code }]);
+  expect(waiting.application!.code).toMatch(/^\d{6}$/);
+  // 乙等着的时候又点了一次申请：还是那一个申请
+  expect(await applyTo(b, org, '林夏')).toMatchObject({ ok: true, data: { state: 'pending' } });
+  expect(await requestsOf(a)).toHaveLength(1);
+
+  // 甲批准：乙自己就进来了，不用再做什么
+  await must(a.client.command('org.resolveRequest', { requestId, approve: true }));
+  await inOrg(b);
+  expect(await requestsOf(a)).toEqual([]);
   const sb = await stateOf(b);
-  expect(sb).toMatchObject({ org: { id: org.orgId }, me: { name: '林夏', role: 'member' }, isHost: false, connected: true });
-  // 新设备默认最小：只有主人自己能派
-  expect(sb.policy).toMatchObject({ dispatch: 'owner', accept: 'manual', permission: 'ask' });
+  expect(sb).toMatchObject({ org: { id: org.orgId }, me: { name: '林夏', role: 'member' }, isHost: false, connected: true, application: null });
+  // 新设备默认组织里的成员都能派（D27）；别人派来的还是要主人点接受、只能用每次询问
+  expect(sb.policy).toMatchObject({ dispatch: 'org', accept: 'manual', permission: 'ask' });
+  // 处理过的申请不能再处理一次
+  expect(await a.client.command('org.resolveRequest', { requestId, approve: true })).toMatchObject({ ok: false, code: 'not_found' });
 
   await until('甲看到两个成员、两台在线的设备', async () => {
     const s = await stateOf(a);
@@ -126,27 +161,61 @@ test('创建组织，另一台设备凭邀请码加入：两边都看到成员�
   await until('甲看到乙又在线', async () => (await stateOf(a)).devices.find((d) => d.id === sb.me!.deviceId)?.online === true);
 });
 
-test('邀请码不对加入不了；试错太多这个邀请码作废，要重新生成', async () => {
+test('申请要批准才算数：拒绝、撤回、重新申请；成员批不了别人，只能认自己的设备', async () => {
+  const a = await boot();
+  const b = await boot();
+  const c = await boot();
+  const org = await found(a);
+  expect(await applyTo(b, { address: '127.0.0.1:1' }, '林夏')).toMatchObject({ ok: false, code: 'unreachable' });
+  expect(await stateOf(b)).toMatchObject({ org: null, application: null });
+
+  // 拒绝：乙那边看到被拒绝了，不在组织里；点掉之后可以重新申请
+  await must(applyTo(b, org, '林夏'));
+  await must(a.client.command('org.resolveRequest', { requestId: await requestFrom(a, '林夏'), approve: false }));
+  await until('乙看到申请被拒绝', async () => (await stateOf(b)).application?.state === 'rejected');
+  expect((await stateOf(b)).org).toBeNull();
+  expect(await requestsOf(a)).toEqual([]);
+  await must(b.client.command('org.cancelJoin', {}));
+  expect((await stateOf(b)).application).toBeNull();
+
+  // 撤回：乙重新申请后改了主意，甲那边的申请跟着没了
+  await must(applyTo(b, org, '林夏'));
+  await requestFrom(a, '林夏');
+  await must(b.client.command('org.cancelJoin', {}));
+  await until('甲那边的申请没了', async () => (await requestsOf(a)).length === 0);
+  expect(await stateOf(b)).toMatchObject({ org: null, application: null });
+
+  // 乙第三次申请，这回批准。乙是普通成员：看得到丙的申请，但批准不了、也拒绝不了
+  expect(await joinOrg(b, org, '林夏')).toMatchObject({ ok: true });
+  await must(applyTo(c, org, '周衡'));
+  const requestId = await requestFrom(b, '周衡');
+  expect(await b.client.command('org.resolveRequest', { requestId, approve: true })).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect(await b.client.command('org.resolveRequest', { requestId, approve: false })).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect((await stateOf(c)).org).toBeNull();
+  // 甲把乙设成管理员，乙就能批准了
+  await must(a.client.command('org.setRole', { memberId: (await stateOf(b)).me!.memberId, role: 'admin' }));
+  await must(b.client.command('org.resolveRequest', { requestId, approve: true }));
+  await inOrg(c);
+  expect(await stateOf(c)).toMatchObject({ me: { name: '周衡', role: 'member' } });
+
+  // 审计里有申请、拒绝和批准
+  const audit = (await a.client.query('org.audit', {})).data;
+  expect(audit.find((x) => x.action === 'request.rejected')).toMatchObject({ memberName: '陈屿', detail: expect.stringContaining('林夏') });
+  expect(audit.filter((x) => x.action === 'member.joined').map((x) => x.memberName)).toEqual(['林夏', '陈屿']);
+  expect(audit.some((x) => x.action === 'request.created')).toBe(true);
+});
+
+test('申请发出后重启了 Host：接着等，批准后照样加入', async () => {
   const a = await boot();
   const b = await boot();
   const org = await found(a);
-  const wrong = org.code.slice(0, 7) + (org.code.endsWith('A') ? 'B' : 'A');
-  expect(await joinOrg(b, { ...org, code: wrong }, '林夏')).toMatchObject({ ok: false, code: 'bad_code' });
-  expect(await joinOrg(b, { ...org, code: 'ABC' }, '林夏')).toMatchObject({ ok: false, code: 'bad_code' });
-  expect(await joinOrg(b, { address: '127.0.0.1:1', code: org.code }, '林夏')).toMatchObject({ ok: false, code: 'unreachable' });
-  expect((await stateOf(b)).org).toBeNull();
-
-  for (let i = 0; i < 9; i++) await joinOrg(b, { ...org, code: wrong }, '林夏');
-  // 猜了十次：就算这回输对了也不行
-  expect(await joinOrg(b, org, '林夏')).toMatchObject({ ok: false, code: 'bad_code' });
-  expect((await a.client.query('org.invite', {})).data).toBeNull();
-
-  const fresh = await must<{ code: string; usesLeft: number }>(a.client.command('org.invite', {}));
-  expect(fresh.code).not.toBe(org.code);
-  expect(await joinOrg(b, { ...org, code: fresh.code }, '林夏')).toMatchObject({ ok: true });
-  expect((await a.client.query('org.invite', {})).data).toMatchObject({ code: fresh.code, usesLeft: fresh.usesLeft - 1 });
-  // 成员不能邀请新人
-  expect(await b.client.command('org.invite', {})).toMatchObject({ ok: false, code: 'not_permitted' });
+  await must(applyTo(b, org, '林夏'));
+  const requestId = await requestFrom(a, '林夏');
+  await b.halt();
+  await must(a.client.command('org.resolveRequest', { requestId, approve: true }));
+  await b.restart();
+  await inOrg(b);
+  expect(await stateOf(b)).toMatchObject({ org: { id: org.orgId }, me: { name: '林夏' } });
 });
 
 test('甲给乙的电脑派任务：在乙那里建任务、干活，甲实时看对话、批准、看改动、合并', async () => {
@@ -159,11 +228,13 @@ test('甲给乙的电脑派任务：在乙那里建任务、干活，甲实时�
   const bId = (await stateOf(b)).me!.deviceId;
   await until('甲看到乙的项目', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.projects.length === 1);
 
-  // 乙没放开之前，甲派不了：默认只有主人自己能派
-  expect(await dispatch(a, bId, projectId)).toMatchObject({ ok: false, code: 'not_permitted' });
+  // 乙收紧成只有自己能派：甲派不了，理由说得明白
+  await must(b.client.command('org.setPolicy', { dispatch: 'owner' }));
+  await until('甲看到乙收紧了', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.policy.dispatch === 'owner');
+  expect(await dispatch(a, bId, projectId)).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('只接受它的主人') });
   expect(await tasksOf(a)).toEqual([]);
   await allow(b);
-  await until('甲看到乙放开了', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.policy.dispatch === 'org');
+  await until('甲看到乙放开了', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.policy.accept === 'auto');
 
   // 选了项目却没说在哪里干活：和本机一样建不成（D9）
   expect(await a.client.command('org.dispatch', { deviceId: bId, title: '没选在哪里干活', projectId })).toMatchObject({ ok: false, code: 'workspace_mode_required' });
@@ -227,7 +298,7 @@ test('甲给乙的电脑派任务：在乙那里建任务、干活，甲实时�
   expect(did('approval.respond')).toMatchObject({ memberName: '陈屿', taskId, detail: expect.stringContaining('批准') });
   expect(did('run.finish')).toMatchObject({ memberName: '陈屿', detail: expect.stringContaining('合并') });
   expect(did('policy.changed')).toMatchObject({ memberName: '林夏', deviceId: bId });
-  expect(did('member.joined')).toMatchObject({ memberName: '林夏' });
+  expect(did('member.joined')).toMatchObject({ memberName: '陈屿', detail: expect.stringContaining('林夏') }); // 记在批准的人名下
   // 没成的派发不留任务，也不算派发过
   expect(audit.filter((x) => x.action === 'task.dispatched')).toHaveLength(1);
 });
@@ -370,31 +441,36 @@ test('设备策略把关：不相干的人动不了别人的任务，权限模�
   await until('第二个已取消', async () => (await orgTask(a, second))?.task.status === 'cancelled');
 });
 
-test('自己的另一台设备：用「加我的设备」的邀请码加入，算在自己名下，直接就能派', async () => {
+test('自己的另一台设备：申请后由自己认领，算在自己名下，直接就能派', async () => {
   const a = await boot();
-  const a2 = await boot();
+  const b = await boot();
+  const b2 = await boot();
   const org = await found(a);
-  const mine = await must<{ code: string; forMember: string; usesLeft: number }>(a.client.command('org.invite', { forMe: true }));
-  expect(mine).toMatchObject({ forMember: (await stateOf(a)).me!.memberId, usesLeft: 1 });
-  // 填的名字不算数，用的是邀请码主人的
-  await must(joinOrg(a2, { ...org, code: mine.code }, '随便填的'));
-  expect(await stateOf(a2)).toMatchObject({ me: { name: '陈屿', role: 'owner', memberId: (await stateOf(a)).me!.memberId } });
-  await until('一个成员、两台设备', async () => {
-    const s = await stateOf(a);
-    return s.members.length === 1 && s.devices.length === 2;
+  await must(joinOrg(b, org, '林夏'));
+  // 乙的另一台电脑来申请：乙是普通成员，但可以认成自己的设备。申请里填的名字不算数，用的是乙的
+  await must(applyTo(b2, org, '随便填的'));
+  await must(b.client.command('org.resolveRequest', { requestId: await requestFrom(b, '随便填的'), approve: true, asMine: true }));
+  await inOrg(b2);
+  const me = (await stateOf(b)).me!;
+  expect(await stateOf(b2)).toMatchObject({ me: { name: '林夏', role: 'member', memberId: me.memberId } });
+  await until('两个成员、三台设备', async () => {
+    const st = await stateOf(a);
+    return st.members.length === 2 && st.devices.length === 3;
   });
-  // 这种邀请码只能用一次
-  const a3 = await boot();
-  expect(await joinOrg(a3, { ...org, code: mine.code }, '再来一台')).toMatchObject({ ok: false, code: 'bad_code' });
-
-  // 策略还是默认的（只有主人能派、要点接受），主人自己从另一台设备派来的不受这些限制
+  // 另一台设备收紧成只有主人能派、要点接受：主人自己从另一台设备派来的不受这些限制
+  await must(b2.client.command('org.setPolicy', { dispatch: 'owner', accept: 'manual' }));
   const repo = makeRepo();
-  const { projectId } = await must<{ projectId: string }>(a2.client.command('project.add', { path: repo }));
-  const a2Id = (await stateOf(a2)).me!.deviceId;
-  await until('看到另一台设备上的项目', async () => (await stateOf(a)).devices.find((d) => d.id === a2Id)?.projects.length === 1);
-  const { taskId } = await must<{ taskId: string }>(dispatch(a, a2Id, projectId, '在我的另一台电脑上做'));
-  expect(await orgTask(a, taskId)).toMatchObject({ delivery: 'delivered' });
-  expect((await a2.client.query('task.get', { taskId })).data).toMatchObject({ title: '在我的另一台电脑上做' });
+  const { projectId } = await must<{ projectId: string }>(b2.client.command('project.add', { path: repo }));
+  const b2Id = (await stateOf(b2)).me!.deviceId;
+  await until('看到另一台设备上的项目和策略', async () => {
+    const d = (await stateOf(b)).devices.find((x) => x.id === b2Id);
+    return d?.projects.length === 1 && d.policy.dispatch === 'owner';
+  });
+  const { taskId } = await must<{ taskId: string }>(dispatch(b, b2Id, projectId, '在我的另一台电脑上做'));
+  expect(await orgTask(b, taskId)).toMatchObject({ delivery: 'delivered' });
+  expect((await b2.client.query('task.get', { taskId })).data).toMatchObject({ title: '在我的另一台电脑上做' });
+  // 别人（哪怕是所有者）就派不了
+  expect(await dispatch(a, b2Id, projectId)).toMatchObject({ ok: false, code: 'not_permitted' });
   // 派给本机就是普通的新建任务
   const local = await must<{ taskId: string }>(a.client.command('org.dispatch', { deviceId: (await stateOf(a)).me!.deviceId, title: '本机的' }));
   expect((await a.client.query('task.get', { taskId: local.taskId })).data).toMatchObject({ title: '本机的', status: 'backlog' });
@@ -414,9 +490,8 @@ test('移除设备、退出组织、解散组织', async () => {
   await until('乙回到只在本机', async () => (await stateOf(b)).org === null);
   expect((await b.client.query('task.get', { taskId })).data).toMatchObject({ title: '留在乙那里的任务' });
   await until('甲那边没有乙的设备了', async () => !(await stateOf(a)).devices.some((d) => d.id === bId));
-  // 它之前的身份再也连不上；要回来得重新拿邀请码加入
-  const again = await must<{ code: string }>(a.client.command('org.invite', {}));
-  await must(joinOrg(b, { ...org, code: again.code }, '林夏'));
+  // 它之前的身份再也连不上；要回来得重新申请、重新批准
+  await must(joinOrg(b, org, '林夏'));
   expect((await stateOf(b)).me!.deviceId).not.toBe(bId);
 
   // 丙自己退出
@@ -434,7 +509,7 @@ test('移除设备、退出组织、解散组织', async () => {
   expect(await a.client.command('org.create', { name: '新的组织', memberName: '陈屿' })).toMatchObject({ ok: true });
 });
 
-test('连接的两头都要验明身份；局域网里能发现组织', async () => {
+test('连接的两头都要验明身份；申请的设备只认第一次见到的那台主机；局域网里能发现组织', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'amotask-hub-'));
   dirs.push(dataDir);
   const report: DeviceReport = { name: '主机', platform: 'darwin', version: '0', agents: [], projects: [] };
@@ -459,9 +534,40 @@ test('连接的两头都要验明身份；局域网里能发现组织', async ()
     // 对面不是当初加入的那台主机（公钥对不上）：设备这边不连
     expect(await attempt({ deviceId: made.deviceId, privateKey: owner.privateKey, hubKey: newIdentity().publicKey })).toMatchObject({ connected: false, code: 'bad_hub' });
 
+    // 申请加入：主机亮出公钥并签名，申请的设备记下它；之后来问结果时公钥对不上就不继续
+    const applicant = newIdentity();
+    const request = { memberName: '林夏', device: { publicKey: applicant.publicKey, report } };
+    expect(await applyHub({ address, identity: applicant, request })).toMatchObject({ state: 'pending', hubKey: made.hubKey, org: { id: made.orgId } });
+    await expect(applyHub({ address, identity: applicant, request, hubKey: newIdentity().publicKey })).rejects.toMatchObject({ code: 'bad_hub' });
+    // 拿别人的公钥来申请（没有对应的私钥）：过不了握手
+    await expect(applyHub({ address, identity: { publicKey: owner.publicKey, privateKey: applicant.privateKey }, request })).rejects.toMatchObject({ code: 'bad_signature' });
+    // 申请里写的公钥和握手时的不是同一把：不收
+    await expect(applyHub({ address, identity: applicant, request: { ...request, device: { publicKey: owner.publicKey, report } } })).rejects.toMatchObject({ code: 'bad_request' });
+    // 已经登记过的设备来问：直接告诉它在组织里
+    expect(await applyHub({ address, identity: owner, request: { ...request, device: { publicKey: owner.publicKey, report } } })).toMatchObject({ state: 'joined', deviceId: made.deviceId, member: { name: '陈屿' } });
+
     const seen = await discoverHubs({ port: hub.discoveryPort!, targets: ['127.0.0.1'], lan: false, timeoutMs: 400 });
-    expect(seen).toEqual([{ orgId: made.orgId, orgName: '星图工作室', hostName: expect.any(String), members: 1, address }]);
+    expect(seen).toEqual([{ orgId: made.orgId, orgName: '星图工作室', ownerName: '陈屿', hostName: expect.any(String), members: 1, address }]);
+    // 别的网段上的主机收不到广播，要直接往它的地址问：这里把本机当成「别的网段上的一个地址」，夹在一串没人应答的地址里
+    const swept = await discoverHubs({ port: hub.discoveryPort!, targets: ['127.0.0.2', '127.0.0.3', '127.0.0.1'], lan: false, timeoutMs: 400 });
+    expect(swept.map((o) => o.orgId)).toEqual([made.orgId]);
   } finally {
     await hub.close();
   }
+});
+
+test('跨网段找组织时问哪些地址：每个内网地址所在的 /16，本机所在的网段排在前面；公网和 VPN 的网卡不算', () => {
+  const nic = (address: string, internal = false) => [{ address, netmask: '255.255.255.0', family: 'IPv4', internal }];
+  const targets = sweepTargets({ lo0: nic('127.0.0.1', true), en0: nic('192.168.3.25'), utun4: nic('10.8.0.2'), en5: nic('203.0.113.7') });
+  expect(targets).toHaveLength(256 * 254 - 1);
+  // 先问本机所在的网段，再问别的网段；不问自己，也不问网段的 .0 和 .255
+  expect(targets.slice(0, 2)).toEqual(['192.168.3.1', '192.168.3.2']);
+  expect(targets[253]).toBe('192.168.0.1');
+  expect(targets).toContain('192.168.200.17');
+  expect(targets).not.toContain('192.168.3.25');
+  expect(targets.some((ip) => !ip.startsWith('192.168.') || /\.(0|255)$/.test(ip))).toBe(false);
+  // 两块网卡在同一个 /16 里只问一遍；172.16–31 算内网，172.32 不算
+  expect(sweepTargets({ a: nic('10.20.1.5'), b: nic('10.20.9.5') })).toHaveLength(256 * 254 - 1);
+  expect(sweepTargets({ a: nic('172.20.1.5') })[0]).toBe('172.20.1.1');
+  expect(sweepTargets({ a: nic('172.32.1.5') })).toEqual([]);
 });

@@ -228,9 +228,9 @@ export type MemberRole = z.infer<typeof MemberRoleSchema>;
 export const MemberSchema = z.object({ id: z.string(), name: z.string(), role: MemberRoleSchema, joinedAt: z.number() });
 export type Member = z.infer<typeof MemberSchema>;
 
-// 设备策略：设备主人说了算，只能在这台设备上改。默认最小：只有主人自己（他的其他设备）能派
+// 设备策略：设备主人说了算，只能在这台设备上改。默认组织里的成员都能派（D27），别人派来的任务还是要主人点接受、只能用每次询问
 export const DevicePolicySchema = z.object({
-  dispatch: z.enum(['owner', 'members', 'org']).default('owner'), // 谁可以给这台设备派任务：只有主人、指定成员、全组织
+  dispatch: z.enum(['owner', 'members', 'org']).default('org'), // 谁可以给这台设备派任务：只有主人、指定成员、全组织
   members: z.array(z.string()).default([]), // dispatch 是 members 时，允许的成员
   projects: z.union([z.literal('all'), z.array(z.string())]).default('all'), // 别人可以派哪些项目（这台设备上的项目编号）
   permission: z.enum(['ask', 'any']).default('ask'), // 别人派来的任务最高用什么权限：只能每次询问，或 agent 提供的模式都行
@@ -275,9 +275,17 @@ export const OrgTaskSchema = z.object({
 });
 export type OrgTask = z.infer<typeof OrgTaskSchema>;
 
-// 邀请码。forMember 有值的是「加我的另一台设备」：用它加入的设备算在这个成员名下
-export const InviteSchema = z.object({ code: z.string(), forMember: z.string().nullable(), expiresAt: z.number(), usesLeft: z.number() });
-export type Invite = z.infer<typeof InviteSchema>;
+// 加入申请：一台设备申请加入组织，等所有者或管理员批准。code 是核对码，申请的那台设备上显示的是同一个
+export const JoinApplicationSchema = z.object({ id: z.string(), memberName: z.string(), deviceName: z.string(), platform: z.string(), code: z.string(), at: z.number() });
+export type JoinApplication = z.infer<typeof JoinApplicationSchema>;
+
+// 这台设备发出去、还没有结果的加入申请。rejected：被拒绝了，留着给人看，重新申请或点掉后才没有
+export const OrgApplicationSchema = z.object({
+  orgId: z.string(), orgName: z.string(), address: z.string(), memberName: z.string(),
+  code: z.string(), // 核对码
+  state: z.enum(['pending', 'rejected']), at: z.number(),
+});
+export type OrgApplication = z.infer<typeof OrgApplicationSchema>;
 
 export const AuditEntrySchema = z.object({
   id: z.number(), at: z.number(),
@@ -299,11 +307,12 @@ export const OrgStateSchema = z.object({
   devices: z.array(OrgDeviceSchema),
   policy: DevicePolicySchema, // 这台设备的策略
   outbox: z.number(), // 等主机上线后再发出去的有几件
+  application: OrgApplicationSchema.nullable().default(null), // 还没加入时：发出去的加入申请
 });
 export type OrgState = z.infer<typeof OrgStateSchema>;
 
 // 局域网里发现的组织
-export const DiscoveredOrgSchema = z.object({ orgId: z.string(), orgName: z.string(), hostName: z.string(), address: z.string(), members: z.number() });
+export const DiscoveredOrgSchema = z.object({ orgId: z.string(), orgName: z.string(), ownerName: z.string().default(''), hostName: z.string(), address: z.string(), members: z.number() }); // ownerName：组织所有者的名字，比主机的机器名好认
 export type DiscoveredOrg = z.infer<typeof DiscoveredOrgSchema>;
 
 // 别人派到这台设备、等主人点接受的任务

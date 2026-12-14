@@ -1,11 +1,11 @@
-import type { AuditEntry, DevicePolicy, DeviceReport, DiscoveredOrg, Invite, Member, MemberRole, OrgDevice, OrgTask, RemotePending, WorkspaceMode } from './entities';
+import type { AuditEntry, DevicePolicy, DeviceReport, DiscoveredOrg, JoinApplication, Member, MemberRole, OrgDevice, OrgTask, RemotePending, WorkspaceMode } from './entities';
 import type { CommandResult } from './envelope';
 
 // 设备和 Hub（组织的主机）之间说的话，见 docs/architecture.md §5.7、§5.9。
 // 连接由设备主动发起（出站的 WebSocket），握手之后每一帧都加密（见 secure.ts）。
 // 握手完成后两边互发三种消息：请求、应答、通知。Hub 也会向设备发请求（让它建任务、执行命令、回答查询）。
 
-export const LINK_VERSION = 1;
+export const LINK_VERSION = 2; // 2：加入改成申请加批准，不再用邀请码
 export const HUB_PORT = 47610; // Hub 默认监听的端口；被占用时换一个，并记住
 export const DISCOVERY_PORT = 47611; // 局域网发现用的 UDP 端口
 export const LINK_PATH = '/hub/link';
@@ -16,10 +16,10 @@ export type LinkMessage =
   | { k: 'res'; id: string; ok: false; code: string; message: string }
   | { k: 'ev'; m: string; p: unknown };
 
-// 握手阶段的明文消息
+// 握手阶段的明文消息。device：登记过的设备平时的连接；apply：还没加入的设备来申请、来问申请的结果（publicKey 是它的身份公钥）
 export type Hello =
   | { t: 'hello'; v: number; mode: 'device'; deviceId: string; eph: string; nonce: string }
-  | { t: 'hello'; v: number; mode: 'join'; slot: string; A: string };
+  | { t: 'hello'; v: number; mode: 'apply'; publicKey: string; eph: string; nonce: string };
 
 // 谁发起的远程操作
 export interface LinkFrom { memberId: string; memberName: string; deviceId: string }
@@ -38,18 +38,25 @@ export interface SyncResult {
   directory: Directory;
   tasks: OrgTask[];
   cursor: number | null; // 这台设备的事件已经传到了哪个序号；第一次是 null
+  requests: JoinApplication[]; // 等批准的加入申请
 }
 
-export interface JoinRequest { memberName: string; device: { publicKey: string; report: DeviceReport } }
+// 申请加入。同一台设备（同一个公钥）重复发就是问结果；cancel 是撤回还没批的申请
+export interface JoinRequest { memberName: string; device: { publicKey: string; report: DeviceReport }; cancel?: boolean }
 export interface JoinResult { org: { id: string; name: string }; member: Member; deviceId: string; hubKey: string }
+// 申请的结果：还在等、批准了（带上成员和设备编号）、被拒绝了。hubKey 是主机的公钥，申请的设备第一次见到时记下
+export type ApplyResult =
+  | ({ state: 'joined' } & JoinResult)
+  | { state: 'pending' | 'rejected' | 'cancelled'; org: { id: string; name: string }; hubKey: string };
 
 // 设备 → Hub 的请求：[参数, 结果]
 export interface HubMethods {
   sync: [{ report: DeviceReport; policy: DevicePolicy }, SyncResult];
   report: [{ report: DeviceReport }, Record<string, never>];
   policy: [{ policy: DevicePolicy }, Record<string, never>];
-  'invite.get': [Record<string, never>, Invite | null];
-  'invite.create': [{ forMe: boolean }, Invite];
+  // 处理一个加入申请。approve + asMine：是我的另一台设备，算在我名下（任何成员都能对自己这么做）；
+  // 只 approve：作为新成员加入；不 approve：拒绝。后两种只有所有者和管理员能做
+  'request.resolve': [{ requestId: string; approve: boolean; asMine?: boolean }, Record<string, never>];
   'device.remove': [{ deviceId: string }, Record<string, never>];
   'member.remove': [{ memberId: string }, Record<string, never>];
   'member.role': [{ memberId: string; role: MemberRole }, Record<string, never>];
@@ -75,6 +82,7 @@ export interface DeviceMethods {
 // Hub → 设备的通知
 export interface HubNotices {
   directory: Directory;
+  requests: { requests: JoinApplication[] }; // 等批准的加入申请变了
   task: { task: OrgTask };
   taskRemoved: { taskId: string };
   event: { deviceId: string; taskId: string; event: { type: string; payload: unknown; at: number } };

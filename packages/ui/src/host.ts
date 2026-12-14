@@ -41,8 +41,9 @@ export const isMac = window.amotask ? window.amotask.platform === 'darwin' : for
 export const inShell = !!window.amotask;
 // 快捷键提示按平台写
 const KEYS = isMac
-  ? { enter: '⌘↩', N: '⌘N', K: '⌘K', O: '⌘O', comma: '⌘,', esc: 'esc' }
-  : { enter: 'Ctrl+Enter', N: 'Ctrl+N', K: 'Ctrl+K', O: 'Ctrl+O', comma: 'Ctrl+,', esc: 'Esc' };
+  ? { enter: '⌘↩', send: '↩', newline: '⌃↩', N: '⌘N', K: '⌘K', O: '⌘O', comma: '⌘,', esc: 'esc' }
+  : { enter: 'Ctrl+Enter', send: 'Enter', newline: 'Ctrl+Enter', N: 'Ctrl+N', K: 'Ctrl+K', O: 'Ctrl+O', comma: 'Ctrl+,', esc: 'Esc' };
+// send、newline：对话输入框里回车直接发送，Ctrl+回车换行（D27）；enter 是别处「确认」用的组合键
 export const keyHint = (k: keyof typeof KEYS) => KEYS[k];
 
 let client: Promise<HostClient> | null = null;

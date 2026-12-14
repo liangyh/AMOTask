@@ -4,7 +4,7 @@ import { formatAgo, formatElapsed, t } from './i18n';
 import { remember } from './prefs';
 import { Header, PageTitle } from './Shell';
 import { platformIcon } from './Org';
-import { hostFor, remoteDeviceOf, useBoardTasks, useDevice, useRemote, useStore, type Pending } from './store';
+import { deviceLabel, hostFor, remoteDeviceOf, remoteProjectGroups, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
 import { Button, Dot, Empty, Icon, IconButton, Popup, Seg, StatusLine, useMinuteTick } from './ui';
 
@@ -44,7 +44,9 @@ function useCardInfo(task: Task, now: number) {
     const o = s.orgTasks[task.id];
     return o && !remoteDeviceOf(s, task.id) && o.createdBy !== s.org?.me?.memberId ? s.org?.members.find((m) => m.id === o.createdBy)?.name : undefined;
   });
-  const device = remote ? { name: remoteDevice?.name ?? '—', platform: remoteDevice?.platform ?? '', online: !!remoteDevice?.online } : null;
+  // 在谁的哪台设备上：主人的名字在前
+  const deviceName = useDeviceLabel(remote?.deviceId);
+  const device = remote ? { name: deviceName, platform: remoteDevice?.platform ?? '', online: !!remoteDevice?.online } : null;
   // 还没送到那台设备：卡片上写它卡在哪一步
   const undelivered = remote && remote.delivery !== 'delivered' ? (remote.delivery === 'rejected' ? t('delivery.rejected') : t(`delivery.${remote.delivery}`, { device: device!.name })) : undefined;
   const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept' || workspace.status === 'pr') ? workspace.branch : null;
@@ -220,7 +222,7 @@ export function BoardPage() {
   }, [q]);
   const hits = q && session.q === q ? session.hits : {};
   const matches = (x: Task) =>
-    /^#\d+$/.test(q) ? x.number === Number(q.slice(1)) : [x.title, x.need, x.projectId ? projects[x.projectId]?.name : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q));
+    /^#\d+$/.test(q) ? x.number === Number(q.slice(1)) : [x.title, x.need, x.projectId ? (projects[x.projectId]?.name ?? orgTasks[x.id]?.projectName) : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q));
   const all = tasks
     .filter(onDevice)
     .filter((x) => !projectFilter || x.projectId === projectFilter)
@@ -229,8 +231,14 @@ export function BoardPage() {
   // 只是会话里命中的才显示那句话；标题本身就命中的不用
   const hitOf = (x: Task) => (q && !matches(x) ? hits[x.id] : undefined);
   const waiting = tasks.filter((x) => x.status === 'needs_input' && onDevice(x) && (!projectFilter || x.projectId === projectFilter)).length;
-  const deviceOptions = [{ value: '', label: t('board.allDevices') }, ...(org?.devices ?? []).map((d) => (d.id === org?.me?.deviceId ? { value: 'local', label: `${d.name}（${t('org.thisDevice')}）` } : { value: d.id, label: d.name }))];
-  const projectOptions = [{ value: '', label: t('board.allProjects') }, ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ value: p.id, label: p.name }))];
+  const deviceOptions = [{ value: '', label: t('board.allDevices') }, ...(org?.devices ?? []).map((d) => (d.id === org?.me?.deviceId ? { value: 'local', label: `${d.name}（${t('org.thisDevice')}）` } : { value: d.id, label: deviceLabel(org, d) }))];
+  // 本机的项目在前；组织里别的设备上的项目按「主人 · 设备」分组列在后面
+  const remoteGroups = remoteProjectGroups(org);
+  const projectOptions: { value: string; label: string; group?: string }[] = [
+    { value: '', label: t('board.allProjects') },
+    ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ value: p.id, label: p.name })),
+    ...remoteGroups.flatMap((g) => g.projects.map((p) => ({ value: p.id, label: p.name, group: g.label }))),
+  ];
   const pad = isMac ? 'px-4' : 'px-5';
 
   return (
@@ -241,7 +249,7 @@ export function BoardPage() {
       />
       <div className={`flex shrink-0 flex-wrap items-center gap-2 pt-2.5 ${pad}`}>
         <Popup small icon="folder" label={t('board.filterProject')} value={projectFilter} options={projectOptions} onChange={setProjectFilter} />
-        {projectFilter && <IconButton icon="gear" label={t('nav.projectSettings')} title={t('nav.projectSettings')} onClick={() => useStore.getState().setProjectSettings(projectFilter)} />}
+        {projects[projectFilter] && <IconButton icon="gear" label={t('nav.projectSettings')} title={t('nav.projectSettings')} onClick={() => useStore.getState().setProjectSettings(projectFilter)} />}
         {org?.org && <Popup small icon="monitor" label={t('board.filterDevice')} value={deviceFilter} options={deviceOptions} onChange={setDeviceFilter} />}
         {q && (
           <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg2">

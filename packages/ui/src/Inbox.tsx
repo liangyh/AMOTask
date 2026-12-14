@@ -4,7 +4,7 @@ import { host, isMac, keyHint } from './host';
 import { formatAgo, t } from './i18n';
 import { platformIcon } from './Org';
 import { Header, PageTitle } from './Shell';
-import { hostFor, useBoardTasks, useDevice, useRemote, useStore, type Pending } from './store';
+import { hostFor, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { Button, Chip, Empty, Icon, deviceIcon, useMinuteTick } from './ui';
 
 // 「需要你」，照设计稿的 inbox：所有等你处理的事放在一页里——待批准、待回答、待审阅。
@@ -34,12 +34,13 @@ export function useInbox(): (IncomingEntry | InboxEntry | ReviewEntry)[] {
 function Meta({ task, at, now }: { task: Task; at: number; now: number }) {
   const device = useStore((s) => s.device);
   const remote = useDevice(useRemote(task.id)?.deviceId);
+  const remoteLabel = useDeviceLabel(remote?.id);
   const localAgent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const agent = remote ? (remote.agents.find((a) => a.id === task.agent)?.label ?? task.agent) : localAgent;
   return (
     <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3">
       <Icon name={remote ? platformIcon(remote.platform) : deviceIcon} size={13} />
-      {[remote ? remote.name : device?.name.replace(/\.local$/, ''), agent, formatAgo(now - at)].filter(Boolean).join(' · ')}
+      {[remote ? remoteLabel : device?.name.replace(/\.local$/, ''), agent, formatAgo(now - at)].filter(Boolean).join(' · ')}
     </span>
   );
 }

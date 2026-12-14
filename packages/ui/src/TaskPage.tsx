@@ -7,7 +7,7 @@ import { Markdown } from './Markdown';
 import { TerminalTab } from './Terminal';
 import { platformIcon } from './Org';
 import { Header } from './Shell';
-import { hostFor, modelsKey, prettyModel, sortItems, useAgentsFor, useCanOperate, useDevice, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
+import { deviceLabel, hostFor, modelsKey, prettyModel, sortItems, useAgentsFor, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
 import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页，照设计稿的 task.mjs：对话占满，改动和信息是标签页。审批和提问直接出现在对话里，点了就发一条命令。
@@ -455,11 +455,18 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           disabled={!canType}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-              e.preventDefault();
-              e.stopPropagation();
-              void send();
-            }
+            // 回车直接发送；Ctrl+回车（mac 上 ⌘+回车也算）和 Shift+回车换行。输入法正在选字时的回车不算
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+            if (e.shiftKey || e.altKey) return; // 浏览器自己会换行
+            e.preventDefault();
+            e.stopPropagation();
+            if (!(e.ctrlKey || e.metaKey)) return void send();
+            // 带 Ctrl 的回车浏览器不会自己换行：在光标处插一个。execCommand 能保住撤销记录，不行再直接改
+            const el = e.currentTarget;
+            if (document.execCommand?.('insertText', false, '\n')) return;
+            const at = el.selectionStart;
+            setText(el.value.slice(0, at) + '\n' + el.value.slice(el.selectionEnd));
+            requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1));
           }}
           className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
         />
@@ -485,10 +492,13 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
           <span className="flex-1" />
           {working && !blocked && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
           {working && !steering ? null : onStart ? (
-            <Button kind="primary" hint={keyHint('enter')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
+            <>
+              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('newline') })}</span>
+              <Button kind="primary" hint={keyHint('send')} disabled={!canType || !text.trim()} onClick={() => void send()}>{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
+            </>
           ) : (
             <>
-              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('enter') })}</span>
+              <span className="whitespace-nowrap text-[length:var(--fs3)] text-fg3">{t('composer.sendHint', { key: keyHint('newline') })}</span>
               <IconButton icon="up" label={t('composer.send')} filled disabled={!canType || !text.trim()} onClick={() => void send()} className={text.trim() && canType ? '!bg-accent !text-on-accent' : ''} />
             </>
           )}
@@ -503,7 +513,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
 function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Workspace | null; agentLabel: string }) {
   const project = useStore((s) => (task.projectId ? s.projects[task.projectId] : undefined));
   const remote = useRemote(task.id);
-  const remoteDevice = useDevice(remote?.deviceId);
+  const remoteLabel = useDeviceLabel(remote?.deviceId);
   const tilde = useTilde();
   const row = (k: string, v: React.ReactNode) => (
     <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-t border-line px-3.5 py-2.5 first:border-t-0">
@@ -519,7 +529,7 @@ function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Works
           {task.number > 0 && row(t('info.number'), <Mono>#{task.number}</Mono>)}
           {row(t('info.status'), t(STATUS[task.status].label))}
           {row(t('info.agent'), agentLabel)}
-          {remote && row(t('org.colDevice'), remoteDevice?.name ?? '—')}
+          {remote && row(t('org.colDevice'), remoteLabel)}
           {row(t('info.project'), remote ? remote.projectName || '—' : project ? <>{project.name}　<Mono className="text-fg3">{tilde(project.path)}</Mono></> : '—')}
           {row(t('info.mode'), mode)}
           {workspace?.branch && row(t('info.branch'), <><Mono>{workspace.branch}</Mono>{workspace.baseBranch && <span className="text-fg3">　{t('info.from', { base: workspace.baseBranch })}</span>}</>)}
@@ -714,7 +724,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   if (!task) return null;
   const closed = task.status === 'done' || task.status === 'cancelled';
   // 别的设备上的任务：还没送到、连不上主机、那台设备不在线、轮不到我操作时，这里只能看
-  const deviceName = remoteDevice?.name ?? '—';
+  const deviceName = deviceLabel(org, remoteDevice);
   const undelivered = remote && remote.delivery !== 'delivered' ? remote.delivery : null;
   const iCreated = !!remote && remote.createdBy === org?.me?.memberId;
   const blocked = !remote || closed

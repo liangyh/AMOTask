@@ -6,7 +6,7 @@ import { createKernel, type KernelHandle } from '@amotask/kernel';
 import { createOrg, destroyHub, hubExists, startHub, type HubHandle } from '@amotask/hub';
 import { deviceModule, orgModule, projectModule, runModule, sessionModule, taskModule, terminalModule, workspaceModule, type GhRunner, type Opener } from '@amotask/modules';
 import { defaultDataDir, hostFilePath, readHostFile, tokenFilePath, type HostFile } from '@amotask/protocol/node';
-import { connectHub, discoverHubs, joinHub, startLocalServer } from '@amotask/transports';
+import { applyHub, connectHub, discoverHubs, startLocalServer } from '@amotask/transports';
 import pkg from '../../../package.json' with { type: 'json' };
 
 // Host：每台设备一个的常驻进程。这里只做装配：内核 + 功能模块 + 入口适配。
@@ -54,6 +54,7 @@ export interface OrgNetOptions {
   hubPort?: number; // 这台设备创建组织时 Hub 第一次用哪个端口；0 是随便找一个
   discoveryPort?: number | false; // 局域网发现用的 UDP 端口；false 是不应答、也不去找
   retryMs?: number[]; // 和主机断线后隔多久重连；测试里给短的
+  pollMs?: number; // 加入申请发出后隔多久问一次结果；测试里给短的
 }
 
 export const DEFAULT_PORT = 47600;
@@ -92,9 +93,10 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
     dataDir, version: pkg.version,
     net: {
       connect: (o) => connectHub({ ...o, ...(opts.org?.retryMs ? { retryMs: opts.org.retryMs } : {}) }),
-      join: joinHub,
-      discover: () => (discoveryPort === false ? Promise.resolve([]) : discoverHubs({ lan, ...(discoveryPort ? { port: discoveryPort } : {}) })),
+      apply: applyHub,
+      discover: (deep) => (discoveryPort === false ? Promise.resolve([]) : discoverHubs({ lan, deep: !!deep, ...(discoveryPort ? { port: discoveryPort } : {}) })),
     },
+    ...(opts.org?.pollMs ? { pollMs: opts.org.pollMs } : {}),
     hub: {
       exists: () => hubExists(dataDir),
       create: (input) => createOrg(dataDir, input),

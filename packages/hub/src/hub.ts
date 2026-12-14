@@ -8,15 +8,12 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { migrate, openDb, type Db } from '@amotask/kernel';
 import {
   DISCOVERY_PORT, DevicePolicySchema, DeviceReportSchema, HUB_PORT, ItemSchema, LINK_PATH, LINK_VERSION, SessionSchema, TaskSchema, WorkspaceSchema, newId,
-  type AuditEntry, type CommandResult, type DeviceMethods, type DevicePolicy, type DeviceReport, type Directory, type DiscoverReply, type DispatchRequest, type Hello, type HubMethods, type HubNotices,
-  type Invite, type Item, type JoinRequest, type JoinResult, type LinkFrom, type LinkMessage, type Member, type MemberRole, type OrgDevice, type OrgTask, type RemotePending, type Session, type Task, type UplinkEvent,
+  type ApplyResult, type AuditEntry, type CommandResult, type DeviceMethods, type DevicePolicy, type DeviceReport, type Directory, type DiscoverReply, type DispatchRequest, type Hello, type HubMethods, type HubNotices,
+  type Item, type JoinApplication, type JoinRequest, type LinkFrom, type LinkMessage, type Member, type MemberRole, type OrgDevice, type OrgTask, type RemotePending, type Session, type Task, type UplinkEvent,
 } from '@amotask/protocol';
-import {
-  CODE_ALPHABET, SrpServer, joinChannel, linkChannel, newEphemeral, newIdentity, newInviteCode, newNonce, signTranscript, srpVerifier, verifyTranscript,
-  type Channel, type LinkTranscript,
-} from '@amotask/protocol/node';
+import { linkChannel, newEphemeral, newIdentity, newNonce, pairingCode, signTranscript, verifyTranscript, type Channel, type LinkTranscript } from '@amotask/protocol/node';
 
-// Hub：一个组织的服务。管成员、设备、邀请码和组织任务板；在设备之间转发命令和会话事件；存一份会话内容，执行设备不在线时别人也能看历史。
+// Hub：一个组织的服务。管成员、设备、加入申请和组织任务板；在设备之间转发命令和会话事件；存一份会话内容，执行设备不在线时别人也能看历史。
 // 它不含任何功能模块的逻辑，也不接触代码和模型账号：命令原样转给执行设备，让不让由那台设备的策略决定。
 // 默认内嵌在创建组织的那台设备的 Host 进程里（host 包装配）；数据是数据目录下的一个 SQLite 文件，可以整个搬到别处。
 
@@ -47,16 +44,15 @@ class HubError extends Error {
   }
 }
 
-const INVITE_HOURS = 24;
-const INVITE_USES = 5;
-const MAX_FAILS = 10; // 一个邀请码最多试错这么多次，之后作废
+const MAX_REQUESTS = 30; // 同时最多有这么多个加入申请等着批准（局域网里谁都能发申请，不能让它无限涨）
+const REQUEST_DAYS = 7; // 没人处理的申请留这么多天
 const ACTIVE = new Set(['queued', 'preparing', 'running', 'needs_input', 'finishing']);
 // 存在 Hub 这边、能直接回答的查询；别的查询转给执行设备
 const STORED_QUERIES = new Set(['session.byTask', 'session.items', 'workspace.get', 'task.get']);
 
 interface MemberRow { id: string; name: string; role: string; joined_at: number; removed: number }
 interface DeviceRow { id: string; member_id: string; public_key: string; report: string; policy: string; last_seen: number; is_host: number; removed: number; cursor: number | null }
-interface InviteRow { slot: string; code: string; salt: string; verifier: string; member_id: string | null; created_by: string; expires_at: number; uses_left: number; fails: number }
+interface RequestRow { id: string; public_key: string; member_name: string; report: string; state: string; created_at: number }
 interface TaskRow { id: string; device_id: string; request: string; data: string }
 
 function openHubDb(dataDir: string): Db {
@@ -79,6 +75,9 @@ function openHubDb(dataDir: string): Db {
     `CREATE TABLE items (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL)`,
     `CREATE INDEX items_by_session ON items (session_id, seq)`,
     `CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, member_id TEXT, device_id TEXT, task_id TEXT, action TEXT NOT NULL, detail TEXT NOT NULL)`,
+    // 加入改成申请加批准（D27）：邀请码不用了。state 是 pending 或 rejected；批准后这一行就删掉，设备进 devices
+    `DROP TABLE invites`,
+    `CREATE TABLE join_requests (id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, member_name TEXT NOT NULL, report TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL)`,
   ]);
   return db;
 }
@@ -87,7 +86,7 @@ const setMeta = (db: Db, key: string, value: string) => db.prepare('INSERT INTO 
 const audit = (db: Db, a: { memberId?: string | null; deviceId?: string | null; taskId?: string | null; action: string; detail: string }) =>
   db.prepare('INSERT INTO audit (at, member_id, device_id, task_id, action, detail) VALUES (?, ?, ?, ?, ?, ?)').run(Date.now(), a.memberId ?? null, a.deviceId ?? null, a.taskId ?? null, a.action, a.detail);
 
-// 创建组织：只写数据，不监听。创建它的那台设备直接登记成第一个成员（所有者）的设备，不需要邀请码
+// 创建组织：只写数据，不监听。创建它的那台设备直接登记成第一个成员（所有者）的设备，不用申请
 export function createOrg(dataDir: string, input: CreateOrgInput): { orgId: string; memberId: string; deviceId: string; hubKey: string } {
   const db = openHubDb(dataDir);
   try {
@@ -113,15 +112,15 @@ export function createOrg(dataDir: string, input: CreateOrgInput): { orgId: stri
 
 interface Conn {
   ws: WebSocket;
-  stage: 'hello' | 'auth' | 'proof' | 'join' | 'open' | 'closed';
+  stage: 'hello' | 'auth' | 'apply' | 'open' | 'closed';
   chan: Channel | null;
   deviceId: string;
   memberId: string;
   alive: boolean;
   watch: Set<string>;
   waiting: Map<string, { resolve(d: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>;
-  auth?: { t: LinkTranscript; device: DeviceRow; shared: Buffer };
-  srp?: { server: SrpServer; A: string; invite: InviteRow };
+  auth?: { t: LinkTranscript; publicKey: string; device: DeviceRow | null; shared: Buffer }; // device 是 null：还没加入的设备来申请
+  applyKey?: string; // 来申请的设备的公钥（握手时验过它确实有对应的私钥）
 }
 
 export async function startHub(opts: HubOptions): Promise<HubHandle> {
@@ -212,48 +211,52 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     return c;
   };
 
-  // ---------- 邀请码 ----------
-  const toInvite = (r: InviteRow): Invite => ({ code: r.code, forMember: r.member_id, expiresAt: r.expires_at, usesLeft: r.uses_left });
-  const usable = (r: InviteRow | undefined): r is InviteRow => !!r && r.expires_at > Date.now() && r.uses_left > 0 && r.fails < MAX_FAILS;
-  const createInvite = (c: Conn, forMe: boolean): Invite => {
-    if (!forMe && !isAdmin(c)) throw new HubError('not_permitted', '只有所有者和管理员能邀请新成员');
-    const rows = db.prepare('SELECT * FROM invites').all() as unknown as InviteRow[];
-    // 用不了的，和同一类的旧邀请码，都作废
-    for (const r of rows) if (!usable(r) || (forMe ? r.member_id === c.memberId : r.member_id === null)) db.prepare('DELETE FROM invites WHERE slot = ?').run(r.slot);
-    const taken = new Set((db.prepare('SELECT slot FROM invites').all() as { slot: string }[]).map((r) => r.slot));
-    const slot = [...CODE_ALPHABET].find((s) => !taken.has(s));
-    if (!slot) throw new HubError('too_many_invites', '现在有效的邀请码太多了，等一些过期后再生成');
-    const code = newInviteCode(slot);
-    const { salt, verifier } = srpVerifier(code);
-    const row: InviteRow = { slot, code, salt, verifier, member_id: forMe ? c.memberId : null, created_by: c.memberId, expires_at: Date.now() + (forMe ? 1 : INVITE_HOURS) * 3600_000, uses_left: forMe ? 1 : INVITE_USES, fails: 0 };
-    db.prepare('INSERT INTO invites (slot, code, salt, verifier, member_id, created_by, expires_at, uses_left) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(row.slot, row.code, row.salt, row.verifier, row.member_id, row.created_by, row.expires_at, row.uses_left);
-    audit(db, { memberId: c.memberId, action: 'invite.created', detail: forMe ? '生成了给自己另一台设备用的邀请码' : '生成了新的邀请码' });
-    return toInvite(row);
+  // ---------- 加入申请 ----------
+  const pendingRows = () => db.prepare(`SELECT * FROM join_requests WHERE state = 'pending' ORDER BY created_at`).all() as unknown as RequestRow[];
+  const applications = (): JoinApplication[] => pendingRows().map((r) => {
+    const report = JSON.parse(r.report) as DeviceReport;
+    return { id: r.id, memberName: r.member_name, deviceName: report.name, platform: report.platform, code: pairingCode(publicKey, r.public_key), at: r.created_at };
+  });
+  const requestsChanged = () => {
+    if (!closing) broadcast('requests', { requests: applications() });
   };
 
-  // 新设备凭邀请码加入
-  const join = (invite: InviteRow, raw: JoinRequest): JoinResult => {
-    const report = DeviceReportSchema.parse(raw.device?.report);
-    const key = String(raw.device?.publicKey ?? '');
-    if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new HubError('bad_request', '设备的公钥不对');
-    const now = Date.now();
-    let member: MemberRow;
-    if (invite.member_id) {
-      const m = memberRow(invite.member_id);
-      if (!m || m.removed) throw new HubError('bad_code', '这个邀请码的主人已经不在组织里了');
-      member = m;
-    } else {
-      const name = String(raw.memberName ?? '').trim().slice(0, 40);
-      if (!name) throw new HubError('bad_request', '要填一个名字');
-      member = { id: newId('mem'), name, role: 'member', joined_at: now, removed: 0 };
-      db.prepare('INSERT INTO members (id, name, role, joined_at) VALUES (?, ?, ?, ?)').run(member.id, member.name, member.role, now);
+  // 还没加入的设备来申请，或者来问申请的结果。key 是它的公钥（握手时验过它有对应的私钥）
+  const apply = (key: string, raw: JoinRequest): ApplyResult => {
+    const org = { id: orgId, name: orgName() };
+    const d = db.prepare('SELECT * FROM devices WHERE public_key = ? AND removed = 0').get(key) as DeviceRow | undefined;
+    const m = d ? memberRow(d.member_id) : undefined;
+    if (d && m && !m.removed) return { state: 'joined', org, member: toMember(m), deviceId: d.id, hubKey: publicKey };
+    const had = db.prepare('SELECT * FROM join_requests WHERE public_key = ?').get(key) as RequestRow | undefined;
+    if (raw.cancel) {
+      if (had) db.prepare('DELETE FROM join_requests WHERE id = ?').run(had.id);
+      if (had?.state === 'pending') requestsChanged();
+      return { state: 'cancelled', org, hubKey: publicKey };
     }
-    const deviceId = newId('dev');
-    db.prepare('INSERT INTO devices (id, member_id, public_key, report, policy, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(deviceId, member.id, key, JSON.stringify(report), JSON.stringify(DevicePolicySchema.parse({})), now);
-    db.prepare('UPDATE invites SET uses_left = uses_left - 1 WHERE slot = ?').run(invite.slot);
-    audit(db, { memberId: member.id, deviceId, action: invite.member_id ? 'device.joined' : 'member.joined', detail: invite.member_id ? `加了一台设备「${report.name}」` : `加入了组织，设备是「${report.name}」` });
-    directoryChanged();
-    return { org: { id: orgId, name: orgName() }, member: toMember(member), deviceId, hubKey: publicKey };
+    if (had?.state === 'rejected') {
+      // 告诉它一次就不留了，之后它可以重新申请
+      db.prepare('DELETE FROM join_requests WHERE id = ?').run(had.id);
+      return { state: 'rejected', org, hubKey: publicKey };
+    }
+    const report = DeviceReportSchema.safeParse(raw.device?.report);
+    if (!report.success || raw.device?.publicKey !== key) throw new HubError('bad_request', '申请的内容不对');
+    const name = String(raw.memberName ?? '').trim().slice(0, 40);
+    if (!name) throw new HubError('bad_request', '要填一个名字');
+    const text = JSON.stringify(report.data);
+    if (had) {
+      // 同一台设备又发了一次（它隔几秒来问一次结果）：内容变了才更新
+      if (had.member_name !== name || had.report !== text) {
+        db.prepare('UPDATE join_requests SET member_name = ?, report = ? WHERE id = ?').run(name, text, had.id);
+        requestsChanged();
+      }
+    } else {
+      db.prepare('DELETE FROM join_requests WHERE created_at < ?').run(Date.now() - REQUEST_DAYS * 86_400_000);
+      if (pendingRows().length >= MAX_REQUESTS) throw new HubError('too_many_requests', '等着批准的申请太多了，让组织的所有者或管理员先处理一些');
+      db.prepare(`INSERT INTO join_requests (id, public_key, member_name, report, state, created_at) VALUES (?, ?, ?, ?, 'pending', ?)`).run(newId('req'), key, name, text, Date.now());
+      audit(db, { action: 'request.created', detail: `「${name}」申请加入，设备是「${report.data.name}」` });
+      requestsChanged();
+    }
+    return { state: 'pending', org, hubKey: publicKey };
   };
 
   // ---------- 派发 ----------
@@ -378,7 +381,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       setTimeout(() => {
         for (const t of allTasks()) if (t.deviceId === c.deviceId && t.delivery === 'queued') void deliver(t.task.id);
       }, 0);
-      return { org: { id: orgId, name: orgName() }, me: { memberId: m.id, name: m.name, role: m.role as MemberRole, deviceId: d.id }, directory: directory(), tasks: allTasks(), cursor: d.cursor };
+      return { org: { id: orgId, name: orgName() }, me: { memberId: m.id, name: m.name, role: m.role as MemberRole, deviceId: d.id }, directory: directory(), tasks: allTasks(), cursor: d.cursor, requests: applications() };
     },
     report(c, p) {
       db.prepare('UPDATE devices SET report = ? WHERE id = ?').run(JSON.stringify(DeviceReportSchema.parse(p.report)), c.deviceId);
@@ -392,12 +395,33 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       directoryChanged();
       return {};
     },
-    'invite.get'(c) {
-      if (!isAdmin(c)) return null;
-      const r = (db.prepare('SELECT * FROM invites WHERE member_id IS NULL').all() as unknown as InviteRow[]).find(usable);
-      return r ? toInvite(r) : null;
+    'request.resolve'(c, p) {
+      const r = db.prepare(`SELECT * FROM join_requests WHERE id = ? AND state = 'pending'`).get(String(p.requestId)) as RequestRow | undefined;
+      if (!r) throw new HubError('not_found', '这个申请已经处理过了，或者对方撤回了');
+      const report = JSON.parse(r.report) as DeviceReport;
+      if (!p.approve) {
+        if (!isAdmin(c)) throw new HubError('not_permitted', '只有所有者和管理员能拒绝加入申请');
+        db.prepare(`UPDATE join_requests SET state = 'rejected' WHERE id = ?`).run(r.id);
+        audit(db, { memberId: c.memberId, action: 'request.rejected', detail: `拒绝了「${r.member_name}」的加入申请（设备「${report.name}」）` });
+        requestsChanged();
+        return {};
+      }
+      const now = Date.now();
+      let member: MemberRow;
+      if (p.asMine) member = memberRow(c.memberId)!; // 是我的另一台设备：算在我名下，申请里填的名字不算数
+      else {
+        if (!isAdmin(c)) throw new HubError('not_permitted', '只有所有者和管理员能批准新成员加入');
+        member = { id: newId('mem'), name: r.member_name, role: 'member', joined_at: now, removed: 0 };
+        db.prepare('INSERT INTO members (id, name, role, joined_at) VALUES (?, ?, ?, ?)').run(member.id, member.name, member.role, now);
+      }
+      const deviceId = newId('dev');
+      db.prepare('INSERT INTO devices (id, member_id, public_key, report, policy, last_seen) VALUES (?, ?, ?, ?, ?, ?)').run(deviceId, member.id, r.public_key, r.report, JSON.stringify(DevicePolicySchema.parse({})), now);
+      db.prepare('DELETE FROM join_requests WHERE id = ?').run(r.id);
+      audit(db, { memberId: c.memberId, deviceId, action: p.asMine ? 'device.joined' : 'member.joined', detail: p.asMine ? `加了自己的另一台设备「${report.name}」` : `批准「${member.name}」加入了组织，设备是「${report.name}」` });
+      directoryChanged();
+      requestsChanged();
+      return {};
     },
-    'invite.create': (c, p) => createInvite(c, !!p.forMe),
     'device.remove'(c, p) {
       const d = deviceRow(p.deviceId);
       if (!d || d.removed) throw new HubError('not_found', '组织里没有这台设备');
@@ -572,7 +596,6 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     c.stage = 'closed';
     setTimeout(() => c.ws.close(), 100);
   };
-  const BAD_CODE = '邀请码不对，或者已经过期、用完了';
 
   function onHandshake(c: Conn, text: string): void {
     const msg = JSON.parse(text) as Record<string, unknown>;
@@ -584,27 +607,35 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
         if (!d || d.removed) return refuse(c, 'removed', '这台设备不在这个组织里（可能已经被移除了）');
         const eph = newEphemeral();
         const t: LinkTranscript = { deviceId: d.id, clientEph: String(hello.eph), clientNonce: String(hello.nonce), hubEph: eph.publicKey, hubNonce: newNonce() };
-        c.auth = { t, device: d, shared: eph.secret(t.clientEph) };
+        c.auth = { t, publicKey: d.public_key, device: d, shared: eph.secret(t.clientEph) };
         c.stage = 'auth';
         return void clear(c, { t: 'hello', eph: t.hubEph, nonce: t.hubNonce, sig: signTranscript(privateKey!, 'hub', t) });
       }
-      if (hello.mode === 'join') {
-        const invite = db.prepare('SELECT * FROM invites WHERE slot = ?').get(String(hello.slot)) as InviteRow | undefined;
-        if (!usable(invite)) return refuse(c, 'bad_code', BAD_CODE);
-        const server = new SrpServer(invite.verifier);
-        c.srp = { server, A: String(hello.A), invite };
-        c.stage = 'proof';
-        return void clear(c, { t: 'srp', salt: invite.salt, B: server.B });
+      if (hello.mode === 'apply') {
+        // 还没加入的设备：它不认识主机，所以把主机的公钥一起给它（它记下来，之后每次连接都核对）
+        const key = String(hello.publicKey);
+        if (!/^[A-Za-z0-9_-]{43}$/.test(key)) return refuse(c, 'bad_request', '设备的公钥不对');
+        const eph = newEphemeral();
+        const t: LinkTranscript = { deviceId: `apply:${key}`, clientEph: String(hello.eph), clientNonce: String(hello.nonce), hubEph: eph.publicKey, hubNonce: newNonce() };
+        c.auth = { t, publicKey: key, device: null, shared: eph.secret(t.clientEph) };
+        c.stage = 'auth';
+        return void clear(c, { t: 'hello', eph: t.hubEph, nonce: t.hubNonce, key: publicKey, sig: signTranscript(privateKey!, 'hub', t) });
       }
       return refuse(c, 'bad_request', '握手的内容不对');
     }
     if (c.stage === 'auth' && c.auth) {
-      const { t, device, shared } = c.auth;
-      if (!verifyTranscript(device.public_key, 'device', t, String(msg.sig))) return refuse(c, 'bad_signature', '设备的身份验证没有通过');
+      const { t, publicKey: key, device, shared } = c.auth;
+      if (!verifyTranscript(key, 'device', t, String(msg.sig))) return refuse(c, 'bad_signature', '设备的身份验证没有通过');
       c.chan = linkChannel(shared, t, 'server');
+      c.auth = undefined;
+      if (!device) {
+        // 来申请的：接下来只收一条加密的请求（申请、问结果或撤回），答完就断开
+        c.applyKey = key;
+        c.stage = 'apply';
+        return void clear(c, { t: 'ready' });
+      }
       c.deviceId = device.id;
       c.memberId = device.member_id;
-      c.auth = undefined;
       // 同一台设备又连了一次：旧的那条不要了
       online.get(device.id)?.ws.terminate();
       online.set(device.id, c);
@@ -613,31 +644,17 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       db.prepare('UPDATE devices SET last_seen = ? WHERE id = ?').run(Date.now(), device.id);
       return directoryChanged();
     }
-    if (c.stage === 'proof' && c.srp) {
-      const ok = c.srp.server.verify(c.srp.A, String(msg.M1));
-      if (!ok) {
-        // 猜错一次记一次，到了上限这个邀请码就作废
-        db.prepare('UPDATE invites SET fails = fails + 1 WHERE slot = ?').run(c.srp.invite.slot);
-        return refuse(c, 'bad_code', BAD_CODE);
-      }
-      c.chan = joinChannel(ok.key, c.srp.A, c.srp.server.B, 'server');
-      c.stage = 'join';
-      return void clear(c, { t: 'proof', M2: ok.M2 });
-    }
     refuse(c, 'bad_request', '握手的内容不对');
   }
 
   async function onFrame(c: Conn, frame: Buffer): Promise<void> {
     const text = c.chan!.open(frame); // 解不开（被改过、顺序不对）会抛出来，连接随即关掉
-    if (c.stage === 'join' && c.srp) {
-      // 配对成功后的唯一一条请求：登记这台设备
+    if (c.stage === 'apply' && c.applyKey) {
       let reply: unknown;
       try {
-        const invite = db.prepare('SELECT * FROM invites WHERE slot = ?').get(c.srp.invite.slot) as InviteRow | undefined;
-        if (!usable(invite)) throw new HubError('bad_code', BAD_CODE);
-        reply = { t: 'joined', ...join(invite, JSON.parse(text) as JoinRequest) };
+        reply = { t: 'result', ...apply(c.applyKey, JSON.parse(text) as JoinRequest) };
       } catch (e) {
-        reply = { t: 'error', code: e instanceof HubError ? e.code : 'bad_request', message: e instanceof Error ? e.message : String(e) };
+        reply = { t: 'error', code: e instanceof HubError ? e.code : 'bad_request', message: e instanceof HubError ? e.message : '申请的内容不对' };
       }
       c.ws.send(c.chan!.seal(JSON.stringify(reply)));
       c.stage = 'closed';
@@ -746,7 +763,8 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
         const q = JSON.parse(data.toString('utf8')) as { amotask?: string; v?: number };
         if (q.amotask !== 'discover' || q.v !== LINK_VERSION) return;
         const members = (db.prepare('SELECT COUNT(*) AS n FROM members WHERE removed = 0').get() as { n: number }).n;
-        const reply: DiscoverReply = { amotask: 'hub', v: LINK_VERSION, orgId, orgName: orgName(), hostName: hostname().replace(/\.local$/, ''), port, members };
+        const owner = (db.prepare(`SELECT name FROM members WHERE role = 'owner' AND removed = 0`).get() as { name: string } | undefined)?.name ?? '';
+        const reply: DiscoverReply = { amotask: 'hub', v: LINK_VERSION, orgId, orgName: orgName(), ownerName: owner, hostName: hostname().replace(/\.local$/, ''), port, members };
         udp?.send(JSON.stringify(reply), from.port, from.address);
       } catch { /* 不是问我们的 */ }
     });

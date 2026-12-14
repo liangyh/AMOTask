@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { host, inShell, isMac, keyHint, type UpdateInfo } from './host';
 import { t } from './i18n';
 import { useInbox } from './Inbox';
 import { ROLE, platformIcon } from './Org';
 import { remember } from './prefs';
-import { useStore } from './store';
+import { deviceLabel, remoteProjectGroups, useStore } from './store';
 import { Button, Dot, Icon, Ring, deviceIcon, type IconName } from './ui';
 
 // 窗口外壳：侧栏 + 内容区，照设计稿的 shell()。
@@ -121,6 +121,11 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
   const deviceFilter = useStore((s) => s.deviceFilter);
   const setDeviceFilter = useStore((s) => s.setDeviceFilter);
   const inOrg = !!org?.org;
+  const orgTasks = useStore((s) => s.orgTasks);
+  // 等批准的加入申请：所有者和管理员要处理，在「设备与成员」上标出来
+  const requests = useStore((s) => (s.org?.me && s.org.me.role !== 'member' ? s.requests.length : 0));
+  const application = org?.application ?? null;
+  const remoteGroups = remoteProjectGroups(org);
   const openTask = view.name === 'task' ? (tasks[view.taskId] ? 'board' : archived[view.taskId] ? 'archived' : 'board') : null;
   const onBoard = (view.name === 'board' || openTask === 'board') && !projectFilter && !deviceFilter;
   const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
@@ -143,7 +148,7 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
       )}
       <NavItem icon="bell" label={t('nav.inbox')} active={view.name === 'inbox'} badge={inbox} onClick={() => open({ name: 'inbox' })} />
       <NavItem icon="board" label={t('nav.board')} active={onBoard} onClick={() => { setDeviceFilter(''); setProjectFilter(''); }} />
-      {inOrg && <NavItem icon="people" label={t('org.navDevices')} active={view.name === 'org'} onClick={() => open({ name: 'org' })} />}
+      {inOrg && <NavItem icon="people" label={t('org.navDevices')} active={view.name === 'org'} badge={requests} onClick={() => open(requests ? { name: 'org', tab: 'requests' } : { name: 'org' })} />}
       <div className={`mt-3 flex h-6 shrink-0 items-center justify-between text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>
         <span>{t('nav.projects')}</span>
         <button type="button" aria-label={t('nav.addProject')} title={t('nav.addProject')} onClick={onAddProject} className="inline-flex size-5 items-center justify-center rounded-[4px] text-fg3 hover:text-fg">
@@ -163,6 +168,26 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
         />
       ))}
       {!list.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
+      {/* 组织里别的设备上的项目：按主人和设备分开列，点一个看板只看它的任务。只有名字，路径和代码都在那台设备上 */}
+      {remoteGroups.map((g) => (
+        <Fragment key={g.device.id}>
+          <div className={`mt-2 flex h-6 shrink-0 items-center gap-1.5 text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`} title={g.label}>
+            <Icon name={platformIcon(g.device.platform)} size={12} />
+            <span className="min-w-0 truncate">{t('nav.projectsOf', { who: g.label })}</span>
+          </div>
+          {g.projects.map((p) => (
+            <NavItem
+              key={p.id}
+              icon="folder"
+              label={p.name}
+              title={`${g.label} · ${p.name}`}
+              active={view.name === 'board' && projectFilter === p.id}
+              count={Object.values(orgTasks).filter((x) => x.task.projectId === p.id && !x.task.archived).length}
+              onClick={() => setProjectFilter(projectFilter === p.id ? '' : p.id)}
+            />
+          ))}
+        </Fragment>
+      ))}
       {/* 组织里的设备：点一台，看板只看它上面的任务 */}
       {inOrg && (
         <>
@@ -174,10 +199,10 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
               <NavItem
                 key={d.id}
                 icon={platformIcon(d.platform)}
-                label={mine ? `${d.name}（${t('org.thisDevice')}）` : d.name}
+                label={mine ? `${d.name}（${t('org.thisDevice')}）` : deviceLabel(org, d)}
                 active={view.name === 'board' && deviceFilter === key}
                 trail={d.online ? <Dot className="bg-green-dot" /> : <Ring />}
-                title={t(d.online ? 'org.online' : 'org.offlineState')}
+                title={`${deviceLabel(org, d)} · ${t(d.online ? 'org.online' : 'org.offlineState')}`}
                 onClick={() => setDeviceFilter(deviceFilter === key ? '' : key)}
               />
             );
@@ -189,7 +214,7 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
       {org && !inOrg && (
         <button type="button" onClick={() => useStore.getState().setOrgDialog('join')} className={`mb-1.5 flex shrink-0 items-start gap-2 rounded-card border border-dashed border-line py-2 text-left text-[length:var(--fs2)] leading-[17px] text-fg3 hover:text-fg2 ${pad}`}>
           <span className="mt-px flex"><Icon name="people" size={14} /></span>
-          <span>{t('org.hint')}</span>
+          <span>{application ? t(application.state === 'rejected' ? 'org.appliedRejected' : 'org.applied', { name: application.orgName }) : t('org.hint')}</span>
         </button>
       )}
       <NavItem icon="archive" label={t('nav.archived')} active={view.name === 'archived' || openTask === 'archived'} onClick={() => open({ name: 'archived' })} />

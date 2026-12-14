@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentInfoSchema, AnswerSchema, AuditEntrySchema, ChangedFileSchema, DeviceInfoSchema, DevicePolicySchema, DiscoveredOrgSchema, FinishActionSchema, IncomingSchema, InviteSchema, ItemSchema, MemberRoleSchema, OrgStateSchema, OrgTaskSchema, ProjectGitSchema, ProjectSchema, RemotePendingSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
+import { AgentInfoSchema, AnswerSchema, AuditEntrySchema, ChangedFileSchema, DeviceInfoSchema, DevicePolicySchema, DiscoveredOrgSchema, FinishActionSchema, IncomingSchema, ItemSchema, JoinApplicationSchema, MemberRoleSchema, OrgStateSchema, OrgTaskSchema, ProjectGitSchema, ProjectSchema, RemotePendingSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -202,24 +202,30 @@ export const commandDefs = {
   },
   // ---------- 组织（M3）----------
   'org.create': {
-    // 创建组织：这台设备启动内嵌的 Hub，成为主机；返回第一个邀请码
+    // 创建组织：这台设备启动内嵌的 Hub，成为主机
     payload: z.object({ name: z.string().trim().min(1).max(60), memberName: z.string().trim().min(1).max(40) }),
-    result: z.object({ orgId: z.string(), invite: InviteSchema }),
+    result: z.object({ orgId: z.string() }),
   },
   'org.join': {
-    // 加入组织：address 是主机的地址（局域网里发现的，或手动填的），code 是邀请码
-    payload: z.object({ address: z.string().trim().min(1).max(200), code: z.string().trim().min(1).max(40), memberName: z.string().trim().min(1).max(40) }),
-    result: z.object({ orgId: z.string(), orgName: z.string() }),
+    // 申请加入组织：address 是主机的地址（局域网里搜到的，或手动填的），memberName 是自己的名字。
+    // 发出后等所有者或管理员批准（pending）；这台设备之前已经被批准过的话直接就加入了（joined）
+    payload: z.object({ address: z.string().trim().min(1).max(200), memberName: z.string().trim().min(1).max(40) }),
+    result: z.object({ orgId: z.string(), orgName: z.string(), state: z.enum(['pending', 'joined']) }),
+  },
+  'org.cancelJoin': {
+    // 撤回还没批准的加入申请；被拒绝的申请也用它点掉
+    payload: z.object({}),
+    result: z.object({}),
+  },
+  'org.resolveRequest': {
+    // 处理别的设备的加入申请：批准成新成员、认成自己的另一台设备（asMine）、拒绝
+    payload: z.object({ requestId: z.string(), approve: z.boolean(), asMine: z.boolean().optional() }),
+    result: z.object({}),
   },
   'org.leave': {
     // 退出组织：这台设备从组织里拿掉，本机的任务都留着。这台设备是主机时等于解散组织，要明确带上 dissolve
     payload: z.object({ dissolve: z.boolean().optional() }),
     result: z.object({}),
-  },
-  'org.invite': {
-    // 生成新的邀请码（旧的同类邀请码作废）。forMe：给自己的另一台设备用，加入后算在自己名下
-    payload: z.object({ forMe: z.boolean().optional() }),
-    result: InviteSchema,
   },
   'org.setPolicy': {
     // 改这台设备的派发策略。只能在这台设备上改
@@ -306,6 +312,7 @@ export const eventDefs = {
   'org.remoteEvent': z.object({ deviceId: z.string(), taskId: z.string(), event: z.object({ type: z.string(), payload: z.unknown(), at: z.number() }) }),
   'org.pendingChanged': z.object({}),
   'org.incomingChanged': z.object({}),
+  'org.requestsChanged': z.object({}), // 等批准的加入申请变了
 } as const;
 
 export const queryDefs = {
@@ -362,10 +369,11 @@ export const queryDefs = {
   // 别的设备上等我处理的审批和提问
   'org.pending': { params: z.object({}), result: z.array(RemotePendingSchema) },
   'org.incoming': { params: z.object({}), result: z.array(IncomingSchema) },
-  'org.invite': { params: z.object({}), result: InviteSchema.nullable() },
+  // 等批准的加入申请（组织里的成员都看得到）
+  'org.requests': { params: z.object({}), result: z.array(JoinApplicationSchema) },
   'org.audit': { params: z.object({ limit: z.number().int().min(1).max(500).optional() }), result: z.array(AuditEntrySchema) },
-  // 在局域网里找组织（创建组织的设备会应答）
-  'org.discover': { params: z.object({}), result: z.array(DiscoveredOrgSchema) },
+  // 在局域网里找组织（创建组织的设备会应答）。deep：连同附近的其他网段一起找，要多等几秒
+  'org.discover': { params: z.object({ deep: z.boolean().optional() }), result: z.array(DiscoveredOrgSchema) },
   // 向另一台设备（或主机上存的那份）做一次查询，比如远程任务的会话内容、改动
   'org.remoteQuery': { params: z.object({ deviceId: z.string(), type: z.string(), params: z.unknown() }), result: z.unknown() },
 } as const;

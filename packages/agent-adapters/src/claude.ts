@@ -49,17 +49,28 @@ function newestDesktopClaude(roots: string[], exe: string): string | null {
   return found[0]?.exe ?? null;
 }
 
-// macOS：~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude
+// 桌面版的数据目录叫什么。走第三方推理（公司自建的网关、Bedrock、Vertex 这些，不用 claude.ai 账号登录）的桌面版，
+// 数据单独放在 Claude-3p 里，自带的 Claude Code 也在那下面（官方文档：claude.com/docs/third-party/claude-desktop/data-storage）
+const DESKTOP_DIRS = ['Claude', 'Claude-3p'];
+// 这份程序是不是走第三方推理的桌面版带的
+export const isThirdPartyClaude = (exe: string) => /[\\/]Claude-3p[\\/]/i.test(exe);
+
+// macOS：~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude（第三方推理的在 Claude-3p 下）
 export function findDesktopClaude(home = homedir()): string | null {
-  return newestDesktopClaude([join(home, 'Library', 'Application Support', 'Claude', 'claude-code')], join('claude.app', 'Contents', 'MacOS', 'claude'));
+  return newestDesktopClaude(DESKTOP_DIRS.map((d) => join(home, 'Library', 'Application Support', d, 'claude-code')), join('claude.app', 'Contents', 'MacOS', 'claude'));
 }
 
 // Windows：%LOCALAPPDATA%\Claude-Data\<包名>\claude-code\<版本>\<哈希>\claude.exe（从应用商店或 MSIX 装的桌面版，
-// 包名形如 claude_pzs8sxrjxfjjc）。早先不是 MSIX 的桌面版，数据在 %APPDATA%\Claude 里，也看一下那里的 claude-code
+// 包名形如 claude_pzs8sxrjxfjjc）。早先不是 MSIX 的桌面版，数据在 %APPDATA%\Claude 里，也看一下那里的 claude-code。
+// 走第三方推理（API 网关）的桌面版在 %LOCALAPPDATA%\Claude-3p\claude-code；MSIX 装的可能被系统挪到
+// %LOCALAPPDATA%\Packages\Claude_<…>\LocalCache\Local（或 Roaming）\Claude-3p 下，早先的在 %APPDATA%\Claude-3p。这些位置都看
 export function findWindowsDesktopClaude(env: { LOCALAPPDATA?: string; APPDATA?: string } = process.env): string | null {
+  const local = env.LOCALAPPDATA;
+  // MSIX 的包自己的那一份 AppData
+  const packaged = local ? subdirs(join(local, 'Packages')).filter((p) => /^claude/i.test(p)).flatMap((p) => ['Local', 'Roaming'].map((d) => join(local, 'Packages', p, 'LocalCache', d))) : [];
   const roots = [
-    ...(env.LOCALAPPDATA ? subdirs(join(env.LOCALAPPDATA, 'Claude-Data')).map((pkg) => join(env.LOCALAPPDATA!, 'Claude-Data', pkg, 'claude-code')) : []),
-    ...(env.APPDATA ? [join(env.APPDATA, 'Claude', 'claude-code')] : []),
+    ...(local ? subdirs(join(local, 'Claude-Data')).map((pkg) => join(local, 'Claude-Data', pkg, 'claude-code')) : []),
+    ...[local, env.APPDATA, ...packaged].flatMap((base) => (base ? DESKTOP_DIRS.map((d) => join(base, d, 'claude-code')) : [])),
   ];
   return newestDesktopClaude(roots, 'claude.exe');
 }
@@ -78,9 +89,11 @@ export function parseClaudeAuthStatus(out: string): 'subscription' | 'apiKey' | 
   return s.authMethod === 'claude.ai' || s.authMethod === 'oauth_token' ? 'subscription' : 'apiKey';
 }
 
+// 问的时候不带桌面版留在环境里的这两个变量：带着它们，Claude Code 会以为凭据由桌面版管着，把自己配置里的网关和密钥都当成没有
 const authStatus = (exe: string) =>
   new Promise<string>((resolve) => {
-    execFile(exe, ['auth', 'status'], { timeout: 8000 }, (_err, stdout) => resolve(stdout ?? ''));
+    const { CLAUDE_CODE_ENTRYPOINT: _e, CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: _m, ...env } = process.env;
+    execFile(exe, ['auth', 'status'], { timeout: 8000, env, windowsHide: true }, (_err, stdout) => resolve(stdout ?? ''));
   });
 
 
@@ -250,6 +263,12 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       // 没登录时 detail 说清楚怎么登录，界面直接显示它。用的是桌面版自带的程序时，终端里没有 claude 这个命令，给完整路径
       const howToLogin = desktop ? `${runInTerminal(exe, 'auth login')} 登录一次，再重启 AMOTask` : '在终端里运行 claude 登录一次，再重启 AMOTask';
       const source = desktop ? `Claude 桌面版自带的 Claude Code（${exe}）` : `本机的 Claude Code（${exe}）`;
+      // 桌面版走的是 API 网关（第三方推理）：网关的地址和密钥只在桌面版自己启动 Claude Code 时才交给它，别的程序拉起来的拿不到。
+      // 这时让人用账号登录没有用，要把网关写进 Claude Code 自己的配置里
+      if (login === 'none' && desktop && isThirdPartyClaude(exe)) {
+        const settings = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'settings.json');
+        return { installed: true, version, login, detail: `找到了 Claude 桌面版自带的 Claude Code（${exe}），但桌面版里配的 API 网关不会交给别的应用。在 ${settings} 的 env 里填上网关地址和密钥（ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN），再重启 AMOTask` };
+      }
       return { installed: true, version, ...(login ? { login } : {}), detail: login === 'none' ? `还没登录。${howToLogin}` : `用${source}和你现有的登录` };
     },
 

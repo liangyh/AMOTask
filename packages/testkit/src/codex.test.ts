@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { createCodexAdapter, launchSpec, normalizeCodexModels, unwrapShell, type AgentEvent } from '@amotask/agent-adapters';
+import { codexCustomProvider, createCodexAdapter, launchSpec, normalizeCodexModels, unwrapShell, type AgentEvent } from '@amotask/agent-adapters';
 import type { Item } from '@amotask/protocol';
 import { createTestHost, type TestHost } from './index';
 
@@ -65,10 +65,28 @@ test('探测：版本、登录状态、权限模式；指定的程序不存在�
   expect(await a.probe()).toMatchObject({ installed: true, version: '9.9.9', login: 'subscription' });
   expect(a.capabilities.permissionModes?.map((m) => m.id)).toEqual(['ask', 'auto', 'readOnly']);
 
+  // Codex 的配置目录指到临时目录：结果不能跟着这台电脑上真的 ~/.codex 变
+  const home = join(repo, 'codex-home');
+  mkdirSync(home, { recursive: true });
+  const savedHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
   process.env.FAKE_CODEX_LOGIN = 'none';
-  const p = await a.probe();
-  expect(p.login).toBe('none');
-  expect(p.detail).toContain('codex login');
+  try {
+    const p = await a.probe();
+    expect(p.login).toBe('none');
+    expect(p.detail).toContain('codex login');
+
+    // 没登录账号，但配置里指定了公司的 API 网关：Codex 能用，不该说成「还没登录」
+    writeFileSync(join(home, 'config.toml'), 'model = "gpt-5"\nmodel_provider = "corp-gateway"\n\n[model_providers.corp-gateway]\nname = "Corp"\nbase_url = "https://llm.example.com/v1"\nenv_key = "CORP_KEY"\n');
+    expect(codexCustomProvider(home)).toBe('corp-gateway');
+    const g = await a.probe();
+    expect(g).toMatchObject({ installed: true, login: 'apiKey' });
+    expect(g.detail).toContain('corp-gateway');
+    expect(g.detail).not.toContain('还没登录');
+  } finally {
+    if (savedHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = savedHome;
+  }
 
   expect((await createCodexAdapter({ executable: join(repo, '没有这个程序') }).probe()).installed).toBe(false);
 });
@@ -259,4 +277,24 @@ test('整理 Codex 给的模型列表：Codex 配置里没设模型时，「默�
   expect(normalizeCodexModels(rows, null).map((m) => [m.id, m.label])).toEqual([['default', 'B'], ['a', 'A']]);
   // 配置里的模型不在列表里：照样写出名字
   expect(normalizeCodexModels(rows, 'custom-x').map((m) => [m.id, m.label])).toEqual([['default', 'custom-x'], ['a', 'A'], ['b', 'B']]);
+});
+
+test('认 Codex 配置里的模型服务：顶层的、profile 里的；没有对应的定义、或者就是 openai 的不算', () => {
+  const dir = join(repo, 'codex-config');
+  mkdirSync(dir, { recursive: true });
+  const config = (text: string) => {
+    writeFileSync(join(dir, 'config.toml'), text);
+    return codexCustomProvider(dir);
+  };
+  expect(codexCustomProvider(join(repo, '没有这个目录'))).toBeNull();
+  expect(config('model = "gpt-5"\n')).toBeNull();
+  expect(config('model_provider = "openai"\n')).toBeNull();
+  // 写了名字但没有定义：Codex 自己也用不了
+  expect(config('model_provider = "gw"\n')).toBeNull();
+  expect(config("# 公司网关\r\nmodel_provider = 'gw'  # 走网关\r\n\r\n[model_providers.gw]\r\nbase_url = \"https://x/v1\"\r\n")).toBe('gw');
+  // 别的段里的同名键不算顶层的
+  expect(config('[profiles.work]\nmodel_provider = "gw"\n\n[model_providers.gw]\nbase_url = "https://x/v1"\n')).toBeNull();
+  // 顶层选了 profile：用它里面的
+  expect(config('profile = "work"\n\n[profiles.work]\nmodel_provider = "gw"\n\n[model_providers.gw]\nbase_url = "https://x/v1"\n')).toBe('gw');
+  expect(config('model_provider = "azure"\n\n[ model_providers . "azure" ]\nbase_url = "https://x/v1"\n')).toBe('azure');
 });

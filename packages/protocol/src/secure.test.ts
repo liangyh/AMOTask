@@ -1,44 +1,19 @@
 import { expect, test } from 'vitest';
 import { normalizeHubAddress, normalizeRemote } from './link';
-import { SrpClient, SrpServer, formatCode, joinChannel, linkChannel, newEphemeral, newIdentity, newInviteCode, newNonce, normalizeCode, signTranscript, srpVerifier, verifyTranscript, type LinkTranscript } from './secure';
+import { linkChannel, newEphemeral, newIdentity, newNonce, pairingCode, signTranscript, verifyTranscript, type LinkTranscript } from './secure';
 
-// 配对和加密信道。两头都是自己的代码，所以这里测的是「该对上的对得上，不该对上的对不上」。
+// 核对码和加密信道。两头都是自己的代码，所以这里测的是「该对上的对得上，不该对上的对不上」。
 
-const pair = (hubCode: string, typed: string) => {
-  const { salt, verifier } = srpVerifier(hubCode);
-  const server = new SrpServer(verifier);
-  const client = new SrpClient(normalizeCode(typed));
-  const c = client.finish(salt, server.B);
-  return { client, server, c, s: server.verify(client.A, c.M1) };
-};
-
-test('邀请码对了：两边算出同一个密钥，互相的证明都能通过', () => {
-  const code = newInviteCode('K');
-  expect(code).toMatch(/^K[A-Z2-9]{7}$/);
-  // 人输入时带横线、小写都行
-  const { c, s, client, server } = pair(code, formatCode(code).toLowerCase());
-  expect(s).not.toBeNull();
-  expect(s!.key.equals(c.key)).toBe(true);
-  expect(c.check(s!.M2)).toBe(true);
-
-  const a = joinChannel(c.key, client.A, server.B, 'client');
-  const b = joinChannel(s!.key, client.A, server.B, 'server');
-  expect(b.open(a.seal('加入请求'))).toBe('加入请求');
-  expect(a.open(b.seal('欢迎'))).toBe('欢迎');
-});
-
-test('邀请码错了：Hub 不认，也不给出自己的证明', () => {
-  const { c, s } = pair('KAAAAAAA', 'KAAAAAAB');
-  expect(s).toBeNull();
-  expect(c.check('0'.repeat(64))).toBe(false);
-});
-
-test('不合规矩的握手内容被拒绝', () => {
-  const { verifier, salt } = srpVerifier('KAAAAAAA');
-  const server = new SrpServer(verifier);
-  expect(server.verify('0', '0'.repeat(64))).toBeNull(); // A 是 0
-  expect(server.verify('zz', 'zz')).toBeNull();
-  expect(() => new SrpClient('KAAAAAAA').finish(salt, '0')).toThrow();
+test('核对码：两边用同样的两把公钥算出同一个 6 位数；换了任何一把就不一样', () => {
+  const hub = newIdentity();
+  const device = newIdentity();
+  const code = pairingCode(hub.publicKey, device.publicKey);
+  expect(code).toMatch(/^\d{6}$/);
+  expect(pairingCode(hub.publicKey, device.publicKey)).toBe(code);
+  // 有人冒充主机或者冒充申请的设备，两边看到的就对不上（6 位数碰巧一样的可能是百万分之一，这里多试几把）
+  const others = Array.from({ length: 5 }, () => newIdentity().publicKey);
+  expect(others.some((k) => pairingCode(k, device.publicKey) !== code)).toBe(true);
+  expect(others.some((k) => pairingCode(hub.publicKey, k) !== code)).toBe(true);
 });
 
 test('平时的连接：签名对得上才算数；帧被改过、重放、换了顺序都打不开', () => {

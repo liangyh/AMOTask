@@ -1,50 +1,27 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { AuditEntry, DevicePolicy, DiscoveredOrg, Invite, MemberRole, OrgDevice, OrgState } from '@amotask/protocol';
+import type { AuditEntry, DevicePolicy, DiscoveredOrg, MemberRole, OrgDevice, OrgState } from '@amotask/protocol';
 import { host, isMac, keyHint } from './host';
 import { formatAgo, formatDate, t, type MsgKey } from './i18n';
 import { Header, PageTitle } from './Shell';
-import { useStore, type OrgTab } from './store';
+import { deviceLabel, useStore, type OrgTab } from './store';
 import { Button, Chip, Dialog, Dot, Empty, Icon, Menu, Mono, Popup, Ring, order, useMinuteTick, type IconName } from './ui';
 
-// 组织：设备与成员页、创建组织、加入组织。样子照设计稿的 Devices、OrgNew、OrgJoin。
-// 界面只发命令（org.create、org.join、org.setPolicy……）和做查询；连主机、配对、转发都是 Host 的事。
+// 组织：设备与成员页、创建组织、申请加入组织。样子照设计稿的 Devices、OrgNew、OrgJoin；加入从邀请码改成了申请加批准（D27）。
+// 界面只发命令（org.create、org.join、org.resolveRequest、org.setPolicy……）和做查询；连主机、握手、转发都是 Host 的事。
 
 export const ROLE: Record<MemberRole, MsgKey> = { owner: 'org.role.owner', admin: 'org.role.admin', member: 'org.role.member' };
 export const platformIcon = (platform: string): IconName => (platform === 'darwin' ? 'laptop' : 'monitor');
-// 邀请码显示成 KQ7M-2XTP
-const showCode = (code: string) => (code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code);
+export const PLATFORM: Record<string, string> = { darwin: 'macOS', win32: 'Windows', linux: 'Linux' };
+// 核对码显示成 482 913
+const showCode = (code: string) => (code.length === 6 ? `${code.slice(0, 3)} ${code.slice(3)}` : code);
 
 const fieldLabel = (text: string) => <div className="mb-1.5 text-[length:var(--fs2)] font-semibold text-fg2">{text}</div>;
 const inputClass = 'block h-[calc(var(--ctrl-h)+4px)] w-full rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0 focus:border-accent-fg';
 
-function CopyButton({ text }: { text: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <Button
-      icon="file"
-      onClick={() => {
-        void navigator.clipboard?.writeText(text).then(() => {
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        });
-      }}
-    >
-      {done ? t('invite.copied') : t('invite.copy')}
-    </Button>
-  );
-}
-
-function CodeBox({ code, extra }: { code: string; extra?: ReactNode }) {
-  return (
-    <div className="flex flex-wrap items-center gap-3 rounded-card border border-line bg-field px-4 py-3">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-[length:var(--fs2)] text-fg2">{t('invite.code')}</span>
-        <span className="select-all font-mono text-[24px] font-semibold leading-8 tracking-[0.08em]">{showCode(code)}</span>
-      </div>
-      <CopyButton text={showCode(code)} />
-      {extra}
-    </div>
-  );
+// 别的设备搜不到组织时手动填的主机地址
+function Addresses({ org, label }: { org: OrgState | null; label: string }) {
+  if (!org?.isHost || !org.addresses.length) return null;
+  return <span className="text-[length:var(--fs2)] text-fg3">{label}{org.addresses.map((a) => <Mono key={a} className="ml-1.5 select-all text-fg2">{a}</Mono>)}</span>;
 }
 
 // ---------- 创建组织 ----------
@@ -55,7 +32,8 @@ export function OrgNew() {
   const [me, setMe] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [made, setMade] = useState<{ name: string; invite: Invite } | null>(null);
+  const [made, setMade] = useState<{ name: string } | null>(null);
+  const org = useStore((s) => s.org);
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => box.current?.focus(), []);
   const ready = !!name.trim() && !!me.trim() && !busy;
@@ -65,7 +43,7 @@ export function OrgNew() {
     const r = await (await host()).command('org.create', { name: name.trim(), memberName: me.trim() });
     setBusy(false);
     if (!r.ok) return setError(r.message);
-    setMade({ name: name.trim(), invite: r.data.invite });
+    setMade({ name: name.trim() });
   };
 
   if (made) {
@@ -83,8 +61,7 @@ export function OrgNew() {
         }
       >
         <p className="m-0 text-fg2">{t('orgNew.doneBody')}</p>
-        <CodeBox code={made.invite.code} />
-        <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('orgNew.doneValid')}</p>
+        <Addresses org={org} label={t('orgNew.doneAddress')} />
         <div className="flex gap-2.5 rounded-card border border-line px-3.5 py-3 text-[length:var(--fs2)] text-fg2">
           <span className="mt-0.5 flex text-fg3"><Icon name={isMac ? 'laptop' : 'monitor'} size={14} /></span>
           <span>{t('orgNew.doneHost')}</span>
@@ -120,38 +97,102 @@ export function OrgNew() {
 }
 
 // ---------- 加入组织 ----------
+// 搜到组织、填名字、发申请；之后等所有者或管理员批准。申请发出后这个对话框显示「等批准」，批准了自己关掉
 export function OrgJoin() {
   const close = () => useStore.getState().setOrgDialog(null);
   const device = useStore((s) => s.device);
+  const joined = useStore((s) => !!s.org?.org);
+  const application = useStore((s) => s.org?.application ?? null);
   const [found, setFound] = useState<DiscoveredOrg[] | null>(null); // null：正在找
+  const [deep, setDeep] = useState(false); // 本网段找完了，正在找其他网段
   const [picked, setPicked] = useState('');
   const [manual, setManual] = useState(false);
   const [address, setAddress] = useState('');
-  const [code, setCode] = useState('');
   const [me, setMe] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const round = useRef(0);
+  // 先在这个网段找（很快），马上显示；再把附近的网段挨个问一遍（要几秒），找到的补进来
   const scan = async () => {
+    const mine = ++round.current;
     setFound(null);
-    const list = await (await host()).query('org.discover', {}).then((r) => r.data, () => []);
-    setFound(list);
-    setPicked((p) => (list.some((o) => o.address === p) ? p : (list[0]?.address ?? '')));
+    setDeep(false);
+    const h = await host();
+    const show = (list: DiscoveredOrg[]) => {
+      setFound((had) => [...(had ?? []), ...list.filter((o) => !(had ?? []).some((x) => x.orgId === o.orgId))]);
+      setPicked((p) => p || (list[0]?.address ?? ''));
+    };
+    const near = await h.query('org.discover', {}).then((r) => r.data, () => []);
+    if (round.current !== mine) return;
+    setPicked((p) => (near.some((o) => o.address === p) ? p : ''));
+    show(near);
+    setDeep(true);
+    const far = await h.query('org.discover', { deep: true }).then((r) => r.data, () => []);
+    if (round.current !== mine) return;
+    setDeep(false);
+    show(far);
   };
   useEffect(() => {
-    void scan();
-  }, []);
-  const target = manual ? address.trim() : picked;
-  const ready = !!target && code.replace(/[^A-Za-z0-9]/g, '').length >= 8 && !!me.trim() && !busy;
-  const join = async () => {
-    if (!ready) return;
-    setBusy(true);
-    setError(null);
-    const r = await (await host()).command('org.join', { address: target, code: code.trim(), memberName: me.trim() });
-    setBusy(false);
-    if (!r.ok) return setError(r.message);
+    if (!application) void scan();
+    return () => {
+      round.current++;
+    };
+  }, [!application]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 批准了：这台电脑已经在组织里，去「设备与成员」
+  useEffect(() => {
+    if (!joined) return;
     close();
     useStore.getState().open({ name: 'org' });
+  }, [joined]);
+
+  const target = manual ? address.trim() : picked;
+  const ready = !!target && !!me.trim() && !busy;
+  const run = async (fn: () => Promise<{ ok: true } | { ok: false; message: string }>) => {
+    setBusy(true);
+    setError(null);
+    const r = await fn();
+    setBusy(false);
+    if (!r.ok) setError(r.message);
+    return r.ok;
   };
+  const join = () => ready && void run(async () => (await host()).command('org.join', { address: target, memberName: me.trim() }));
+  const cancel = () => run(async () => (await host()).command('org.cancelJoin', {}));
+
+  // 申请已经发出去了：等批准，或者被拒绝了
+  if (application) {
+    const rejected = application.state === 'rejected';
+    return (
+      <Dialog
+        id="oj-title"
+        width={520}
+        title={t(rejected ? 'orgJoin.rejectedTitle' : 'orgJoin.sentTitle', { name: application.orgName })}
+        onClose={close}
+        footer={
+          <>
+            <span className="flex-1" />
+            {rejected
+              ? order(<Button kind="primary" disabled={busy} onClick={() => void cancel()}>{t('orgJoin.again')}</Button>, <Button hint={keyHint('esc')} disabled={busy} onClick={() => void cancel().then((ok) => ok && close())}>{t('orgJoin.dismiss')}</Button>)
+              : order(<Button kind="primary" hint={keyHint('esc')} onClick={close}>{t('orgJoin.close')}</Button>, <Button disabled={busy} onClick={() => void cancel()}>{t('orgJoin.cancel')}</Button>)}
+          </>
+        }
+      >
+        <p className="m-0 text-fg2">{t(rejected ? 'orgJoin.rejectedBody' : 'orgJoin.sentBody')}</p>
+        {!rejected && (
+          <>
+            <div className="flex flex-wrap items-center gap-3 rounded-card border border-line bg-field px-4 py-3">
+              <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <span className="text-[length:var(--fs2)] text-fg2">{t('orgJoin.code')}</span>
+                <span className="select-all font-mono text-[24px] font-semibold leading-8 tracking-[0.08em]">{showCode(application.code)}</span>
+              </div>
+              <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg2"><Icon name="people" size={14} />{application.memberName}</span>
+            </div>
+            <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('orgJoin.codeHint')}</p>
+          </>
+        )}
+        {error && <span role="alert" className="font-semibold text-red">{error}</span>}
+      </Dialog>
+    );
+  }
 
   return (
     <Dialog
@@ -160,14 +201,9 @@ export function OrgJoin() {
       title={t('orgJoin.title')}
       head={<button type="button" onClick={() => useStore.getState().setOrgDialog('new')} className="text-[length:var(--fs2)] text-accent-fg hover:underline">{t('orgJoin.toNew')}</button>}
       onClose={close}
-      footer={
-        <>
-          <span className="min-w-0 flex-[1_1_200px] text-[length:var(--fs2)] text-fg3">{t('orgJoin.note', { device: device?.name.replace(/\.local$/, '') ?? t('nav.thisDevice') })}</span>
-          {order(<Button kind="primary" hint={keyHint('enter')} disabled={!ready} onClick={() => void join()}>{busy ? t('orgJoin.joining') : t('orgJoin.join')}</Button>, <Button hint={keyHint('esc')} onClick={close}>{t('common.cancel')}</Button>)}
-        </>
-      }
+      footer={<><span className="flex-1" />{order(<Button kind="primary" hint={keyHint('enter')} disabled={!ready} onClick={() => join()}>{busy ? t('orgJoin.joining') : t('orgJoin.join')}</Button>, <Button hint={keyHint('esc')} onClick={close}>{t('common.cancel')}</Button>)}</>}
     >
-      <div className="flex flex-col gap-4" onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && void join()}>
+      <div className="flex flex-col gap-4" onKeyDown={(e) => e.key === 'Enter' && (e.metaKey || e.ctrlKey) && join()}>
         {manual ? (
           <div>
             {fieldLabel(t('orgJoin.address'))}
@@ -176,32 +212,32 @@ export function OrgJoin() {
         ) : (
           <div className="flex flex-col gap-2">
             <div className="flex items-center gap-2 text-[length:var(--fs2)] font-semibold text-fg2">
-              <span className="min-w-0 flex-1">{found === null ? t('orgJoin.searching') : found.length ? t('orgJoin.found', { n: found.length }) : t('orgJoin.none')}</span>
-              {found !== null && <button type="button" onClick={() => void scan()} className="font-normal text-accent-fg hover:underline">{t('orgJoin.rescan')}</button>}
+              <span className="min-w-0 flex-1">
+                {found === null ? t('orgJoin.searching') : found.length ? t('orgJoin.found', { n: found.length }) : deep ? '' : t('orgJoin.none')}
+                {deep && <span className="ml-2 font-normal text-fg3">{t('orgJoin.searchingDeep')}</span>}
+              </span>
+              <button type="button" disabled={found === null || deep} onClick={() => void scan()} className="inline-flex items-center gap-1 font-normal text-accent-fg hover:underline disabled:text-fg3 disabled:no-underline">{t('orgJoin.rescan')}</button>
             </div>
-            {found?.map((o) => (
-              <label key={o.orgId} className={`flex cursor-pointer items-center gap-3 rounded-[calc(var(--radius-ctrl)+2px)] border px-3 py-2.5 ${picked === o.address ? 'border-accent-fg bg-accent-soft' : 'border-line bg-surface'}`}>
-                <input type="radio" name="org" checked={picked === o.address} onChange={() => setPicked(o.address)} className="accent-accent" />
-                <span aria-hidden="true" className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-accent text-[12px] font-semibold text-on-accent">{o.orgName.slice(0, 1)}</span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="truncate font-semibold">{o.orgName}</span>
-                  <span className="truncate text-[length:var(--fs2)] text-fg2">{t('orgJoin.hostIs', { host: o.hostName, n: o.members })}</span>
-                </span>
-              </label>
-            ))}
+            <div className="flex max-h-[220px] flex-col gap-2 overflow-y-auto">
+              {found?.map((o) => (
+                <label key={o.orgId} className={`flex cursor-pointer items-center gap-3 rounded-[calc(var(--radius-ctrl)+2px)] border px-3 py-2.5 ${picked === o.address ? 'border-accent-fg bg-accent-soft' : 'border-line bg-surface'}`}>
+                  <input type="radio" name="org" checked={picked === o.address} onChange={() => setPicked(o.address)} className="accent-accent" />
+                  <span aria-hidden="true" className="inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] bg-accent text-[12px] font-semibold text-on-accent">{o.orgName.slice(0, 1)}</span>
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate font-semibold">{o.orgName}</span>
+                    <span className="truncate text-[length:var(--fs2)] text-fg2">{o.ownerName ? t('orgJoin.hostIs', { owner: o.ownerName, host: o.hostName, n: o.members }) : t('orgJoin.hostOnly', { host: o.hostName, n: o.members })}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
           </div>
         )}
-        <div className="flex flex-wrap gap-3">
-          <div className="min-w-0 flex-[1_1_200px]">
-            {fieldLabel(t('orgJoin.code'))}
-            <input type="text" autoFocus={!manual} aria-label={t('orgJoin.code')} value={code} maxLength={20} placeholder={t('orgJoin.codePlaceholder')} onChange={(e) => setCode(e.target.value.toUpperCase())} className={`${inputClass} font-mono tracking-[0.06em]`} />
-          </div>
-          <div className="min-w-0 flex-[1_1_160px]">
-            {fieldLabel(t('orgJoin.me'))}
-            <input type="text" aria-label={t('orgJoin.me')} value={me} maxLength={40} onChange={(e) => setMe(e.target.value)} className={inputClass} />
-          </div>
+        <div>
+          {fieldLabel(t('orgJoin.me'))}
+          <input type="text" autoFocus={!manual} aria-label={t('orgJoin.me')} value={me} maxLength={40} placeholder={t('orgJoin.mePlaceholder')} onChange={(e) => setMe(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && !(e.metaKey || e.ctrlKey) && join()} className={inputClass} />
         </div>
         <button type="button" onClick={() => setManual(!manual)} className="w-fit text-[length:var(--fs2)] text-accent-fg hover:underline">{manual ? t('orgJoin.auto') : t('orgJoin.manual')}</button>
+        <p className="m-0 text-[length:var(--fs2)] leading-[18px] text-fg3">{t('orgJoin.note', { device: device?.name.replace(/\.local$/, '') ?? t('nav.thisDevice') })}</p>
         {error && <span role="alert" className="font-semibold text-red">{error}</span>}
       </div>
     </Dialog>
@@ -267,7 +303,7 @@ function PolicyPanel({ org, device }: { org: OrgState; device: OrgDevice }) {
   const list = mine ? Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((x) => ({ id: x.id, name: x.name })) : device.projects;
   const canRemove = !device.isHost && (device.memberId === org.me?.memberId || org.me?.role !== 'member');
   const remove = async () => {
-    if (!window.confirm(t('policy.removeConfirm', { device: device.name }))) return;
+    if (!window.confirm(t('policy.removeConfirm', { device: deviceLabel(org, device) }))) return;
     const r = await (await host()).command('org.removeDevice', { deviceId: device.id });
     setError(r.ok ? null : r.message);
   };
@@ -294,7 +330,7 @@ function PolicyPanel({ org, device }: { org: OrgState; device: OrgDevice }) {
   return (
     <aside className="flex w-[300px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-line px-4 py-4">
       <div className="flex flex-col gap-0.5">
-        <span className="font-semibold">{t('policy.title', { device: device.name })}</span>
+        <span className="font-semibold">{t('policy.title', { device: deviceLabel(org, device) })}</span>
         <span className="text-[length:var(--fs2)] text-fg3">{t(mine ? 'policy.mine' : 'policy.readonly')}</span>
       </div>
       {section(t('policy.who'), (
@@ -339,35 +375,43 @@ const tableClass = 'w-full min-w-[640px] border-separate border-spacing-0 [&_tbo
 
 function DevicesTab({ org, selected, onSelect }: { org: OrgState; selected: string; onSelect(id: string): void }) {
   const now = useMinuteTick();
-  const memberName = (id: string) => org.members.find((m) => m.id === id)?.name ?? '—';
+  const memberName = (id: string) => (id === org.me?.memberId ? `${org.me.name}（${t('org.me')}）` : (org.members.find((m) => m.id === id)?.name ?? '—'));
   return (
     <div className="overflow-x-auto rounded-card border border-line bg-surface">
       <table className={tableClass}>
-        <thead><tr>{th(t('org.colDevice'))}{th(t('org.colOwner'))}{th(t('org.colStatus'))}{th('Agent')}{th(t('org.colProjects'))}{th(t('org.colWho'))}</tr></thead>
+        {/* 主人在前：机器名往往是一串认不出来的编号，是谁的设备才好认 */}
+        <thead><tr>{th(`${t('org.colOwner')} / ${t('org.colDevice')}`)}{th(t('org.colStatus'))}{th('Agent')}{th(t('org.colProjects'))}{th(t('org.colWho'))}</tr></thead>
         <tbody>
           {org.devices.map((d) => {
             const mine = d.id === org.me?.deviceId;
             const p = mine ? org.policy : d.policy;
             const agents = d.agents.filter((a) => a.installed && a.id !== 'fake');
-            const names = p.projects === 'all' ? null : d.projects.filter((x) => p.projects.includes(x.id)).map((x) => x.name);
+            // 这台设备上别人能派的项目，把名字列出来（组织里的人靠这里知道它上面有什么项目）
+            const names = d.projects.filter((x) => p.projects === 'all' || p.projects.includes(x.id)).map((x) => x.name);
             return (
               <tr key={d.id} onClick={() => onSelect(d.id)} aria-selected={selected === d.id} className={`cursor-pointer ${selected === d.id ? 'bg-accent-soft' : 'hover:bg-sel/40'}`}>
                 <td className={td}>
                   <div className="flex items-center gap-2.5">
                     <span className="flex text-fg3"><Icon name={platformIcon(d.platform)} /></span>
                     <span className="flex min-w-0 flex-col">
-                      <button type="button" onClick={() => onSelect(d.id)} className="max-w-[220px] truncate text-left font-semibold">{d.name}</button>
-                      <span className="text-[length:var(--fs2)] text-fg3">{[mine ? t('org.thisDevice') : '', d.isHost ? t('org.hostTag') : '', { darwin: 'macOS', win32: 'Windows', linux: 'Linux' }[d.platform] ?? d.platform].filter(Boolean).join(' · ')}</span>
+                      <button type="button" onClick={() => onSelect(d.id)} className="max-w-[220px] truncate text-left font-semibold">{memberName(d.memberId)}</button>
+                      <span className="max-w-[240px] truncate text-[length:var(--fs2)] text-fg3">{[d.name, mine ? t('org.thisDevice') : '', d.isHost ? t('org.hostTag') : '', PLATFORM[d.platform] ?? d.platform].filter(Boolean).join(' · ')}</span>
                     </span>
                   </div>
                 </td>
-                <td className={td}>{memberName(d.memberId)}</td>
                 <td className={td}>
                   <span className={`inline-flex items-center gap-1.5 ${d.online ? 'text-green' : 'text-fg3'}`}>{d.online ? <Dot className="bg-green-dot" /> : <Ring />}{t(d.online ? 'org.online' : 'org.offlineState')}</span>
                   <div className="text-[length:var(--fs2)] text-fg3">{d.online ? (d.activeTasks ? t('org.nTasks', { n: d.activeTasks }) : t('org.idle')) : formatAgo(now - d.lastSeenAt)}</div>
                 </td>
                 <td className={td}>{agents.length ? agents.map((a) => <div key={a.id}>{a.label}</div>) : <span className="text-fg3">{t('org.noAgents')}</span>}</td>
-                <td className={td}>{names === null ? (d.projects.length ? t('org.allProjects') : <span className="text-fg3">{t('org.noProjects')}</span>) : names.length ? names.slice(0, 3).map((n) => <div key={n} className="max-w-[160px] truncate">{n}</div>) : '—'}</td>
+                <td className={td}>
+                  {!d.projects.length ? <span className="text-fg3">{t('org.noProjects')}</span> : names.length ? (
+                    <>
+                      {names.slice(0, 3).map((n, i) => <div key={i} className="max-w-[160px] truncate">{n}</div>)}
+                      {names.length > 3 && <div className="text-[length:var(--fs2)] text-fg3">{t('org.moreProjects', { n: names.length - 3 })}</div>}
+                    </>
+                  ) : '—'}
+                </td>
                 <td className={td}>{whoText(p, mine)}</td>
               </tr>
             );
@@ -420,56 +464,46 @@ function MembersTab({ org }: { org: OrgState }) {
   );
 }
 
-function InvitesTab({ org, onCount }: { org: OrgState; onCount(n: number): void }) {
+// 加入申请：同事在自己电脑上搜到组织、发出申请后出现在这里。所有者和管理员批准或拒绝；任何成员都可以把自己的另一台电脑认成自己的设备
+function RequestsTab({ org }: { org: OrgState }) {
   const now = useMinuteTick();
-  const [invite, setInvite] = useState<Invite | null | undefined>(undefined);
-  const [mine, setMine] = useState<Invite | null>(null);
+  const requests = useStore((s) => s.requests);
+  const [busy, setBusy] = useState('');
   const [error, setError] = useState<string | null>(null);
   const isAdmin = org.me?.role !== 'member';
-  useEffect(() => {
-    if (!org.connected) return;
-    void (async () => {
-      const r = await (await host()).query('org.invite', {}).then((x) => x.data, () => null);
-      setInvite(r);
-      onCount(r ? 1 : 0);
-    })();
-    // 有人加入后成员数会变，邀请码剩几次也跟着变
-  }, [org.connected, org.members.length, org.devices.length]); // eslint-disable-line react-hooks/exhaustive-deps
-  const create = async (forMe: boolean) => {
-    const r = await (await host()).command('org.invite', forMe ? { forMe: true } : {});
-    if (!r.ok) return setError(r.message);
-    setError(null);
-    if (forMe) setMine(r.data);
-    else {
-      setInvite(r.data);
-      onCount(1);
-    }
+  const resolve = async (requestId: string, approve: boolean, asMine = false) => {
+    setBusy(requestId);
+    const r = await (await host()).command('org.resolveRequest', { requestId, approve, ...(asMine ? { asMine: true } : {}) });
+    setBusy('');
+    setError(r.ok ? null : r.message);
   };
-  if (!org.connected) return <Empty>{t('invite.offline')}</Empty>;
+  if (!org.connected) return <Empty>{t('requests.offline')}</Empty>;
   return (
-    <div className="flex max-w-[640px] flex-col gap-5">
-      {isAdmin ? (
-        <section className="flex flex-col gap-2.5">
-          <p className="m-0 text-fg2">{t('invite.howto')}</p>
-          {invite ? (
-            <>
-              <CodeBox code={invite.code} extra={<Button onClick={() => void create(false)}>{t('invite.renew')}</Button>} />
-              <span className="text-[length:var(--fs2)] text-fg3">{t('invite.valid', { t: formatAgo(Math.max(60_000, invite.expiresAt - now), false), n: invite.usesLeft })}</span>
-            </>
-          ) : invite === null ? (
-            <div className="flex flex-wrap items-center gap-3"><span className="text-fg3">{t('invite.none')}</span><Button kind="primary" onClick={() => void create(false)}>{t('invite.create')}</Button></div>
-          ) : null}
-          {org.isHost && org.addresses.length > 0 && (
-            <span className="text-[length:var(--fs2)] text-fg3">{t('invite.address')}{org.addresses.map((a) => <Mono key={a} className="ml-1.5 select-all text-fg2">{a}</Mono>)}</span>
-          )}
-        </section>
-      ) : <p className="m-0 text-fg3">{t('invite.memberOnly')}</p>}
-      <section className="flex flex-col gap-2.5 border-t border-line pt-4">
-        <span className="font-semibold">{t('invite.mineTitle')}</span>
-        <p className="m-0 text-[length:var(--fs2)] text-fg2">{t('invite.mineHint')}</p>
-        {mine ? <CodeBox code={mine.code} /> : <div><Button onClick={() => void create(true)}>{t('invite.mineCreate')}</Button></div>}
-      </section>
+    <div className="flex max-w-[680px] flex-col gap-3">
+      <p className="m-0 text-fg2">{t('requests.howto')}</p>
+      {!isAdmin && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('requests.memberOnly')}</p>}
+      {!requests.length && <Empty>{t('requests.empty')}</Empty>}
+      {requests.map((r) => (
+        <article key={r.id} className={`flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-card border bg-surface px-3.5 py-3 ${isAdmin ? 'border-amber-line' : 'border-line'}`}>
+          <span className="flex text-fg3"><Icon name={platformIcon(r.platform)} /></span>
+          <div className="flex min-w-0 flex-[1_1_180px] flex-col gap-0.5">
+            <span className="truncate font-semibold">{r.memberName}</span>
+            <span className="truncate text-[length:var(--fs2)] text-fg3">{t('requests.device', { device: r.deviceName, platform: PLATFORM[r.platform] ?? r.platform })} · {formatAgo(now - r.at)}</span>
+          </div>
+          <div className="flex flex-col gap-0.5">
+            <span className="text-[length:var(--fs3)] text-fg3">{t('requests.code')}</span>
+            <span className="font-mono font-semibold tracking-[0.06em]">{showCode(r.code)}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {isAdmin && <Button kind="primary" disabled={!!busy} onClick={() => void resolve(r.id, true)}>{busy === r.id ? t('common.working') : t('requests.approve')}</Button>}
+            <Button disabled={!!busy} title={t('requests.mineHint')} onClick={() => void resolve(r.id, true, true)}>{t('requests.mine')}</Button>
+            {isAdmin && <Button kind="danger" disabled={!!busy} onClick={() => window.confirm(t('requests.rejectConfirm', { name: r.memberName })) && void resolve(r.id, false)}>{t('requests.reject')}</Button>}
+          </div>
+        </article>
+      ))}
+      {requests.length > 0 && <span className="text-[length:var(--fs2)] text-fg3">{t('requests.codeHint')}</span>}
       {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+      <Addresses org={org} label={t('requests.address')} />
     </div>
   );
 }
@@ -500,7 +534,7 @@ export function OrgPage() {
   const view = useStore((s) => s.view);
   const [tab, setTab] = useState<OrgTab>(view.name === 'org' && view.tab ? view.tab : 'devices');
   const [selected, setSelected] = useState('');
-  const [invites, setInvites] = useState(0);
+  const requests = useStore((s) => s.requests.length);
   const [leaving, setLeaving] = useState(false);
   if (!org?.org) return null;
   const device = org.devices.find((d) => d.id === selected) ?? org.devices.find((d) => d.id === org.me?.deviceId) ?? org.devices[0];
@@ -517,7 +551,7 @@ export function OrgPage() {
         left={<><PageTitle>{t('org.title')}</PageTitle><Chip>{org.org.name}</Chip>{org.me && <span className="whitespace-nowrap text-[length:var(--fs2)] text-fg3">{org.me.name} · {t(ROLE[org.me.role])}</span>}</>}
         right={
           <>
-            <Button kind="primary" icon="plus" onClick={() => setTab('invites')}>{t('org.invite')}</Button>
+            <Button kind={requests ? 'primary' : undefined} icon="people" onClick={() => setTab('requests')}>{requests ? t('requests.waiting', { n: requests }) : t('org.requests')}</Button>
             <Menu label={t('org.more')} items={[{ label: t(org.isHost ? 'org.dissolve' : 'org.leave'), icon: 'trash', danger: true, onSelect: () => setLeaving(true) }]} />
           </>
         }
@@ -525,14 +559,14 @@ export function OrgPage() {
       <div className={`flex shrink-0 flex-wrap items-center gap-x-5 border-b border-line ${pad}`}>
         {tabButton('devices', t('org.tabDevices'), org.devices.length)}
         {tabButton('members', t('org.tabMembers'), org.members.length)}
-        {tabButton('invites', t('org.tabInvites'), invites || undefined)}
+        {tabButton('requests', t('org.tabRequests'), requests || undefined)}
         {tabButton('audit', t('org.tabAudit'))}
       </div>
       <div className="flex min-h-0 flex-1">
         <div className={`min-w-0 flex-1 overflow-y-auto py-4 ${pad}`}>
           {tab === 'devices' && <DevicesTab org={org} selected={device?.id ?? ''} onSelect={setSelected} />}
           {tab === 'members' && <MembersTab org={org} />}
-          {tab === 'invites' && <InvitesTab org={org} onCount={setInvites} />}
+          {tab === 'requests' && <RequestsTab org={org} />}
           {tab === 'audit' && <AuditTab org={org} />}
         </div>
         {tab === 'devices' && device && <PolicyPanel key={device.id} org={org} device={device} />}

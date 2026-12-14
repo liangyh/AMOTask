@@ -1,13 +1,14 @@
 import { useMemo } from 'react';
 import { create } from 'zustand';
-import { RemoteClient, type AgentInfo, type DeviceInfo, type EventEnvelope, type EventType, type Incoming, type Item, type ModelOption, type OrgDevice, type OrgState, type OrgTask, type PrepStep, type Project, type QueryResult, type Session, type Task, type TaskHost, type Workspace } from '@amotask/protocol';
+import { RemoteClient, type AgentInfo, type DeviceInfo, type EventEnvelope, type EventType, type Incoming, type Item, type JoinApplication, type ModelOption, type OrgDevice, type OrgState, type OrgTask, type PrepStep, type Project, type QueryResult, type Session, type Task, type TaskHost, type Workspace } from '@amotask/protocol';
 import { host } from './host';
+import { t } from './i18n';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
 export type TaskTab = 'chat' | 'changes' | 'terminal' | 'info';
-export type OrgTab = 'devices' | 'members' | 'invites' | 'audit';
+export type OrgTab = 'devices' | 'members' | 'requests' | 'audit';
 export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
 // 等人处理的审批或提问。deviceId 有值的是别的设备上的
 export type Pending = QueryResult<'session.pending'>[number] & { deviceId?: string };
@@ -38,6 +39,7 @@ interface State {
   org: OrgState | null;
   orgTasks: Record<string, OrgTask>; // 组织任务板：组织里各台设备上的组织任务（包括派到本机的）
   incoming: Incoming[]; // 别人派到这台设备、等我点接受的
+  requests: JoinApplication[]; // 等批准的加入申请（组织里的成员都看得到，所有者和管理员能批）
   orgDialog: 'new' | 'join' | null; // 开着「创建组织」还是「加入组织」
   deviceFilter: string; // 看板只看哪台设备上的任务：空是全部，'local' 是本机
   stats: Record<string, Stats>; // 待审阅任务的改动统计，卡片上显示
@@ -101,6 +103,7 @@ export const useStore = create<State>((set, get) => ({
   org: null,
   orgTasks: {},
   incoming: [],
+  requests: [],
   orgDialog: null,
   deviceFilter: '',
   stats: {},
@@ -174,12 +177,13 @@ function scheduleRefetch() {
 }
 async function loadExtras() {
   const h = await host();
-  const [mine, remote, incoming] = await Promise.all([
+  const [mine, remote, incoming, requests] = await Promise.all([
     h.query('session.pending', {}).then((r) => r.data, () => null),
     h.query('org.pending', {}).then((r) => r.data, () => []),
     h.query('org.incoming', {}).then((r) => r.data, () => []),
+    h.query('org.requests', {}).then((r) => r.data, () => []),
   ]);
-  if (mine) useStore.setState({ pending: [...mine, ...remote], incoming });
+  if (mine) useStore.setState({ pending: [...mine, ...remote], incoming, requests });
   const review = Object.values(useStore.getState().tasks).filter((t) => t.status === 'in_review');
   const stats: Record<string, Stats> = {};
   await Promise.all(
@@ -198,12 +202,12 @@ function apply(e: EventEnvelope) {
     if (/^(task|project|org|terminal)\./.test(inner.type)) return;
     return apply({ seq: e.seq, type: inner.type as EventType, payload: inner.payload as never, at: inner.at, commandId: null });
   }
-  if (REFETCH.test(e.type) || e.type === 'org.pendingChanged' || e.type === 'org.incomingChanged') scheduleRefetch();
+  if (REFETCH.test(e.type) || e.type === 'org.pendingChanged' || e.type === 'org.incomingChanged' || e.type === 'org.requestsChanged') scheduleRefetch();
   useStore.setState((s) => {
     if (is(e, 'org.changed')) {
       // 不在组织里了：组织任务板清掉
       const { state } = e.payload;
-      return state.org ? { org: state } : { org: state, orgTasks: {}, incoming: [], deviceFilter: '' };
+      return state.org ? { org: state } : { org: state, orgTasks: {}, incoming: [], requests: [], deviceFilter: '' };
     }
     if (is(e, 'org.taskChanged')) return { orgTasks: { ...s.orgTasks, [e.payload.task.task.id]: e.payload.task } };
     if (is(e, 'org.taskRemoved')) {
@@ -333,6 +337,24 @@ export async function hostFor(taskId: string): Promise<TaskHost> {
 // 别的设备上的任务在组织任务板上的那一条；本机的任务是 null
 export const useRemote = (taskId: string): OrgTask | null => useStore((s) => (remoteDeviceOf(s, taskId) ? s.orgTasks[taskId]! : null));
 export const useDevice = (deviceId: string | null | undefined): OrgDevice | undefined => useStore((s) => (deviceId ? s.org?.devices.find((d) => d.id === deviceId) : undefined));
+// 一台设备怎么称呼：主人的名字在前，设备名在后（机器名往往是一串认不出来的编号，主人是谁才好认）。
+// 自己的设备写「我」；同一个人只有一台设备、又不需要区分时，short 只给主人的名字
+export function deviceLabel(org: OrgState | null | undefined, d: Pick<OrgDevice, 'id' | 'memberId' | 'name'> | undefined, short = false): string {
+  if (!d) return '—';
+  const owner = d.memberId === org?.me?.memberId ? t('org.me') : (org?.members.find((m) => m.id === d.memberId)?.name ?? '');
+  if (!owner) return d.name;
+  return short && (org?.devices.filter((x) => x.memberId === d.memberId).length ?? 0) <= 1 ? owner : `${owner} · ${d.name}`;
+}
+export const useDeviceLabel = (deviceId: string | null | undefined, short = false): string => useStore((s) => deviceLabel(s.org, deviceId ? s.org?.devices.find((d) => d.id === deviceId) : undefined, short));
+// 别的设备上我能派任务的项目：主人自己的另一台设备是全部，别人的设备按它的派发策略开放了哪些
+export function dispatchableProjects(org: OrgState | null | undefined, d: OrgDevice): OrgDevice['projects'] {
+  return d.memberId === org?.me?.memberId || d.policy.projects === 'all' ? d.projects : d.projects.filter((p) => (d.policy.projects as string[]).includes(p.id));
+}
+// 组织里别的设备，和它们各自的项目（按主人和设备分组显示用）
+export function remoteProjectGroups(org: OrgState | null | undefined): { device: OrgDevice; label: string; projects: OrgDevice['projects'] }[] {
+  if (!org?.org) return [];
+  return org.devices.filter((d) => d.id !== org.me?.deviceId).map((d) => ({ device: d, label: deviceLabel(org, d), projects: dispatchableProjects(org, d) })).filter((g) => g.projects.length > 0);
+}
 // 任务所在的设备上有哪些 agent：本机的任务就是本机的
 export function useAgentsFor(taskId: string): AgentInfo[] {
   const local = useStore((s) => s.agents);

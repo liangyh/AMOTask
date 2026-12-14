@@ -4,7 +4,7 @@ import { host, keyHint } from './host';
 import { t, tr } from './i18n';
 import { remember } from './prefs';
 import { addProject, pickProjectFolder } from './Shell';
-import { useStore, useTilde } from './store';
+import { deviceLabel, dispatchableProjects, useStore, useTilde } from './store';
 import { Button, Dialog, Icon, Mono, Popup, order } from './ui';
 
 // 新任务对话框。样子照设计稿（board.mjs 的 dialog），内容按后来定的两条（docs/decisions.md D9、D10）：
@@ -27,19 +27,21 @@ export function NewTask() {
   const org = useStore((s) => s.org);
   const deviceFilter = useStore((s) => s.deviceFilter);
   const others = org?.org ? org.devices.filter((d) => d.id !== org.me?.deviceId) : [];
-  const [deviceId, setDeviceId] = useState(() => (others.some((d) => d.id === deviceFilter) ? deviceFilter : ''));
+  // 看板正在看某台设备、或者别的设备上的某个项目时，预先选那台设备
+  const [deviceId, setDeviceId] = useState(() => (others.some((d) => d.id === deviceFilter) ? deviceFilter : (others.find((d) => d.projects.some((p) => p.id === projectFilter))?.id ?? '')));
   const remote = others.find((d) => d.id === deviceId);
   const agents = remote ? remote.agents : localAgents;
   const usable = agents.filter((a) => a.installed);
   const localList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
-  const projectList: { id: string; name: string; isGit: boolean; path?: string; defaultAgent?: string }[] = remote ? remote.projects : localList;
+  const projectList: { id: string; name: string; isGit: boolean; path?: string; defaultAgent?: string }[] = remote ? dispatchableProjects(org, remote) : localList;
+  const remoteLabel = deviceLabel(org, remote);
   // 那台设备的主人让不让我派：不让的话照样能选它，但建之前就说清楚
   const mineToo = remote?.memberId === org?.me?.memberId;
   const denied = !!remote && !mineToo && (remote.policy.dispatch === 'owner' || (remote.policy.dispatch === 'members' && !remote.policy.members.includes(org?.me?.memberId ?? '')));
 
   const [title, setTitle] = useState('');
   // 看板正在看某个项目时，就预先选它；不然沿用上次选的项目
-  const [projectId, setProjectId] = useState(() => (remote ? (remote.projects[0]?.id ?? '') : projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? '')));
+  const [projectId, setProjectId] = useState(() => (remote ? (projectList.find((p) => p.id === projectFilter)?.id ?? projectList[0]?.id ?? '') : projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? '')));
   // agent 的显示值每次现算（agent 列表后到时也能选上）：这次对话框里人选的 → 项目设置里的默认 → 设置里的默认（人上次选的）→ 第一个装好的
   const [pickedHere, setAgent] = useState('');
   const projectAgent = remote ? undefined : usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
@@ -59,7 +61,7 @@ export function NewTask() {
   const chooseDevice = (id: string) => {
     const d = others.find((x) => x.id === id);
     setDeviceId(d ? id : '');
-    setProjectId(d ? (d.projects[0]?.id ?? '') : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? ''));
+    setProjectId(d ? (dispatchableProjects(org, d)[0]?.id ?? '') : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? ''));
     setAgent('');
     setMode('');
     setModeMissing(false);
@@ -201,13 +203,13 @@ export function NewTask() {
               label={t('newTask.device')}
               value={deviceId}
               onChange={chooseDevice}
-              options={[{ value: '', label: t('newTask.deviceLocal') }, ...others.map((d) => ({ value: d.id, label: d.online ? d.name : t('newTask.deviceOffline', { name: d.name }) }))]}
+              options={[{ value: '', label: t('newTask.deviceLocal') }, ...others.map((d) => ({ value: d.id, label: d.online ? deviceLabel(org, d) : t('newTask.deviceOffline', { name: deviceLabel(org, d) }) }))]}
             />
             {remote && (
               <span className={`text-[length:var(--fs2)] ${denied ? 'text-red' : 'text-fg3'}`}>
                 {denied
-                  ? t('newTask.remoteDenied', { device: remote.name })
-                  : [t('newTask.remoteNote', { device: remote.name }), remote.online ? '' : t('newTask.remoteOffline'), !mineToo && remote.policy.accept === 'manual' ? t('newTask.remoteManual') : ''].filter(Boolean).join('')}
+                  ? t('newTask.remoteDenied', { device: remoteLabel })
+                  : [t('newTask.remoteNote', { device: remoteLabel }), remote.online ? '' : t('newTask.remoteOffline'), !mineToo && remote.policy.accept === 'manual' ? t('newTask.remoteManual') : ''].filter(Boolean).join('')}
               </span>
             )}
           </div>

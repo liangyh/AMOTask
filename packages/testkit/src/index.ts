@@ -35,7 +35,7 @@ export async function createTestHost(opts: { dataDir?: string; keepData?: boolea
       // 测试里默认当作没装 gh
       gh: opts.gh ?? (async () => { throw Object.assign(new Error('没装 gh'), { code: 'ENOENT' }); }),
       // 组网只在回环地址上进行，端口随便找，不在局域网里广播
-      org: { lan: false, hubPort: 0, discoveryPort: false, retryMs: [100, 200, 400] },
+      org: { lan: false, hubPort: 0, discoveryPort: false, retryMs: [100, 200, 400], pollMs: 60 },
     });
     const client = new HostClient({ url: host.url, token: host.token }, 'cli');
     off = client.subscribe(events.at(-1)?.seq ?? 0, (e) => {

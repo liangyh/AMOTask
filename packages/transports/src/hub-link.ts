@@ -3,9 +3,9 @@ import { networkInterfaces } from 'node:os';
 import WebSocket from 'ws';
 import {
   DISCOVERY_PORT, DISCOVER_QUERY, LINK_PATH, LINK_VERSION, newId,
-  type DiscoverReply, type DiscoveredOrg, type HubMethods, type JoinRequest, type JoinResult, type LinkMessage,
+  type ApplyResult, type DiscoverReply, type DiscoveredOrg, type HubMethods, type JoinRequest, type LinkMessage,
 } from '@amotask/protocol';
-import { SrpClient, joinChannel, linkChannel, newEphemeral, newNonce, normalizeCode, signTranscript, verifyTranscript, type Channel, type LinkTranscript } from '@amotask/protocol/node';
+import { linkChannel, newEphemeral, newNonce, signTranscript, verifyTranscript, type Channel, type LinkTranscript } from '@amotask/protocol/node';
 
 // 设备连 Hub（组织的主机）的这一头：由设备主动连出去，握手、加密、断线重连、请求和应答的配对都在这里。
 // 它不含业务规则：Hub 让这台设备做什么（onRequest）、通知了什么（onNotice），都交给 org 模块处理。
@@ -158,19 +158,18 @@ export function connectHub(opts: HubLinkOptions): HubLink {
   };
 }
 
-// 凭邀请码加入组织。邀请码不会发出去：两边各自用它算，算出同一个密钥才说明对面也知道邀请码（就是发邀请的那台主机），
-// 之后在这个密钥的保护下登记这台设备、拿到主机的公钥
-export function joinHub(o: { address: string; code: string; request: JoinRequest }): Promise<JoinResult> {
+// 申请加入组织，或者问申请的结果（同一台设备重复发就是问结果，request.cancel 是撤回）。
+// 这台设备还不认识主机：握手时主机亮出公钥并用它签名，这里验签名、把公钥交回去（org 模块记下来，之后每次连接都核对）；
+// hubKey 给了的话（已经申请过，来问结果）就必须是同一把，不然不继续。申请的内容在加密的信道里发
+export function applyHub(o: { address: string; identity: { publicKey: string; privateKey: string }; request: JoinRequest; hubKey?: string }): Promise<ApplyResult> {
   return new Promise((resolve, reject) => {
-    const code = normalizeCode(o.code);
-    if (code.length !== 8) return reject(new LinkError('bad_code', '邀请码是 8 位的字母和数字，看看是不是输错或少输了'));
-    const srp = new SrpClient(code);
     const sock = new WebSocket(`ws://${o.address}${LINK_PATH}`, { handshakeTimeout: 8000, maxPayload: MAX_FRAME });
+    const eph = newEphemeral();
+    const nonce = newNonce();
     let done = false;
-    let step: ReturnType<SrpClient['finish']> | null = null;
-    let B = '';
+    let pending: Channel | null = null;
     let chan: Channel | null = null;
-    const end = (e: LinkError | null, r?: JoinResult) => {
+    const end = (e: LinkError | null, r?: ApplyResult) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
@@ -179,46 +178,52 @@ export function joinHub(o: { address: string; code: string; request: JoinRequest
       else resolve(r!);
     };
     const timer = setTimeout(() => end(new LinkError('timeout', `主机 ${o.address} 没有应答`)), 20_000);
-    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', v: LINK_VERSION, mode: 'join', slot: code[0], A: srp.A })));
+    sock.on('open', () => sock.send(JSON.stringify({ t: 'hello', v: LINK_VERSION, mode: 'apply', publicKey: o.identity.publicKey, eph: eph.publicKey, nonce })));
     sock.on('message', (data, isBinary) => {
       try {
         if (isBinary) {
           if (!chan) return;
-          const msg = JSON.parse(chan.open(toBuffer(data))) as { t: string; code?: string; message?: string } & JoinResult;
-          if (msg.t === 'joined') return end(null, { org: msg.org, member: msg.member, deviceId: msg.deviceId, hubKey: msg.hubKey });
-          return end(new LinkError(msg.code ?? 'join_failed', msg.message ?? '主机没有接受这次加入'));
+          const msg = JSON.parse(chan.open(toBuffer(data))) as { t: string; code?: string; message?: string } & ApplyResult;
+          if (msg.t !== 'result') return end(new LinkError(msg.code ?? 'join_failed', msg.message ?? '主机没有接受这次申请'));
+          const { t: _t, ...result } = msg;
+          return end(null, result as ApplyResult);
         }
         const msg = JSON.parse(String(data)) as Record<string, string>;
         if (msg.t === 'error') return end(new LinkError(String(msg.code), String(msg.message)));
-        if (msg.t === 'srp' && !step) {
-          B = String(msg.B);
-          step = srp.finish(String(msg.salt), B);
-          return sock.send(JSON.stringify({ t: 'proof', M1: step.M1 }));
+        if (msg.t === 'hello' && !pending) {
+          const hubKey = String(msg.key);
+          const t: LinkTranscript = { deviceId: `apply:${o.identity.publicKey}`, clientEph: eph.publicKey, clientNonce: nonce, hubEph: String(msg.eph), hubNonce: String(msg.nonce) };
+          if (o.hubKey && o.hubKey !== hubKey) return end(new LinkError('bad_hub', '应答的不是当初申请的那台主机（身份对不上），没有继续'));
+          if (!verifyTranscript(hubKey, 'hub', t, String(msg.sig))) return end(new LinkError('bad_hub', '主机的身份验证没有通过，没有继续'));
+          pending = linkChannel(eph.secret(t.hubEph), t, 'client');
+          return sock.send(JSON.stringify({ t: 'auth', sig: signTranscript(o.identity.privateKey, 'device', t) }));
         }
-        if (msg.t === 'proof' && step && !chan) {
-          if (!step.check(String(msg.M2))) return end(new LinkError('bad_hub', '对面不知道这个邀请码，不是发邀请的那台主机，没有继续'));
-          chan = joinChannel(step.key, srp.A, B, 'client');
+        if (msg.t === 'ready' && pending && !chan) {
+          chan = pending;
           sock.send(chan.seal(JSON.stringify(o.request)));
         }
       } catch (e) {
         end(new LinkError('bad_hub', e instanceof Error ? e.message : String(e)));
       }
     });
-    sock.on('error', (e) => end(new LinkError('unreachable', `连不上主机 ${o.address}：${e.message}。确认地址没填错、两台电脑在同一个网络里，主机上的 AMOTask 开着`)));
+    sock.on('error', (e) => end(new LinkError('unreachable', `连不上主机 ${o.address}：${e.message}。确认地址没填错、这台电脑能访问到主机，主机上的 AMOTask 开着`)));
     sock.on('close', () => end(new LinkError('unreachable', '主机中途断开了，再试一次')));
   });
 }
 
 // 在局域网里找组织：往广播地址（和本机）发一个 UDP 包，创建了组织的设备会应答。等一小会儿，把收到的都列出来。
-// 公司网络常常不让广播，找不到时界面上可以手动填主机地址
-export function discoverHubs(o: { port?: number; targets?: string[]; timeoutMs?: number; lan?: boolean } = {}): Promise<DiscoveredOrg[]> {
+// 广播过不了路由器，所以 deep 时再把附近的网段挨个地址问一遍（见 sweepTargets），这样同一个局域网里别的网段上的组织也找得到。
+// 网络不让这个端口通过时还是找不到，界面上可以手动填主机地址
+export function discoverHubs(o: { port?: number; targets?: string[]; timeoutMs?: number; lan?: boolean; deep?: boolean } = {}): Promise<DiscoveredOrg[]> {
   return new Promise((resolve) => {
     const found = new Map<string, DiscoveredOrg>();
     const sock = createSocket({ type: 'udp4', reuseAddr: true });
     let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const finish = () => {
       if (done) return;
       done = true;
+      if (timer) clearTimeout(timer);
       try {
         sock.close();
       } catch { /* 没绑上 */ }
@@ -229,7 +234,7 @@ export function discoverHubs(o: { port?: number; targets?: string[]; timeoutMs?:
       try {
         const r = JSON.parse(data.toString('utf8')) as DiscoverReply;
         if (r.amotask !== 'hub' || r.v !== LINK_VERSION || typeof r.orgId !== 'string' || found.has(r.orgId)) return;
-        found.set(r.orgId, { orgId: r.orgId, orgName: String(r.orgName), hostName: String(r.hostName), members: Number(r.members) || 0, address: `${from.address}:${Number(r.port)}` });
+        found.set(r.orgId, { orgId: r.orgId, orgName: String(r.orgName), ownerName: String(r.ownerName ?? ''), hostName: String(r.hostName), members: Number(r.members) || 0, address: `${from.address}:${Number(r.port)}` });
       } catch { /* 不是给我们的 */ }
     });
     const lan = o.lan !== false;
@@ -240,11 +245,31 @@ export function discoverHubs(o: { port?: number; targets?: string[]; timeoutMs?:
         } catch { /* 有的系统不让 */ }
       }
       const query = Buffer.from(JSON.stringify(DISCOVER_QUERY));
-      for (const target of o.targets ?? ['127.0.0.1', ...(lan ? broadcastAddresses() : [])]) sock.send(query, o.port ?? DISCOVERY_PORT, target, () => {});
-      setTimeout(finish, o.timeoutMs ?? 1200);
+      const port = o.port ?? DISCOVERY_PORT;
+      const send = (target: string) => {
+        try {
+          sock.send(query, port, target, () => {});
+        } catch { /* 已经关了 */ }
+      };
+      for (const target of o.targets ?? ['127.0.0.1', ...(lan ? broadcastAddresses() : [])]) send(target);
+      const wait = o.timeoutMs ?? 1200;
+      const sweep = o.deep && lan && !o.targets ? sweepTargets() : [];
+      if (!sweep.length) return void (timer = setTimeout(finish, wait));
+      // 一次发太多系统会丢包：每 15 毫秒发一小批，六万多个地址两秒左右发完，发完再等应答
+      let i = 0;
+      const step = () => {
+        if (done) return;
+        for (const end = Math.min(i + SWEEP_BATCH, sweep.length); i < end; i++) send(sweep[i]!);
+        timer = i < sweep.length ? setTimeout(step, 15) : setTimeout(finish, wait);
+      };
+      step();
     });
   });
 }
+
+const SWEEP_BATCH = 512;
+const SWEEP_MAX = 3 * 65_536; // 最多问这么多个地址（三块网卡各一个 /16）
+type Nic = { address: string; netmask: string; family: string | number; internal: boolean };
 
 // 每块网卡所在网段的广播地址
 function broadcastAddresses(): string[] {
@@ -258,4 +283,29 @@ function broadcastAddresses(): string[] {
     }
   }
   return [...out];
+}
+
+// 跨网段找组织时挨个问的地址：这台电脑每个内网地址所在的 /16（比如本机是 192.168.3.25，就问 192.168.0.1 到 192.168.255.254）。
+// 公司和家里的局域网，各个网段通常就差在第三段上。只问内网地址（10.x、172.16–31.x、192.168.x），不往公网发；
+// VPN、虚拟网卡那一类的网卡不算（它们那头不是这个局域网）。本机所在的 /24 排在最前面，近的先问到
+export function sweepTargets(nics: Record<string, Nic[] | undefined> = networkInterfaces()): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const [name, list] of Object.entries(nics)) {
+    if (/^(utun|tun|tap|ppp|ipsec|wg|tailscale|zt|docker|veth|br-|vmnet|vEthernet|bridge)/i.test(name)) continue;
+    for (const a of list ?? []) {
+      if ((a.family !== 'IPv4' && a.family !== 4) || a.internal) continue;
+      const [p, q, r] = a.address.split('.').map(Number) as [number, number, number, number];
+      const isPrivate = p === 10 || (p === 172 && q >= 16 && q <= 31) || (p === 192 && q === 168);
+      if (!isPrivate || seen.has(`${p}.${q}`)) continue;
+      seen.add(`${p}.${q}`);
+      for (const third of [r, ...Array.from({ length: 256 }, (_, i) => i).filter((i) => i !== r)]) {
+        for (let host = 1; host < 255; host++) {
+          const ip = `${p}.${q}.${third}.${host}`;
+          if (ip !== a.address) out.push(ip);
+        }
+      }
+    }
+  }
+  return out.slice(0, SWEEP_MAX);
 }

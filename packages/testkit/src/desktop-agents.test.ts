@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'vitest';
-import { compareVersions, findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, parseClaudeAuthStatus, runInTerminal, shellPath } from '@amotask/agent-adapters';
+import { compareVersions, findDesktopClaude, findDesktopCodex, findWindowsDesktopClaude, findWindowsDesktopCodex, isThirdPartyClaude, parseClaudeAuthStatus, runInTerminal, shellPath } from '@amotask/agent-adapters';
 
 // 只装了桌面版的电脑：Claude 桌面版和 ChatGPT 桌面版里各自带着完整的命令行程序。
 // 照它们在 macOS 上的目录结构，在临时目录里摆一份空文件，看适配器能不能找到对的那个。
@@ -113,6 +113,36 @@ test('Windows 上 Claude 桌面版自带的 Claude Code：在 Claude-Data 的包
   at(msix, '2.1.400', 'ddd', false); // 还没下载校验完
   mkdirSync(join(msix, '2.1.500', 'eee'), { recursive: true }); // 目录在，程序还没放进去
   expect(findWindowsDesktopClaude(env)).toBe(newest);
+});
+
+test('走 API 网关（第三方推理）的 Claude 桌面版：数据在 Claude-3p 里，自带的 Claude Code 也要找得到', () => {
+  const at = (base: string, version: string) => {
+    touch(join(base, version, 'h1', 'claude.exe'));
+    touch(join(base, version, 'h1', '.verified'));
+    return join(base, version, 'h1', 'claude.exe');
+  };
+  // Windows：%LOCALAPPDATA%\\Claude-3p\\claude-code
+  const env = { LOCALAPPDATA: join(root, 'Local'), APPDATA: join(root, 'Roaming') };
+  const direct = at(join(env.LOCALAPPDATA, 'Claude-3p', 'claude-code'), '2.1.300');
+  expect(findWindowsDesktopClaude(env)).toBe(direct);
+  expect(isThirdPartyClaude(direct)).toBe(true);
+  // MSIX 装的被系统挪进包自己的目录；早先的版本在 %APPDATA%\\Claude-3p
+  const packaged = at(join(env.LOCALAPPDATA, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Local', 'Claude-3p', 'claude-code'), '2.1.310');
+  expect(findWindowsDesktopClaude(env)).toBe(packaged);
+  const roaming = at(join(env.APPDATA, 'Claude-3p', 'claude-code'), '2.1.320');
+  expect(findWindowsDesktopClaude(env)).toBe(roaming);
+  // 别的应用的包目录不看
+  at(join(env.LOCALAPPDATA, 'Packages', 'Other_abc', 'LocalCache', 'Local', 'Claude-3p', 'claude-code'), '9.9.9');
+  expect(findWindowsDesktopClaude(env)).toBe(roaming);
+  // 用账号登录的桌面版带的那份不算第三方推理的
+  expect(isThirdPartyClaude(join(env.LOCALAPPDATA, 'Claude-Data', 'claude_pzs8sxrjxfjjc', 'claude-code', '2.1.325', 'h', 'claude.exe'))).toBe(false);
+
+  // macOS：~/Library/Application Support/Claude-3p/claude-code
+  const dir = join(root, 'Library', 'Application Support', 'Claude-3p', 'claude-code', '2.1.300', 'h1');
+  touch(join(dir, 'claude.app', 'Contents', 'MacOS', 'claude'));
+  touch(join(dir, '.verified'));
+  expect(findDesktopClaude(root)).toBe(join(dir, 'claude.app', 'Contents', 'MacOS', 'claude'));
+  expect(isThirdPartyClaude(findDesktopClaude(root)!)).toBe(true);
 });
 
 test('Windows 上 Codex 桌面版自带的 Codex：%LOCALAPPDATA%\\OpenAI\\Codex\\bin 下挑版本号最新的那份，不看修改时间', () => {
