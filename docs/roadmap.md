@@ -101,7 +101,7 @@
 - [x] 换个 agent 接着做（2026-12-14，精简版，见[决策记录](decisions.md) D22）：在输入框下面的 agent 下拉（或「更多操作」）里换成另一个装好的 agent，在同一个工作区里接着做；交接的话自动写好（原始需求、改过的文件、怎么看已经做了什么），可以改了再发；旧的 agent 停掉，对话接着往下显示，中间写明从哪里换了谁。还没开始的任务只换 agent
 - [x] 修了几个用起来会碰到的小缺口（2026-12-14）：直接在项目目录里干活时，「改动」只算任务开始之后的，开始前就有的未提交改动不算；agent 起草的提交信息存在 Host 里，刷新页面后还在；托盘面板里能直接回答单选的提问；被移除的项目在任务上写明「项目已移除」
 - [x] Windows 验证时发现的两个问题（2026-12-14）：新任务标题框里按 Ctrl+Enter（mac 上 ⌘↩）会建出两个任务，原因是按键冒泡到外层又建了一次；终端标签页和 setup 脚本在中文 Windows 上输出乱码，原因是 cmd 按系统代码页（GBK）输出、Host 按 UTF-8 解码，现在按行判断，合法 UTF-8 按 UTF-8 解，否则按系统代码页解
-- [x] 只装了桌面版也能用（2026-12-14，先做 macOS）：找不到命令行版时，用 Claude 桌面版自带的 Claude Code（`~/Library/Application Support/Claude/claude-code/` 下最新的、校验过的那份）和 ChatGPT 桌面版自带的 Codex（`ChatGPT.app` 里的 `codex-cli`，按包里 `codex-package.json` 写的入口）；装了命令行版的仍然优先用命令行版。Claude 的登录状态改成问 `claude auth status`（老版本没有这个命令时还看配置文件）；用的是桌面版自带的程序又没登录时，提示里给出能直接粘贴进终端的完整命令。Windows 上桌面版带的程序在哪还没看
+- [x] 只装了桌面版也能用（2026-12-14，macOS 和 Windows）：找不到命令行版时，用 Claude 桌面版自带的 Claude Code（`~/Library/Application Support/Claude/claude-code/` 下最新的、校验过的那份）和 ChatGPT 桌面版自带的 Codex（`ChatGPT.app` 里的 `codex-cli`，按包里 `codex-package.json` 写的入口）；装了命令行版的仍然优先用命令行版。Claude 的登录状态改成问 `claude auth status`（老版本没有这个命令时还看配置文件）；用的是桌面版自带的程序又没登录时，提示里给出能直接粘贴进终端的完整命令。Windows 上：Claude 桌面版自带的在 `%LOCALAPPDATA%\Claude-Data\<包名>\claude-code\<版本>\<哈希>\claude.exe`（早先的版本在 `%APPDATA%\Claude\claude-code`），Codex 桌面版会把自带的 `codex.exe` 拷到 `%LOCALAPPDATA%\OpenAI\Codex\bin\<哈希>\`，取最近更新的那份；顺带补上官方安装脚本装的 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin`。`claude auth status` 在 Windows 上把账号登录报成 `oauth_token`，也算订阅；登录提示里的完整命令按 PowerShell 写
 - [x] 和设计稿对齐的几处：任务编号和看得懂的分支名、路径缩成 `~`、对话里显示在用的模型、收尾时删除远端分支、搜索也搜会话内容、mac 侧栏也有「设置」；设置里 Git 和 gh 挪到「通用」的「这台电脑上的工具」，Agent 分页只列 agent
 
 还没做：

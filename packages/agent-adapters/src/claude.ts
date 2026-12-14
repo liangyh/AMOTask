@@ -27,23 +27,41 @@ export function findClaude(explicit?: string): string | null {
   ];
   const candidates = [explicit, process.env.CLAUDE_CODE_EXECUTABLE, ...dirs.flatMap((d) => names.map((n) => join(d, n)))];
   // 命令行版优先；都没有时，用 Claude 桌面版自带的那一份（只装了桌面版的电脑）
-  return candidates.find((c): c is string => !!c && existsSync(c)) ?? (process.platform === 'darwin' ? findDesktopClaude(home) : null);
+  return candidates.find((c): c is string => !!c && existsSync(c)) ?? desktopClaude();
 }
 
-// macOS 上 Claude 桌面版自带的 Claude Code：
-// ~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude
+// 这台电脑上 Claude 桌面版自带的 Claude Code，没有给 null
+const desktopClaude = () => (process.platform === 'darwin' ? findDesktopClaude() : process.platform === 'win32' ? findWindowsDesktopClaude() : null);
+
+// Claude 桌面版把自带的 Claude Code 放在 <root>/<版本>/<哈希>/ 下面，exe 是程序在这个目录里的相对路径。
 // 这是桌面版内部的安装结构，没有公开承诺过，以后可能会变。桌面版更新后会删掉旧版本，所以每次都重新找，挑最新的；
 // 下载校验完的目录里有 .verified，优先用这种，没下载完的不要拿来跑
-export function findDesktopClaude(home = homedir()): string | null {
-  const root = join(home, 'Library', 'Application Support', 'Claude', 'claude-code');
-  const found = subdirs(root).flatMap((version) =>
-    subdirs(join(root, version)).map((hash) => {
-      const dir = join(root, version, hash);
-      return { version, verified: existsSync(join(dir, '.verified')), exe: join(dir, 'claude.app', 'Contents', 'MacOS', 'claude') };
-    }),
+function newestDesktopClaude(roots: string[], exe: string): string | null {
+  const found = roots.flatMap((root) =>
+    subdirs(root).flatMap((version) =>
+      subdirs(join(root, version)).map((hash) => {
+        const dir = join(root, version, hash);
+        return { version, verified: existsSync(join(dir, '.verified')), exe: join(dir, exe) };
+      }),
+    ),
   ).filter((c) => existsSync(c.exe));
   found.sort((a, b) => Number(b.verified) - Number(a.verified) || compareVersions(b.version, a.version));
   return found[0]?.exe ?? null;
+}
+
+// macOS：~/Library/Application Support/Claude/claude-code/<版本>/<哈希>/claude.app/Contents/MacOS/claude
+export function findDesktopClaude(home = homedir()): string | null {
+  return newestDesktopClaude([join(home, 'Library', 'Application Support', 'Claude', 'claude-code')], join('claude.app', 'Contents', 'MacOS', 'claude'));
+}
+
+// Windows：%LOCALAPPDATA%\Claude-Data\<包名>\claude-code\<版本>\<哈希>\claude.exe（从应用商店或 MSIX 装的桌面版，
+// 包名形如 claude_pzs8sxrjxfjjc）。早先不是 MSIX 的桌面版，数据在 %APPDATA%\Claude 里，也看一下那里的 claude-code
+export function findWindowsDesktopClaude(env: { LOCALAPPDATA?: string; APPDATA?: string } = process.env): string | null {
+  const roots = [
+    ...(env.LOCALAPPDATA ? subdirs(join(env.LOCALAPPDATA, 'Claude-Data')).map((pkg) => join(env.LOCALAPPDATA!, 'Claude-Data', pkg, 'claude-code')) : []),
+    ...(env.APPDATA ? [join(env.APPDATA, 'Claude', 'claude-code')] : []),
+  ];
+  return newestDesktopClaude(roots, 'claude.exe');
 }
 
 // `claude auth status` 的输出（JSON）→ 登录方式。看不懂（老版本没有这个命令）给 undefined，由调用方退回去看配置文件
@@ -56,7 +74,8 @@ export function parseClaudeAuthStatus(out: string): 'subscription' | 'apiKey' | 
   }
   if (typeof s.loggedIn !== 'boolean') return undefined;
   if (!s.loggedIn) return 'none';
-  return s.authMethod === 'claude.ai' ? 'subscription' : 'apiKey';
+  // oauth_token 也是账号登录（订阅），不是 API key：Windows 上 2.1.325、2.1.346 用 claude.ai 账号登录后给的就是它
+  return s.authMethod === 'claude.ai' || s.authMethod === 'oauth_token' ? 'subscription' : 'apiKey';
 }
 
 const authStatus = (exe: string) =>
@@ -227,7 +246,7 @@ export function createClaudeAdapter(opts: { executable?: string } = {}): AgentAd
       const config = claudeConfig();
       const login = parseClaudeAuthStatus(status)
         ?? (config?.oauthAccount ? 'subscription' : process.env.ANTHROPIC_API_KEY ? 'apiKey' : config ? 'none' : undefined);
-      const desktop = exe === findDesktopClaude();
+      const desktop = exe === desktopClaude();
       // 没登录时 detail 说清楚怎么登录，界面直接显示它。用的是桌面版自带的程序时，终端里没有 claude 这个命令，给完整路径
       const howToLogin = desktop ? `在终端里运行 ${shellPath(exe)} auth login 登录一次，再重启 AMOTask` : '在终端里运行 claude 登录一次，再重启 AMOTask';
       const source = desktop ? `Claude 桌面版自带的 Claude Code（${exe}）` : `本机的 Claude Code（${exe}）`;

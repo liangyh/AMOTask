@@ -47,8 +47,10 @@ export function compareVersions(a: string, b: string): number {
   return 0;
 }
 
-// 在 macOS 和 Linux 的终端里能直接粘贴的路径：有空格（比如 Application Support）或别的特殊字符就加单引号
-export const shellPath = (p: string) => (/^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`);
+// 在终端里能直接粘贴、当命令运行的路径。macOS 和 Linux：有空格（比如 Application Support）或别的特殊字符就加单引号。
+// Windows 按 PowerShell（Windows 终端默认的）写：加了引号的路径要在前面放 & 才会被当成命令
+export const shellPath = (p: string, platform = process.platform) =>
+  platform === 'win32' ? `& '${p.replace(/'/g, `''`)}'` : /^[\w./-]+$/.test(p) ? p : `'${p.replace(/'/g, `'\\''`)}'`;
 
 // 列出目录里的子目录名，读不到给空
 export function subdirs(dir: string): string[] {

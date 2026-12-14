@@ -5,7 +5,7 @@
 ## 装之前
 
 - **git**：mac 上没装的话，第一次在终端里运行 `git` 会提示安装；Windows 从 [git-scm.com](https://git-scm.com) 装。
-- **至少一个 agent**：[Claude Code](https://docs.claude.com/en/docs/claude-code) 或 [Codex](https://developers.openai.com/codex)。装好后在终端里登录一次（`claude` 或 `codex login`）。在 Mac 上，只装了 Claude 桌面版或 ChatGPT 桌面版（带 Codex）也行，AMOTask 会用它们自带的那一份；没登录的话，设置页的 Agent 分页会写明怎么登录。
+- **至少一个 agent**：[Claude Code](https://docs.claude.com/en/docs/claude-code) 或 [Codex](https://developers.openai.com/codex)。装好后在终端里登录一次（`claude` 或 `codex login`）。只装了桌面版也行：Mac 上的 Claude 桌面版、ChatGPT 桌面版（带 Codex），Windows 上的 Claude 桌面版、Codex 桌面版，AMOTask 会用它们自带的那一份；没登录的话，设置页的 Agent 分页会写明怎么登录。
 - 不需要注册、登录 AMOTask，也不需要部署服务器。
 
 ## 下载
