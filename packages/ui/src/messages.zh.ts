@@ -241,6 +241,7 @@ export const zh = {
   'composer.imageTooBig': '图片太大了，一张最多 5MB',
   'composer.mode': '权限怎么给',
   'composer.effort': '思考强度',
+  'composer.agent': '用哪个 agent',
   'task.switchAgent': '换个 agent 接着做…',
   'task.switchAgentNotStarted': '换成别的 agent…',
   'task.switchedTo': '从这里开始换成 {agent} 接着做',

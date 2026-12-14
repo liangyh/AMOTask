@@ -344,7 +344,8 @@ const modelLabel = (id: string, list: ModelOption[] | undefined) => {
 // 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示；模型列表还没取到时也先不显示
 // 权限模式的名字和说明由 agent 的适配器给，各家不一样
 type Choice = { id: string; label: string; description: string };
-export interface Tuning { models: { value: string; label: string; group?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
+// agents 不止一个、而且现在能换时才显示 agent 下拉
+export interface Tuning { agents: { value: string; label: string }[]; agent: string; onAgent(v: string): void; models: { value: string; label: string; group?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false }: {
@@ -463,8 +464,11 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
               <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }} />
             </>
           )}
+          {tuning && tuning.agents.length > 1 && !closed && (
+            <Popup small icon="spark" label={t('composer.agent')} value={tuning.agent} onChange={tuning.onAgent} options={tuning.agents} />
+          )}
           {tuning && tuning.models.length > 1 && !closed && (
-            <Popup small icon="spark" label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
+            <Popup small label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
           )}
           {tuning && tuning.modes.length > 1 && !closed && (
             <Popup small icon="shield" label={t('composer.mode')} title={tuning.modes.find((m) => m.id === tuning.mode)?.description} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m.id, label: m.label }))} />
@@ -640,6 +644,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
     ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.main ? {} : { group: t('model.older') }) })),
     ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
   ];
+  const switchNow = async (agent: string) => {
+    const r = await (await host()).command('run.switchAgent', { taskId, agent });
+    setTuneError(r.ok ? null : r.message);
+    if (!r.ok) return;
+    setStartModel('');
+    setStartMode('');
+    setStartEffort('');
+  };
   const configure = async (change: { model?: string; permissionMode?: string; effort?: string }) => {
     if (!session) return;
     const r = await (await host()).command('session.configure', { sessionId: session.id, ...change });
@@ -651,7 +663,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const sections = useMemo(() => (sessions ?? []).map((x) => ({ session: x, items: sortItems(allItems[x.id]) })), [sessions, allItems]);
   const items = useMemo(() => sections.at(-1)?.items ?? [], [sections]);
   const total = sections.reduce((n, x) => n + x.items.length, 0);
-  const [switching, setSwitching] = useState(false);
+  const [switching, setSwitching] = useState<string | null>(null); // 要换成的 agent；空字符串是还没选
   const end = useRef<HTMLDivElement>(null);
   const last = items.at(-1);
   // 有新内容时滚到底
@@ -731,7 +743,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
               { label: t('task.openFolder'), icon: 'folder', disabled: !workspace, onSelect: () => void openIn('folder') },
               { label: t('task.openTerminal'), icon: 'terminal', disabled: !workspace, onSelect: () => void openIn('terminal') },
               ...(task.projectId ? [{ label: t('task.projectSettings'), icon: 'gear' as const, onSelect: () => useStore.getState().setProjectSettings(task.projectId!) }] : []),
-              { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark', disabled: !canSwitch, onSelect: () => setSwitching(true) },
+              { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark', disabled: !canSwitch, onSelect: () => setSwitching('') },
               'sep',
               ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.archive', { taskId }))() }] : []),
               ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
@@ -846,6 +858,14 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 canAttach={agentInfo?.images}
                 preparing={task.status === 'preparing'}
                 tuning={{
+                  // 现在能换时才给其他 agent；还没开始的直接换（不发任何东西），开始了的弹出交接框确认
+                  agents: canSwitch ? agents.filter((a) => a.installed || a.id === task.agent).map((a) => ({ value: a.id, label: a.label })) : [],
+                  agent: task.agent,
+                  onAgent: (v) => {
+                    if (v === task.agent) return;
+                    if (notStarted) return void switchNow(v);
+                    setSwitching(v);
+                  },
                   models: modelOptions,
                   modes,
                   model: currentModel,
@@ -862,7 +882,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
           </div>
         </>
       )}
-      {switching && <SwitchAgent task={task} workspace={workspace} changes={changes} fromLabel={agentLabel} notStarted={notStarted} running={task.status === 'running' || task.status === 'needs_input'} onClose={() => setSwitching(false)} />}
+      {switching !== null && <SwitchAgent task={task} workspace={workspace} changes={changes} fromLabel={agentLabel} notStarted={notStarted} running={task.status === 'running' || task.status === 'needs_input'} initialTo={switching} onClose={() => setSwitching(null)} />}
       {cancelling && <CancelTask task={task} onClose={() => setCancelling(false)} />}
     </>
   );
@@ -871,12 +891,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
 // ---------- 换个 agent 接着做（D22）----------
 // 新的 agent 看不到前面的对话：交接的话自动写好（原始需求、改过哪些文件、怎么看已经做了什么），人可以改了再发。
 // 还没开始的任务只是换一个 agent，不发任何东西
-function SwitchAgent({ task, workspace, changes, fromLabel, notStarted, running, onClose }: {
-  task: Task; workspace: Workspace | null; changes: Changes | null; fromLabel: string; notStarted: boolean; running: boolean; onClose(): void;
+function SwitchAgent({ task, workspace, changes, fromLabel, notStarted, running, initialTo = '', onClose }: {
+  task: Task; workspace: Workspace | null; changes: Changes | null; fromLabel: string; notStarted: boolean; running: boolean; initialTo?: string; onClose(): void;
 }) {
   const agents = useStore((s) => s.agents);
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
-  const [to, setTo] = useState(others[0]?.id ?? '');
+  const [to, setTo] = useState(others.some((a) => a.id === initialTo) ? initialTo : (others[0]?.id ?? ''));
   const toLabel = others.find((a) => a.id === to)?.label ?? to;
   const handoff = () => {
     const need = task.need || task.title;
