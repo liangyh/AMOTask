@@ -6,3 +6,4 @@ release/
 *.log
 .DS_Store
 .data-test2/
+.claude/settings.local.json
