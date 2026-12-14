@@ -155,7 +155,11 @@ export function NewTask() {
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
               // 输入法正在选字时的回车不算
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) void create();
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              // 不往外冒泡：外层 div 也接 Ctrl+Enter，冒上去会再建一个任务
+              e.preventDefault();
+              e.stopPropagation();
+              void create();
             }}
             className="block h-[calc(var(--ctrl-h)+8px)] w-full rounded-ctrl border border-accent-fg bg-field px-2.5 text-fg outline-0"
           />

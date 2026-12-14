@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import { CommandError, cleanOutput, killTree, migrate, spawnShell, type Kernel, type Module } from '@amotask/kernel';
+import { CommandError, cleanOutput, killTree, migrate, outputDecoder, spawnShell, type Kernel, type Module } from '@amotask/kernel';
 import type { ChangedFile, PrepStep, Workspace } from '@amotask/protocol';
 
 // workspace 模块：任务的工作区。按建任务时选的方式，给任务建一个分支和一个 worktree，或者直接用项目目录；
@@ -116,12 +116,18 @@ function runSetup(script: string, cwd: string, env: Record<string, string>, sign
       stop();
     }, SETUP_MINUTES * 60_000);
     signal.addEventListener('abort', stop, { once: true });
-    const add = (d: Buffer) => onOutput(cleanOutput(d.toString('utf8')));
-    child.stdout?.on('data', add);
-    child.stderr?.on('data', add);
+    const emit = (text: string) => {
+      if (text) onOutput(cleanOutput(text));
+    };
+    // stdout、stderr 各用一个解码器，半行不会串到一起
+    const out = outputDecoder();
+    const err = outputDecoder();
+    child.stdout?.on('data', (d: Buffer) => emit(out.write(d)));
+    child.stderr?.on('data', (d: Buffer) => emit(err.write(d)));
     const end = (code: number | null, error?: string) => {
       if (ended) return;
       ended = true;
+      emit(out.end() + err.end());
       clearTimeout(timer);
       signal.removeEventListener('abort', stop);
       if (error) onOutput(`\n${error}\n`);

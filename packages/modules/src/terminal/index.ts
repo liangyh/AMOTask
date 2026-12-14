@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { CommandError, cleanOutput, killTree, spawnShell, type Kernel, type Module } from '@amotask/kernel';
+import { CommandError, cleanOutput, killTree, outputDecoder, spawnShell, type Kernel, type Module } from '@amotask/kernel';
 import { newId, type TerminalRun } from '@amotask/protocol';
 
 // terminal 模块：在任务的目录里跑一次性的命令（npm test、git status 这类），实时看输出。
@@ -27,13 +27,17 @@ export function terminalModule(): Module {
         // 用这台设备上用户自己的 shell 跑（见内核的 spawnShell）
         const child = spawnShell(p.command, { cwd });
         run.child = child;
-        const add = (chunk: Buffer) => {
-          run.output = (run.output + cleanOutput(chunk.toString('utf8'))).slice(-MAX_OUTPUT);
+        const append = (text: string) => {
+          if (text) run.output = (run.output + cleanOutput(text)).slice(-MAX_OUTPUT);
         };
-        child.stdout?.on('data', add);
-        child.stderr?.on('data', add);
+        // stdout、stderr 各用一个解码器，半行不会串到一起
+        const out = outputDecoder();
+        const err = outputDecoder();
+        child.stdout?.on('data', (c: Buffer) => append(out.write(c)));
+        child.stderr?.on('data', (c: Buffer) => append(err.write(c)));
         const end = (code: number | null, error?: string) => {
           if (!run.running) return;
+          append(out.end() + err.end());
           if (error) run.output += `\n${error}\n`;
           run.running = false;
           run.exitCode = code;
