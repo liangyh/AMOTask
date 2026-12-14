@@ -3,7 +3,8 @@ import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { createOrg, startHub } from '@amotask/hub';
+import { createOrg, hubFile, startHub } from '@amotask/hub';
+import { openDb } from '@amotask/kernel';
 import { RemoteClient, type CommandResult, type DeviceReport, type OrgState } from '@amotask/protocol';
 import { newIdentity } from '@amotask/protocol/node';
 import { applyHub, connectHub, discoverHubs, sweepTargets } from '@amotask/transports';
@@ -133,8 +134,26 @@ test('创建组织，另一台设备申请加入、所有者批准：两边都�
   expect(await requestsOf(a)).toEqual([]);
   const sb = await stateOf(b);
   expect(sb).toMatchObject({ org: { id: org.orgId }, me: { name: '林夏', role: 'member' }, isHost: false, connected: true, application: null });
-  // 新设备默认组织里的成员都能派（D27）；别人派来的还是要主人点接受、只能用每次询问
-  expect(sb.policy).toMatchObject({ dispatch: 'org', accept: 'manual', permission: 'ask' });
+  // 新设备的默认策略（D27、D28）：组织里的成员都能派、全部项目、权限模式不限，但来了任务要主人点接受
+  expect(sb.policy).toEqual({ dispatch: 'org', members: [], projects: 'all', permission: 'any', accept: 'manual', maxConcurrent: 2, approvals: 'both' });
+  // 一项一项地改：后改的不能把先改的盖回默认值（以前每改一项，别的项都被默认值盖掉，看起来就是「保存不上」）
+  await must(b.client.command('org.setPolicy', { dispatch: 'owner' }));
+  await must(b.client.command('org.setPolicy', { permission: 'ask' }));
+  await must(b.client.command('org.setPolicy', { maxConcurrent: 4 }));
+  expect((await stateOf(b)).policy).toEqual({ dispatch: 'owner', members: [], projects: 'all', permission: 'ask', accept: 'manual', maxConcurrent: 4, approvals: 'both' });
+  // 重启之后还在，主机那边看到的也一样
+  await b.halt();
+  await b.restart();
+  await inOrg(b);
+  expect((await stateOf(b)).policy).toMatchObject({ dispatch: 'owner', permission: 'ask', maxConcurrent: 4 });
+  await until('甲看到乙改过的策略', async () => {
+    const p = (await stateOf(a)).devices.find((d) => d.id === sb.me!.deviceId)?.policy;
+    return p?.dispatch === 'owner' && p.permission === 'ask' && p.maxConcurrent === 4;
+  });
+  // 不认识的值不收，原来的不变
+  expect(await b.client.command('org.setPolicy', { maxConcurrent: 0 })).toMatchObject({ ok: false });
+  expect((await stateOf(b)).policy).toMatchObject({ maxConcurrent: 4 });
+  await must(b.client.command('org.setPolicy', { dispatch: 'org', permission: 'any', maxConcurrent: 2 }));
   // 处理过的申请不能再处理一次
   expect(await a.client.command('org.resolveRequest', { requestId, approve: true })).toMatchObject({ ok: false, code: 'not_found' });
 
@@ -396,7 +415,7 @@ test('别人派来的任务默认要主人点接受：接受后才建任务；�
 });
 
 test('设备策略把关：不相干的人动不了别人的任务，权限模式、同时运行的个数、谁能答审批都按主人定的来', async () => {
-  const { a, b, org, bId, projectId, onB } = await pair({ maxConcurrent: 1 });
+  const { a, b, org, bId, projectId, onB } = await pair({ maxConcurrent: 1, permission: 'ask' });
   const c = await boot();
   await must(joinOrg(c, org, '周衡'));
   const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
@@ -407,7 +426,7 @@ test('设备策略把关：不相干的人动不了别人的任务，权限模�
   expect(await cOnB.command('run.start', { taskId, prompt: '我来开始' })).toMatchObject({ ok: false, code: 'not_permitted' });
   expect((await cOnB.query('task.get', { taskId })).data).toMatchObject({ title: '给登录加重试' });
 
-  // 别人派来的任务默认只能用「每次询问」
+  // 乙规定别人派来的任务只能用「每次询问」
   expect(await onB.command('run.start', { taskId, prompt: '开始', permissionMode: 'acceptEdits' })).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('每次询问') });
   expect((await b.client.query('task.get', { taskId })).data).toMatchObject({ status: 'backlog' });
 
@@ -492,14 +511,19 @@ test('移除设备、退出组织、解散组织', async () => {
   await until('乙回到只在本机', async () => (await stateOf(b)).org === null);
   expect((await b.client.query('task.get', { taskId })).data).toMatchObject({ title: '留在乙那里的任务' });
   await until('甲那边没有乙的设备了', async () => !(await stateOf(a)).devices.some((d) => d.id === bId));
+  // 乙只有这一台设备：设备没了，他也不再是成员（不留一个 0 台设备的成员）
+  await until('成员里没有乙了', async () => (await stateOf(a)).members.map((m) => m.name).join() === '陈屿,周衡');
   // 它之前的身份再也连不上；要回来得重新申请、重新批准
   await must(joinOrg(b, org, '林夏'));
   expect((await stateOf(b)).me!.deviceId).not.toBe(bId);
+  // 回来之后名单里只有一个林夏
+  await until('成员是三个，林夏只有一个', async () => (await stateOf(a)).members.map((m) => m.name).join() === '陈屿,周衡,林夏');
 
   // 丙自己退出
   await must(c.client.command('org.leave', {}));
   expect((await stateOf(c)).org).toBeNull();
   await until('甲那边没有丙的设备了', async () => !(await stateOf(a)).devices.some((d) => d.id === cState.me!.deviceId));
+  await until('丙也不在成员里了', async () => (await stateOf(a)).members.map((m) => m.name).join() === '陈屿,林夏');
 
   // 主机退出等于解散：不明确说解散就不做
   expect(await a.client.command('org.leave', {})).toMatchObject({ ok: false, code: 'is_host' });
@@ -517,6 +541,11 @@ test('连接的两头都要验明身份；申请的设备只认第一次见到�
   const report: DeviceReport = { name: '主机', platform: 'darwin', version: '0', agents: [], projects: [] };
   const owner = newIdentity();
   const made = createOrg(dataDir, { orgName: '星图工作室', memberName: '陈屿', device: { publicKey: owner.publicKey, report } });
+  // 旧版本留下的：一个设备都被移出、自己还挂在名单上的成员。主机启动时清掉（下面发现组织时报的成员数是 1）
+  const db = openDb(hubFile(dataDir));
+  db.prepare('INSERT INTO members (id, name, role, joined_at) VALUES (?, ?, ?, ?)').run('mem_stale', '焦海龙', 'admin', Date.now());
+  db.prepare('INSERT INTO devices (id, member_id, public_key, report, policy, last_seen, removed) VALUES (?, ?, ?, ?, ?, ?, 1)').run('dev_stale', 'mem_stale', newIdentity().publicKey, JSON.stringify(report), '{}', Date.now());
+  db.close();
   const hub = await startHub({ dataDir, bind: '127.0.0.1', port: 0, discoveryPort: 0 });
   try {
     const address = `127.0.0.1:${hub.port}`;

@@ -428,6 +428,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       if (d.member_id !== c.memberId && !isAdmin(c)) throw new HubError('not_permitted', '只能移除自己的设备；所有者和管理员可以移除别人的');
       if (d.is_host) throw new HubError('is_host', '这台设备是组织的主机，不能移除');
       removeDevice(d, c.memberId);
+      dropEmptyMember(d.member_id);
       return {};
     },
     'member.remove'(c, p) {
@@ -455,6 +456,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       const d = deviceRow(c.deviceId)!;
       if (d.is_host) throw new HubError('is_host', '这台设备是组织的主机，不能退出');
       removeDevice(d, c.memberId);
+      dropEmptyMember(d.member_id);
       return {};
     },
     async dispatch(c, p) {
@@ -588,6 +590,19 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     }
     directoryChanged();
   }
+
+  // 成员是跟着设备走的（没有账号）：最后一台设备移出或退出之后，这个成员也不在组织里了。
+  // 不这样的话，他再申请加入会成为一个新成员，名单里就留着一个 0 台设备的旧的。所有者不会走到这里（主机不能移除）
+  function dropEmptyMember(memberId: string): void {
+    const m = memberRow(memberId);
+    if (!m || m.removed || m.role === 'owner') return;
+    if ((db.prepare('SELECT COUNT(*) AS n FROM devices WHERE member_id = ? AND removed = 0').get(memberId) as { n: number }).n) return;
+    db.prepare('UPDATE members SET removed = 1 WHERE id = ?').run(memberId);
+    audit(db, { memberId, action: 'member.left', detail: `「${m.name}」没有设备在组织里了，不再是成员` });
+    directoryChanged();
+  }
+  // 以前移出设备时没有这么做，留下过 0 台设备的成员：启动时清掉
+  for (const m of db.prepare(`SELECT id FROM members WHERE removed = 0 AND role != 'owner' AND id NOT IN (SELECT member_id FROM devices WHERE removed = 0)`).all() as { id: string }[]) dropEmptyMember(m.id);
 
   // ---------- 连接 ----------
   const clear = (c: Conn, msg: unknown) => c.ws.readyState === c.ws.OPEN && c.ws.send(JSON.stringify(msg));

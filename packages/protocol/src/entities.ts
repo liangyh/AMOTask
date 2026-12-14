@@ -228,17 +228,30 @@ export type MemberRole = z.infer<typeof MemberRoleSchema>;
 export const MemberSchema = z.object({ id: z.string(), name: z.string(), role: MemberRoleSchema, joinedAt: z.number() });
 export type Member = z.infer<typeof MemberSchema>;
 
-// 设备策略：设备主人说了算，只能在这台设备上改。默认组织里的成员都能派（D27），别人派来的任务还是要主人点接受、只能用每次询问
+// 设备策略：设备主人说了算，只能在这台设备上改
+const policyFields = {
+  dispatch: z.enum(['owner', 'members', 'org']), // 谁可以给这台设备派任务：只有主人、指定成员、全组织
+  members: z.array(z.string()), // dispatch 是 members 时，允许的成员
+  projects: z.union([z.literal('all'), z.array(z.string())]), // 别人可以派哪些项目（这台设备上的项目编号）
+  permission: z.enum(['ask', 'any']), // 别人派来的任务最高用什么权限：只能每次询问，或 agent 提供的模式都行（跳过所有审批的模式 agent 本来就不提供）
+  accept: z.enum(['manual', 'auto']), // 别人派来任务时：要主人点接受，还是自动接受
+  maxConcurrent: z.number().int().min(1).max(20), // 别人派来的任务同时最多跑几个
+  approvals: z.enum(['both', 'owner']), // 别人派来的任务，审批和提问谁能答：发起人和主人都行（先答为准），或只有主人
+};
+// 没设过的项用默认值（用户定的，D27、D28）：组织里的成员都能派、全部项目、权限模式不限、要主人点接受、同时最多 2 个、发起人和主人都能答
 export const DevicePolicySchema = z.object({
-  dispatch: z.enum(['owner', 'members', 'org']).default('org'), // 谁可以给这台设备派任务：只有主人、指定成员、全组织
-  members: z.array(z.string()).default([]), // dispatch 是 members 时，允许的成员
-  projects: z.union([z.literal('all'), z.array(z.string())]).default('all'), // 别人可以派哪些项目（这台设备上的项目编号）
-  permission: z.enum(['ask', 'any']).default('ask'), // 别人派来的任务最高用什么权限：只能每次询问，或 agent 提供的模式都行
-  accept: z.enum(['manual', 'auto']).default('manual'), // 别人派来任务时：要主人点接受，还是自动接受
-  maxConcurrent: z.number().int().min(1).max(20).default(2), // 别人派来的任务同时最多跑几个
-  approvals: z.enum(['both', 'owner']).default('both'), // 别人派来的任务，审批和提问谁能答：发起人和主人都行（先答为准），或只有主人
+  dispatch: policyFields.dispatch.default('org'),
+  members: policyFields.members.default([]),
+  projects: policyFields.projects.default('all'),
+  permission: policyFields.permission.default('any'),
+  accept: policyFields.accept.default('manual'),
+  maxConcurrent: policyFields.maxConcurrent.default(2),
+  approvals: policyFields.approvals.default('both'),
 });
 export type DevicePolicy = z.infer<typeof DevicePolicySchema>;
+// 改策略时传的：只带要改的那几项。不能直接拿 DevicePolicySchema.partial() 用——它会把没传的项补成默认值，
+// 结果每改一项，别的项都被默认值盖掉
+export const DevicePolicyPatchSchema = z.object(policyFields).partial();
 
 // 设备上报的能力：装了哪些 agent、配置了哪些项目。项目只报名字，不报本机路径
 export const DeviceProjectSchema = z.object({ id: z.string(), name: z.string(), isGit: z.boolean(), remote: z.string().nullable().default(null) }); // remote：规范化后的 origin 地址，认出「同一个仓库」用

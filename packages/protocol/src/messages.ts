@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AgentInfoSchema, AnswerSchema, AuditEntrySchema, ChangedFileSchema, DeviceInfoSchema, DevicePolicySchema, DiscoveredOrgSchema, FinishActionSchema, IncomingSchema, ItemSchema, JoinApplicationSchema, MemberRoleSchema, OrgStateSchema, OrgTaskSchema, ProjectGitSchema, ProjectSchema, RemotePendingSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
+import { AgentInfoSchema, AnswerSchema, AuditEntrySchema, ChangedFileSchema, DeviceInfoSchema, DevicePolicyPatchSchema, DiscoveredOrgSchema, FinishActionSchema, IncomingSchema, ItemSchema, JoinApplicationSchema, MemberRoleSchema, OrgStateSchema, OrgTaskSchema, ProjectGitSchema, ProjectSchema, RemotePendingSchema, SessionSchema, SessionStatusSchema, TaskSchema, TaskStatusSchema, TerminalRunSchema, WorkspaceModeSchema, WorkspaceSchema, ModelOptionSchema, PrepStepSchema } from './entities';
 
 // 三种消息：命令、事件、查询。命名规则见 docs/architecture.md §5.4。
 // 新增一条消息只改这个文件：在对应的表里加一项，类型和校验都从这里推导。
@@ -229,7 +229,8 @@ export const commandDefs = {
   },
   'org.setPolicy': {
     // 改这台设备的派发策略。只能在这台设备上改
-    payload: DevicePolicySchema.partial(),
+    // 只带要改的那几项，没带的保持原样
+    payload: DevicePolicyPatchSchema,
     result: z.object({}),
   },
   'org.removeDevice': { payload: z.object({ deviceId: z.string() }), result: z.object({}) },

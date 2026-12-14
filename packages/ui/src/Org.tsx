@@ -294,10 +294,28 @@ function PolicyPanel({ org, device }: { org: OrgState; device: OrgDevice }) {
   const [error, setError] = useState<string | null>(null);
   const mine = device.id === org.me?.deviceId;
   // 本机的策略以 Host 里存的为准（主机不在线时也能改）；别的设备的看它上报的
-  const p = mine ? org.policy : device.policy;
-  const set = async (change: Partial<DevicePolicy>) => {
-    const r = await (await host()).command('org.setPolicy', change);
-    setError(r.ok ? null : r.message);
+  const saved = mine ? org.policy : device.policy;
+  // 改动先放在这里，点了「保存」才生效：改了什么、存没存上都看得见
+  const [draft, setDraft] = useState<DevicePolicy | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const p = (mine && draft) || saved;
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(saved);
+  const set = (change: Partial<DevicePolicy>) => {
+    setDraft({ ...p, ...change });
+    setDone(false);
+    setError(null);
+  };
+  const save = async () => {
+    if (!draft || busy) return;
+    setBusy(true);
+    const r = await (await host()).command('org.setPolicy', draft);
+    setBusy(false);
+    if (!r.ok) return setError(r.message);
+    // 存上了：之后显示的是 Host 里存的那份
+    setDraft(null);
+    setError(null);
+    setDone(true);
   };
   const others = org.members.filter((m) => m.id !== org.me?.memberId);
   const list = mine ? Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((x) => ({ id: x.id, name: x.name })) : device.projects;
@@ -328,7 +346,7 @@ function PolicyPanel({ org, device }: { org: OrgState; device: OrgDevice }) {
   const toggle = (ids: string[], id: string, on: boolean) => (on ? [...new Set([...ids, id])] : ids.filter((x) => x !== id));
 
   return (
-    <aside className="flex w-[300px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-line px-4 py-4">
+    <aside className="flex w-[300px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-line px-4 pt-4">
       <div className="flex flex-col gap-0.5">
         <span className="font-semibold">{t('policy.title', { device: deviceLabel(org, device) })}</span>
         <span className="text-[length:var(--fs2)] text-fg3">{t(mine ? 'policy.mine' : 'policy.readonly')}</span>
@@ -362,8 +380,19 @@ function PolicyPanel({ org, device }: { org: OrgState; device: OrgDevice }) {
           <span>{p.dispatch === 'owner' ? t('policy.ownerNote') : `${t('policy.accountNote')} ${t('policy.ownerNote')}`}</span>
         </div>
       )}
-      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
       {canRemove && !mine && <Button kind="danger" onClick={() => void remove()}>{t('policy.remove')}</Button>}
+      {!mine && error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+      {/* 保存：一直贴在面板底部，往下翻也看得到 */}
+      {mine ? (
+        <div className="sticky bottom-0 -mx-4 mt-auto flex flex-col gap-2 border-t border-line bg-window px-4 py-3">
+          {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+          <div className="flex items-center gap-2">
+            <span role="status" className={`min-w-0 flex-1 text-[length:var(--fs2)] ${dirty ? 'text-fg2' : 'text-fg3'}`}>{dirty ? t('policy.unsaved') : done ? t('policy.saved') : ''}</span>
+            {dirty && <Button disabled={busy} onClick={() => { setDraft(null); setError(null); }}>{t('policy.revert')}</Button>}
+            <Button kind="primary" disabled={!dirty || busy} onClick={() => void save()}>{busy ? t('common.working') : t('policy.save')}</Button>
+          </div>
+        </div>
+      ) : <div className="h-0 shrink-0 pb-4" />}
     </aside>
   );
 }
