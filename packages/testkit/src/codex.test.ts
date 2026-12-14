@@ -176,6 +176,8 @@ test('接不上原来的线程：说明一句，重新开一个', async () => {
     if (e.type === 'message' && e.done) break;
   }
   await s.dispose();
+  // dispose 返回时 Codex 进程已经退出了（它的工作目录在 worktree 里，Windows 上不退出就删不掉）
+  expect(sent().some((m) => (m as { exited?: boolean }).exited)).toBe(true);
   expect(got.find((e) => e.type === 'notice')).toMatchObject({ text: expect.stringContaining('没能接上 Codex 原来的对话') });
   expect(got.find((e) => e.type === 'session')).toEqual({ type: 'session', sessionRef: 'thr_1', model: 'gpt-test' });
   expect(calls('thread/start')).toHaveLength(1);

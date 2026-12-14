@@ -57,6 +57,8 @@ class AppServer {
   private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
   private readonly stderr: string[] = [];
   private closed = false;
+  // 进程真的退出了（或者根本没起来）
+  private readonly exited: Promise<void>;
   onNotify: (method: string, params: any) => void = () => {};
   onRequest: (id: number | string, method: string, params: any) => void = () => {};
   onExit: (error: string) => void = () => {};
@@ -78,8 +80,10 @@ class AppServer {
       this.pending.clear();
       this.onExit(error);
     };
-    this.proc.on('error', (e) => gone(`Codex 没能启动：${e.message}`));
-    this.proc.on('exit', (code, signal) => gone(`Codex 意外退出了（${signal ?? `退出码 ${code}`}）`));
+    this.exited = new Promise((resolve) => {
+      this.proc.on('error', (e) => (gone(`Codex 没能启动：${e.message}`), resolve()));
+      this.proc.on('exit', (code, signal) => (gone(`Codex 意外退出了（${signal ?? `退出码 ${code}`}）`), resolve()));
+    });
   }
 
   // 最近几行出错信息，配置警告之类的不算
@@ -149,12 +153,18 @@ class AppServer {
     this.notify('initialized');
   }
 
-  close() {
-    if (this.closed) return;
-    this.closed = true;
-    this.proc.stdin!.end(); // stdio 断开后 app-server 自己会退出
-    const t = setTimeout(() => this.proc.kill(), 2000);
-    t.unref();
+  // 关掉进程，等它真的退出再返回：进程的工作目录在任务的 worktree 里，
+  // Windows 上它没退出之前，worktree 删不掉
+  async close(): Promise<void> {
+    if (!this.closed) {
+      this.closed = true;
+      this.proc.stdin!.end(); // stdio 断开后 app-server 自己会退出
+    }
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null) return;
+    const kill = setTimeout(() => this.proc.kill(), 2000);
+    const giveUp = new Promise<void>((r) => setTimeout(r, 5000).unref());
+    await Promise.race([this.exited, giveUp]);
+    clearTimeout(kill);
   }
 }
 
@@ -378,7 +388,7 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
         const config = await server.request<{ config?: { model?: string | null } }>('config/read', {}, 30_000).catch(() => null);
         return normalizeCodexModels(rows, config?.config?.model ?? null);
       } finally {
-        server.close();
+        void server.close();
       }
     },
 
@@ -413,7 +423,7 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
         if (ended) return;
         if (e) out.push(e);
         ended = true;
-        server.close();
+        void server.close();
         out.end();
       };
       // 一轮结束（或进程没了）：还在等人的审批和提问不再需要回答
@@ -646,6 +656,7 @@ export function createCodexAdapter(opts: { executable?: string; clientVersion?: 
         },
         async dispose() {
           finish();
+          await server.close();
         },
       };
     },

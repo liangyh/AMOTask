@@ -30,6 +30,8 @@ if (args[0] !== 'app-server') process.exit(2);
 
 const log = (m) => process.env.FAKE_CODEX_LOG && appendFileSync(process.env.FAKE_CODEX_LOG, `${JSON.stringify(m)}\n`);
 const send = (m) => process.stdout.write(`${JSON.stringify(m)}\n`);
+// 退出时记一笔：测试用它确认适配器关会话时等到了进程退出
+process.on('exit', () => log({ exited: true }));
 const notify = (method, params) => send({ method, params });
 
 let nextId = 1000;
