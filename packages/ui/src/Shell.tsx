@@ -3,7 +3,7 @@ import { host, inShell, isMac, keyHint } from './host';
 import { t } from './i18n';
 import { useInbox } from './Inbox';
 import { useStore } from './store';
-import { Dot, Icon, deviceIcon, type IconName } from './ui';
+import { Button, Dot, Icon, deviceIcon, type IconName } from './ui';
 
 // 窗口外壳：侧栏 + 内容区，照设计稿的 shell()。
 // mac：侧栏从窗口顶到底，红绿灯嵌在侧栏左上角，内容区顶上是工具栏（标题在左，搜索和按钮在右）。
@@ -217,6 +217,31 @@ function HostBanner() {
   return <div role="status" className="shrink-0 border-b border-amber-line bg-amber-soft px-4 py-1.5 text-[length:var(--fs2)] text-amber">{t('host.reconnecting')}</div>;
 }
 
+// 应用更新过、后台的 Host 还是旧的：提示重启。由人来点，有任务在跑时写清楚会打断什么，不自动重启
+function OutdatedBanner() {
+  const tasks = useStore((s) => s.tasks);
+  const [outdated, setOutdated] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    void window.amotask?.hostStatus?.().then((r) => setOutdated(r.outdated), () => {});
+  }, []);
+  if (!outdated) return null;
+  const active = Object.values(tasks).filter((x) => x.status === 'running' || x.status === 'needs_input' || x.status === 'preparing' || x.status === 'finishing').length;
+  const restart = async () => {
+    setBusy(true);
+    await window.amotask?.restartHost?.().catch(() => setBusy(false));
+  };
+  return (
+    <div role="status" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-line bg-accent-soft px-4 py-1.5 text-[length:var(--fs2)]">
+      <span className="min-w-0 flex-1">
+        {t('host.outdated')}
+        {active > 0 && <span className="text-fg2"> {t('host.outdatedBusy', { n: active })}</span>}
+      </span>
+      <Button small kind="primary" disabled={busy} onClick={() => void restart()}>{busy ? t('host.restarting') : t('host.restart')}</Button>
+    </div>
+  );
+}
+
 export function Shell({ children, onAddProject }: { children: ReactNode; onAddProject(): void }) {
   if (isMac) {
     return (
@@ -227,6 +252,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <Sidebar onAddProject={onAddProject} />
         </nav>
         <main className="flex min-w-0 flex-1 flex-col">
+          <OutdatedBanner />
           <HostBanner />
           {children}
         </main>
@@ -241,6 +267,7 @@ export function Shell({ children, onAddProject }: { children: ReactNode; onAddPr
           <Sidebar onAddProject={onAddProject} />
         </nav>
         <main className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-tl-[8px] border-l border-t border-line bg-window">
+          <OutdatedBanner />
           <HostBanner />
           {children}
         </main>

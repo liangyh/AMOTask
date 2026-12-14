@@ -10,7 +10,7 @@ export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 // 允许的状态流转。task 模块按这张表拒绝非法的移动。
 export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   backlog: ['queued', 'cancelled'],
-  queued: ['preparing', 'cancelled'],
+  queued: ['preparing', 'cancelled', 'backlog'], // backlog：排着队时 Host 重启了，回到待办
   preparing: ['running', 'failed', 'backlog'], // backlog：人取消了准备，任务回到待办
   // cancelled：人放弃了这个任务。除了正在准备和收尾的那一小会儿，没结束的任务都可以放弃。
   running: ['needs_input', 'in_review', 'failed', 'cancelled'],

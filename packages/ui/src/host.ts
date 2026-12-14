@@ -23,6 +23,8 @@ declare global {
       hideTray?(): Promise<void>;
       openSettings?(): Promise<void>; // mac：设置是单独的窗口
       revealDataDir?(): Promise<void>; // 在访达或资源管理器里打开数据目录
+      hostStatus?(): Promise<{ outdated: boolean }>; // 正在跑的 Host 是不是旧版本
+      restartHost?(): Promise<void>; // 换成应用自带的 Host，窗口会重新加载
       getShellPrefs?(): Promise<ShellPrefs>;
       setShellPref?<K extends keyof ShellPrefs>(key: K, value: ShellPrefs[K]): Promise<void>;
     };

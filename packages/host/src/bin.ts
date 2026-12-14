@@ -1,4 +1,7 @@
+import { resolve } from 'node:path';
+import { defaultDataDir } from '@amotask/protocol/node';
 import { HostAlreadyRunning, startHost } from './host';
+import { startLog } from './log';
 
 // Host 的入口。用法：amotask-host [--data 目录] [--port 端口] [--ui 界面目录] [--cors 来源]
 // 桌面应用用 Electron 自带的 Node 以独立进程拉起它，所以关掉窗口会话不会断。
@@ -6,6 +9,9 @@ import { HostAlreadyRunning, startHost } from './host';
 // 桌面应用用 Electron 自带的 Node 拉起 Host 时会带上这个变量。它不能传给 agent 和 agent 跑的命令，
 // 否则它们启动的 Electron 程序（比如编辑器）会被当成 Node 来跑。
 delete process.env.ELECTRON_RUN_AS_NODE;
+// 桌面应用带来的构建号，同样不往下传
+const build = process.env.AMOTASK_BUILD;
+delete process.env.AMOTASK_BUILD;
 
 const args = process.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -14,6 +20,8 @@ const flag = (name: string): string | undefined => {
 };
 
 async function main() {
+  // 先开日志，启动时出的错也能留下来
+  startLog(resolve(flag('data') ?? defaultDataDir()));
   let stopping = false;
   const stop = async (why: string) => {
     if (stopping) return;
@@ -31,6 +39,7 @@ async function main() {
     uiDir: flag('ui'),
     corsOrigins: cors ? cors.split(',') : undefined,
     onShutdownRequest: () => void stop('收到停止请求'),
+    ...(build ? { build } : {}),
   });
   console.log(`[host] 已启动 ${host.url}　数据目录 ${host.dataDir}`);
   process.on('SIGINT', () => void stop('SIGINT'));

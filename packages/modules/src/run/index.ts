@@ -14,6 +14,7 @@ export function runModule(): Module {
   const drafting = new Set<string>(); // 正在等 agent 起草提交信息的任务
   let off: (() => void) | null = null;
   let chain: Promise<void> = Promise.resolve();
+  let recover: (() => Promise<void>) | null = null;
 
   return {
     name: 'run',
@@ -93,6 +94,25 @@ export function runModule(): Module {
           if (now !== 'running' && now !== 'needs_input') return;
           // 做完了，或者人让它停下了：都交给人来看。只有出错才算失败。
           await move(e.payload.taskId, e.payload.outcome === 'failed' ? 'failed' : 'in_review');
+        }
+      };
+
+      // Host 重启后：上次停在半路上的任务放回能接着走的状态（start 时调用）。正在跑的会话由 session 模块标成中断，
+      // 任务跟着变成失败（发一条消息就能接着聊）；这里管的是准备和收尾：
+      // - 排队中、准备中：agent 还什么都没收到，回到待办（workspace 模块已经删掉了建了一半的 worktree）
+      // - 收尾中：改动还没处理的回到待审阅；已经处理了（合并了、丢弃了……）的把清理做完、标成完成。分支一律留着，免得删掉人想留的
+      recover = async () => {
+        for (const t of (await query<Task[]>('task.list', {})) ?? []) {
+          const step: Step = (name, type, payload) => send(`run:recover:${t.id}:${t.updatedAt}:${name}`, type, payload);
+          if (t.status === 'queued' || t.status === 'preparing') await step('backlog', 'task.move', { taskId: t.id, status: 'backlog' });
+          else if (t.status === 'finishing') {
+            const ws = await query<Workspace>('workspace.get', { taskId: t.id });
+            if (!ws || ws.status === 'active') await step('back', 'task.move', { taskId: t.id, status: 'in_review' });
+            else {
+              await step('cleanup', 'workspace.cleanup', { taskId: t.id, keepBranch: true });
+              await step('done', 'task.move', { taskId: t.id, status: ws.status === 'discarded' ? 'cancelled' : 'done' });
+            }
+          }
         }
       };
 
@@ -194,6 +214,9 @@ export function runModule(): Module {
         const c = cleaned?.ok ? (cleaned.data as CommandData<'workspace.cleanup'>) : null;
         return { leftover: c?.leftover ?? null, remoteError: c?.remoteError ?? null };
       });
+    },
+    async start() {
+      await recover?.();
     },
     async stop() {
       off?.();

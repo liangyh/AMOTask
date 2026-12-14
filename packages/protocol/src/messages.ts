@@ -181,7 +181,8 @@ export const eventDefs = {
   'workspace.prepareFailed': z.object({ taskId: z.string(), reason: z.string() }),
   'workspace.finished': z.object({ workspace: WorkspaceSchema, action: FinishActionSchema }),
   // 没收尾成：合并冲突，或主工作区不干净。reason 是给人看的说明
-  'workspace.finishFailed': z.object({ taskId: z.string(), action: FinishActionSchema, reason: z.string() }),
+  // conflicts：合并冲突时冲突的文件（这时命令的错误码是 conflict）
+  'workspace.finishFailed': z.object({ taskId: z.string(), action: FinishActionSchema, reason: z.string(), conflicts: z.array(z.string()).optional() }),
   'session.started': z.object({ session: SessionSchema }),
   'session.updated': z.object({ session: SessionSchema }),
   'session.statusChanged': z.object({ sessionId: z.string(), taskId: z.string(), status: SessionStatusSchema }),

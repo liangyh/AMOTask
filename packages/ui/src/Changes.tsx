@@ -185,7 +185,9 @@ const kv = (k: string, v: ReactNode) => (
   </div>
 );
 
-function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; workspace: Workspace | null; changes: Changes | null; onDone(): void; agentLabel: string }) {
+type Send = { can: boolean; run(text: string): Promise<{ ok: true } | { ok: false; message: string }> };
+
+function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: Task; workspace: Workspace | null; changes: Changes | null; onDone(): void; agentLabel: string; send: Send }) {
   const [action, setAction] = useState<FinishAction>('merge');
   const [method, setMethod] = useState<'squash' | 'merge'>('squash');
   const [message, setMessage] = useState(task.title);
@@ -196,6 +198,19 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [leftover, setLeftover] = useState<string | null>(null);
+  // 合并冲突：冲突的文件从事件里来；可以一键整理成一段话交给 agent
+  const conflicts = useStore((s) => s.conflicts[task.id]);
+  const [handedOff, setHandedOff] = useState(false);
+  const [handing, setHanding] = useState(false);
+  const handOff = async () => {
+    if (!conflicts) return;
+    setHanding(true);
+    const base = workspace?.baseBranch ?? t('finish.baseFallback');
+    const r = await send.run(t('conflict.prompt', { base, files: conflicts.map((f) => `- ${f}`).join('\n') }));
+    setHanding(false);
+    if (r.ok) setHandedOff(true);
+    else setError(r.message);
+  };
   // agent 起草好了，就填进提交说明里（人还可以再改）
   const draft = useStore((s) => s.drafts[task.id]);
   const [drafting, setDrafting] = useState(false);
@@ -222,8 +237,11 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
     const r = await (await host()).command('run.finish', { taskId: task.id, action: a, method, message, ...(a === 'merge' && !deleteBranch ? { keepBranch: true } : {}), ...(a === 'merge' && deleteRemote && changes?.remoteBranch ? { deleteRemote: true } : {}) });
     setBusy(false);
     setConfirming(false);
-    if (!r.ok) setError(r.message);
-    else {
+    // 冲突时下面有专门的说明和按钮，不再重复显示错误
+    if (!r.ok) {
+      setError(r.code === 'conflict' ? null : r.message);
+      setHandedOff(false);
+    } else {
       setLeftover(r.data.leftover);
       setRemoteError(r.data.remoteError ?? null);
     }
@@ -361,6 +379,22 @@ function Finish({ task, workspace, changes, onDone, agentLabel }: { task: Task; 
           )}
         </>
       )}
+      {conflicts && task.status === 'in_review' && workspace?.status === 'active' && (
+        <div role="alert" className="flex flex-col gap-2 rounded-[calc(var(--radius-card)-2px)] border border-line bg-red-soft px-2.5 py-2 text-[length:var(--fs2)]">
+          <span className="text-red">{t('conflict.title', { base: workspace.baseBranch ?? t('finish.baseFallback') })}</span>
+          <span className="flex flex-col gap-0.5 font-mono text-xs text-fg2">
+            {conflicts.slice(0, 8).map((f) => <span key={f} className="break-all">{f}</span>)}
+            {conflicts.length > 8 && <span className="font-sans">{t('conflict.more', { n: conflicts.length - 8 })}</span>}
+          </span>
+          {handedOff ? (
+            <span className="text-fg2">{t('conflict.sent', { agent: agentLabel })}</span>
+          ) : send.can ? (
+            <Button small kind="primary" icon="merge" disabled={handing} className="self-start" onClick={() => void handOff()}>{handing ? t('common.working') : t('conflict.handOff', { agent: agentLabel })}</Button>
+          ) : (
+            <span className="text-fg3">{t('conflict.cantSend', { agent: agentLabel })}</span>
+          )}
+        </div>
+      )}
       {leftover && <p className="m-0 break-all text-[length:var(--fs2)] text-fg3">{tr('finish.leftover', { path: <Mono>{leftover}</Mono> })}</p>}
       {remoteError && <p className="m-0 break-words text-[length:var(--fs2)] text-amber">{t('finish.remoteFailed', { reason: remoteError })}</p>}
       {error && <p role="alert" className="m-0 text-[length:var(--fs2)] text-red">{error}</p>}
@@ -419,7 +453,7 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
         </div>
       )}
       {sendError && <p role="alert" className="m-0 w-full border-t border-line px-3 py-1.5 text-[length:var(--fs2)] text-red">{sendError}</p>}
-      <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} />
+      <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} send={send} />
     </div>
   );
 }

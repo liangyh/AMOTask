@@ -172,6 +172,23 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
     async stop() {
       for (const c of preparing.values()) c.abort();
     },
+    // 上次 Host 退出时还在准备的（准备到一半重启了）：建了一半的 worktree 和分支删掉，那一步标成没做完。
+    // 任务的状态由 run 模块放回待办
+    async start(k: Kernel) {
+      const rows = k.db.prepare('SELECT * FROM workspace_prep WHERE running = 1').all() as { task_id: string; steps: string; log: string; repo_path: string | null; path: string | null; branch: string | null }[];
+      for (const r of rows) {
+        const done = k.db.prepare('SELECT 1 FROM workspaces WHERE task_id = ?').get(r.task_id);
+        if (!done && r.repo_path && r.path) {
+          await tryGit(r.repo_path, ['worktree', 'remove', '--force', r.path]);
+          if (r.branch) await tryGit(r.repo_path, ['branch', '-D', r.branch]);
+          if (existsSync(r.path) && r.path.startsWith(worktreesDir + sep)) rmSync(r.path, { recursive: true, force: true });
+          await tryGit(r.repo_path, ['worktree', 'prune']);
+        }
+        const steps = (JSON.parse(r.steps) as PrepStep[]).map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const, detail: '准备到一半 Host 重启了，没做完。再发一次就会重新准备' } : s));
+        k.db.prepare('UPDATE workspace_prep SET steps = ?, running = 0 WHERE task_id = ?').run(JSON.stringify(steps), r.task_id);
+        k.events.append('workspace.progress', { taskId: r.task_id, steps });
+      }
+    },
     setup(k: Kernel) {
       migrate(k.db, 'workspace', [
         `CREATE TABLE workspaces (
@@ -188,9 +205,11 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         `CREATE TABLE workspace_problems (task_id TEXT PRIMARY KEY, reason TEXT NOT NULL)`,
         `ALTER TABLE workspaces ADD COLUMN pr_url TEXT`,
         `CREATE TABLE workspace_prep (task_id TEXT PRIMARY KEY, steps TEXT NOT NULL, log TEXT NOT NULL, running INTEGER NOT NULL)`,
+        // 建好的 worktree 在哪：准备到一半 Host 重启了，下次启动时按这个把半成品删掉
+        `ALTER TABLE workspace_prep ADD COLUMN repo_path TEXT`,
+        `ALTER TABLE workspace_prep ADD COLUMN path TEXT`,
+        `ALTER TABLE workspace_prep ADD COLUMN branch TEXT`,
       ]);
-      // 上次 Host 退出时还在准备的，现在已经不在跑了
-      k.db.prepare('UPDATE workspace_prep SET running = 0 WHERE running = 1').run();
       const savePrep = (taskId: string, steps: PrepStep[], log: string) =>
         k.db
           .prepare('INSERT INTO workspace_prep (task_id, steps, log, running) VALUES (?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET steps = excluded.steps, log = excluded.log, running = excluded.running')
@@ -302,6 +321,7 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
             try {
               await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
               created = true;
+              k.db.prepare('UPDATE workspace_prep SET repo_path = ?, path = ?, branch = ? WHERE task_id = ?').run(p.repoPath, path, branch, p.taskId);
             } catch (e) {
               mark('worktree', 'failed', msg(e));
               fail(`建 worktree 失败：${msg(e)}`);
@@ -359,9 +379,9 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
       k.commands.register('workspace.finish', 'workspace', async (p, ctx) => {
         const row = need(p.taskId);
         if (row.status !== 'active') throw new CommandError('already_finished', '这个任务的工作区已经收尾过了');
-        const fail = (reason: string): never => {
-          ctx.emit('workspace.finishFailed', { taskId: p.taskId, action: p.action, reason });
-          throw new CommandError('finish_failed', reason);
+        const fail = (reason: string, conflicts?: string[]): never => {
+          ctx.emit('workspace.finishFailed', { taskId: p.taskId, action: p.action, reason, ...(conflicts ? { conflicts } : {}) });
+          throw new CommandError(conflicts ? 'conflict' : 'finish_failed', reason);
         };
         const done = (status: Workspace['status'], prUrl: string | null = null) => {
           const w = { ...toWorkspace(row), status, prUrl };
@@ -423,9 +443,10 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
               await git(row.repo_path, ['merge', '--no-ff', '-m', message, branch], who);
             }
           } catch (e) {
-            // 冲突：把主工作区恢复成合并前的样子，任务分支和 worktree 都留着
+            // 冲突：先记下冲突的文件（交回给 agent 时要用），再把主工作区恢复成合并前的样子，任务分支和 worktree 都留着
+            const conflicts = ((await tryGit(row.repo_path, ['diff', '--name-only', '--diff-filter=U'])) ?? '').split('\n').filter(Boolean);
             await tryGit(row.repo_path, ['reset', '--merge']);
-            fail(`合并时有冲突，主工作区已经恢复原样。可以让 agent 先把 ${row.base_branch ?? '基线分支'} 合进任务分支、解决冲突，再来合并。`);
+            fail(`合并时有冲突，主工作区已经恢复原样。可以让 agent 先把 ${row.base_branch ?? '基线分支'} 合进任务分支、解决冲突，再来合并。`, conflicts);
           }
           return done('merged');
         } catch (e) {

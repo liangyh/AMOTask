@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, shell, Tray } from 'electron';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { HostClient, type HostAddress } from '@amotask/protocol';
-import { defaultDataDir, locateHost } from '@amotask/protocol/node';
+import { defaultDataDir, locateHost, readHostFile } from '@amotask/protocol/node';
 import { TRAY_MAC_1X, TRAY_MAC_2X, TRAY_WIN } from './trayIcon';
 
 // 桌面壳：只负责窗口、托盘，和找到（或拉起）Host。业务逻辑都在 Host 里。
@@ -53,6 +54,10 @@ let win: BrowserWindow | null = null;
 let settingsWin: BrowserWindow | null = null;
 let trayWin: BrowserWindow | null = null; // 托盘弹出面板
 let hostAddr: HostAddress | null = null;
+let stopWatching: (() => void) | null = null; // 托盘盯着 Host 的那条连接；重启 Host 时换一条
+// 构建号：这个应用自带的 Host 文件算出来的。正在跑的 Host 是更新之前起的，构建号就对不上
+const build = createHash('sha256').update(readFileSync(join(here, 'host.mjs'))).digest('hex').slice(0, 12);
+const hostOutdated = () => readHostFile(dataDir)?.build !== build;
 let tray: Tray | null = null;
 let waiting = 0; // 有几个任务在等人处理
 
@@ -190,7 +195,7 @@ function destroyTray() {
   tray = null;
 }
 // 等你处理的任务数：以托盘的身份连上 Host，任务一有变化就重新数一遍
-function watchWaiting(addr: HostAddress) {
+function watchWaiting(addr: HostAddress): () => void {
   const client = new HostClient(addr, 'tray');
   const count = async (): Promise<number | null> => {
     try {
@@ -227,16 +232,24 @@ function watchWaiting(addr: HostAddress) {
       // 查不到就不发了
     }
   };
+  let unsubscribe: (() => void) | null = null;
+  let stopped = false;
   // 先数一遍，再从那个时刻开始听事件；第一次没连上就过一会儿再试，不从头重放
   const watch = async () => {
+    if (stopped) return;
     const seq = await count();
     if (seq === null) return void setTimeout(() => void watch(), 3000);
-    client.subscribe(seq, (e) => {
+    if (stopped) return;
+    unsubscribe = client.subscribe(seq, (e) => {
       if (e.type.startsWith('task.')) void count();
       void notifyFor(e);
     });
   };
   void watch();
+  return () => {
+    stopped = true;
+    unsubscribe?.();
+  };
 }
 
 async function ensureHost(): Promise<HostAddress> {
@@ -244,7 +257,7 @@ async function ensureHost(): Promise<HostAddress> {
   if (running) return running;
   // 用 Electron 自带的 Node 跑 Host，不用另带一份 Node
   spawn(process.execPath, [join(here, 'host.mjs'), '--data', dataDir, '--ui', join(here, 'ui')], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', AMOTASK_BUILD: build },
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -258,6 +271,36 @@ async function ensureHost(): Promise<HostAddress> {
 }
 
 // Windows 的标题栏高 44（见设计稿的「双平台规则」），系统在右上角画最小化、最大化、关闭
+// 换成这个应用自带的 Host：请旧的停下（和命令行的 stop 一样），等它退出，再拉起新的，窗口都重新连。
+// 正在跑的 agent 会被打断；Host 起来后，会话标成中断，在任务里发一条消息就能接着聊。只在人点了「重启 Host」时做
+async function restartHost() {
+  const old = readHostFile(dataDir);
+  if (hostAddr) await fetch(`${hostAddr.url}/api/shutdown`, { method: 'POST', headers: { authorization: `Bearer ${hostAddr.token}` } }).catch(() => {});
+  const gone = async () => {
+    for (let i = 0; i < 50; i++) {
+      if (!(await locateHost(dataDir))) return true;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    return false;
+  };
+  // 10 秒还没退出，就结束它的进程
+  if (!(await gone()) && old) {
+    try {
+      process.kill(old.pid);
+    } catch {
+      // 进程已经不在了
+    }
+    await gone();
+  }
+  stopWatching?.();
+  hostAddr = await ensureHost();
+  stopWatching = watchWaiting(hostAddr);
+  void win?.loadURL(`${hostAddr.url}/`);
+  void settingsWin?.loadURL(`${hostAddr.url}/?window=settings`);
+  trayWin?.destroy(); // 下次点托盘时按新地址重新建
+  trayWin = null;
+}
+
 const windowButtons = () => ({ color: '#00000000', symbolColor: nativeTheme.shouldUseDarkColors ? '#F3F3F3' : '#1A1A1A', height: 44 });
 const windowBackground = () => (nativeTheme.shouldUseDarkColors ? (mac ? '#1C1D20' : '#202020') : mac ? '#FFFFFF' : '#F3F3F3');
 
@@ -403,6 +446,9 @@ else {
     if (typeof height === 'number' && height > 40 && height < 900) positionTray(Math.round(height));
   });
   ipcMain.handle('amotask:revealDataDir', () => shell.openPath(dataDir));
+  // 正在跑的 Host 是不是旧版本（应用更新过、Host 还是之前起的那个）
+  ipcMain.handle('amotask:hostStatus', () => ({ outdated: hostOutdated() }));
+  ipcMain.handle('amotask:restartHost', () => restartHost());
   // 开机启动只在装好的正式版里能设：开发时设了，系统会把开发用的 Electron 登记成开机启动
   ipcMain.handle('amotask:getShellPrefs', () => ({ openAtLogin: app.isPackaged && app.getLoginItemSettings().openAtLogin, canOpenAtLogin: app.isPackaged, keepInTray, notify }));
   ipcMain.handle('amotask:setShellPref', (_e, key: unknown, value: unknown) => {
@@ -431,7 +477,7 @@ else {
     try {
       hostAddr = await ensureHost();
       createWindow(hostAddr);
-      watchWaiting(hostAddr);
+      stopWatching = watchWaiting(hostAddr);
       // 托盘建不起来（比如有的 Linux 桌面没有托盘）不该挡住应用
       if (keepInTray) {
         try {

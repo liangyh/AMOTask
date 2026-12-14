@@ -42,6 +42,7 @@ export interface HostOptions {
   open?: Opener; // 怎么在这台设备上打开目录和终端；不给就用系统自带的程序
   gh?: GhRunner; // 怎么调 gh 开 PR；不给就用系统里装的 gh
   onShutdownRequest?: () => void;
+  build?: string; // 构建号，写进 host.json：桌面应用用它判断 Host 是不是旧版本
 }
 
 export const DEFAULT_PORT = 47600;
@@ -95,7 +96,7 @@ export async function startHost(opts: HostOptions = {}): Promise<HostHandle> {
     server = await listen(0);
   }
 
-  const file: HostFile = { url: server.url, port: server.port, pid: process.pid, startedAt: Date.now() };
+  const file: HostFile = { url: server.url, port: server.port, pid: process.pid, startedAt: Date.now(), ...(opts.build ? { build: opts.build } : {}) };
   writeFileSync(hostFile, JSON.stringify(file, null, 2));
 
   return {

@@ -133,8 +133,10 @@ test('合并有冲突：主工作区恢复原样，任务回到待审阅，分�
   git(repo, 'commit', '-q', '-am', 'main change');
 
   const r = await t.client.command('run.finish', { taskId, action: 'merge' });
-  expect(r).toMatchObject({ ok: false, code: 'finish_failed' });
+  expect(r).toMatchObject({ ok: false, code: 'conflict' });
   expect(!r.ok && r.message).toContain('冲突');
+  // 冲突的文件记在事件里，界面用它一键交回给 agent
+  expect(t.events.find((e) => e.type === 'workspace.finishFailed')?.payload).toMatchObject({ taskId, conflicts: ['app.txt'] });
   expect(readFileSync(join(repo, 'app.txt'), 'utf8')).toBe('main version\n');
   expect(git(repo, 'status', '--porcelain')).toBe('');
   expect(existsSync(ws.path)).toBe(true);
@@ -593,4 +595,61 @@ test('项目配置：准备到一半可以取消，建了一半的 worktree 和�
   expect((await t.client.command('run.start', { taskId, prompt: 'again' })).ok).toBe(true);
   await t.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review');
   expect((await t.client.query('workspace.get', { taskId })).data?.branch).toBe('task/1-add-retry-to-login');
+});
+
+test('Host 重启后收拾残局：准备到一半的删掉建了一半的 worktree，任务回到待办；收尾到一半、改动还没处理的回到待审阅', async () => {
+  const { taskId: reviewing } = await setup((cwd) => writeFileSync(join(cwd, 'new.txt'), 'hello\n'));
+  const p = (await t.client.query('project.list', {})).data[0]!;
+  const created = await t.client.command('task.create', { title: 'half prepared', projectId: p.id, workspaceMode: 'worktree' });
+  if (!created.ok) throw new Error(created.message);
+  const taskId = created.data.taskId;
+  // 模拟上次 Host 在准备到一半时退出：worktree 建好了、setup 还在跑，任务停在准备中；另一个任务停在收尾中
+  const path = join(t.dataDir, 'worktrees', basename(repo), '2');
+  git(repo, 'worktree', 'add', '-q', '-b', 'task/2-half-prepared', path, 'HEAD');
+  const db = t.host.kernel.db;
+  db.prepare("UPDATE tasks SET status = 'preparing' WHERE id = ?").run(taskId);
+  db.prepare("UPDATE tasks SET status = 'finishing' WHERE id = ?").run(reviewing);
+  const steps = [
+    { step: 'fetch', state: 'skipped', detail: '' },
+    { step: 'worktree', state: 'done', detail: 'task/2-half-prepared' },
+    { step: 'copy', state: 'skipped', detail: '' },
+    { step: 'setup', state: 'running', detail: '' },
+  ];
+  db.prepare('INSERT INTO workspace_prep (task_id, steps, log, running, repo_path, path, branch) VALUES (?, ?, ?, 1, ?, ?, ?)').run(taskId, JSON.stringify(steps), 'npm install…', repo, path, 'task/2-half-prepared');
+
+  await t.restart();
+  expect((await t.client.query('task.get', { taskId })).data?.status).toBe('backlog');
+  expect(existsSync(path)).toBe(false);
+  expect(git(repo, 'branch', '--list', 'task/2-half-prepared')).toBe('');
+  const prep = (await t.client.query('workspace.preparation', { taskId })).data!;
+  expect(prep.running).toBe(false);
+  expect(prep.steps.find((s) => s.step === 'setup')).toMatchObject({ state: 'failed' });
+  expect(prep.steps.find((s) => s.step === 'setup')?.detail).toContain('Host 重启');
+  expect((await t.client.query('task.get', { taskId: reviewing })).data?.status).toBe('in_review');
+  // 回到待办的任务可以重新开始
+  expect((await t.client.command('run.start', { taskId, prompt: 'again' })).ok).toBe(true);
+});
+
+test('Host 把构建号写进 host.json：桌面应用靠它看正在跑的 Host 是不是旧版本', async () => {
+  const { readHostFile } = await import('@amotask/protocol/node');
+  t = await createTestHost({ build: 'abc123', adapters: [editor(() => {})] });
+  expect(readHostFile(t.dataDir)?.build).toBe('abc123');
+});
+
+test('Host 的日志：写进数据目录的 logs/host.log，满了就滚动，最多留三份', async () => {
+  const { logWriter } = await import('@amotask/host');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'amotask-log-')));
+  try {
+    const log = logWriter(dir, 200);
+    log.write('INFO', ['第一行 %s', 'hello']);
+    expect(readFileSync(log.file, 'utf8')).toMatch(/^\d{4}-\d\d-\d\dT.* INFO 第一行 hello\n$/);
+    for (let i = 0; i < 20; i++) log.write('ERROR', [`第 ${i} 行，写长一点让它滚动`]);
+    expect(existsSync(`${log.file}.1`)).toBe(true);
+    expect(existsSync(`${log.file}.2`)).toBe(true);
+    expect(existsSync(`${log.file}.3`)).toBe(false);
+    expect(readFileSync(log.file, 'utf8')).toContain('第 19 行');
+    t = await createTestHost({ adapters: [editor(() => {})] }); // afterEach 要停一个 Host
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

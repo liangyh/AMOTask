@@ -21,6 +21,7 @@ interface State {
   newTaskOpen: boolean;
   projectSettings: string | null; // 打开着哪个项目的设置
   prep: Record<string, PrepStep[]>; // 准备工作区的进度，按任务（收到 workspace.progress 才有）
+  conflicts: Record<string, string[]>; // 上次合并时冲突的文件，按任务；收尾成功后清掉
   tasks: Record<string, Task>; // 看板上的任务
   archived: Record<string, Task>; // 归档了的任务：打开「已归档」时才去取
   projects: Record<string, Project>;
@@ -70,6 +71,7 @@ export const useStore = create<State>((set, get) => ({
   newTaskOpen: false,
   projectSettings: null,
   prep: {},
+  conflicts: {},
   tasks: {},
   archived: {},
   projects: {},
@@ -169,7 +171,11 @@ function apply(e: EventEnvelope) {
       return { archived, tasks: { ...s.tasks, [e.payload.task.id]: e.payload.task } };
     }
     if (is(e, 'run.commitDrafted')) return { drafts: { ...s.drafts, [e.payload.taskId]: e.payload.message } };
-    if (is(e, 'workspace.ready') || is(e, 'workspace.finished')) return { workspaces: { ...s.workspaces, [e.payload.workspace.taskId]: e.payload.workspace } };
+    if (is(e, 'workspace.ready') || is(e, 'workspace.finished')) {
+      const { [e.payload.workspace.taskId]: _resolved, ...conflicts } = s.conflicts;
+      return { workspaces: { ...s.workspaces, [e.payload.workspace.taskId]: e.payload.workspace }, conflicts };
+    }
+    if (is(e, 'workspace.finishFailed') && e.payload.conflicts?.length) return { conflicts: { ...s.conflicts, [e.payload.taskId]: e.payload.conflicts } };
     if (is(e, 'task.statusChanged')) {
       const t = s.tasks[e.payload.taskId];
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};

@@ -14,6 +14,9 @@ contextBridge.exposeInMainWorld('amotask', {
   openSettings: () => ipcRenderer.invoke('amotask:openSettings'),
   // 在访达或资源管理器里打开数据目录
   revealDataDir: () => ipcRenderer.invoke('amotask:revealDataDir'),
+  // 正在跑的 Host 是不是旧版本；换成这个应用自带的版本
+  hostStatus: () => ipcRenderer.invoke('amotask:hostStatus'),
+  restartHost: () => ipcRenderer.invoke('amotask:restartHost'),
   // 桌面壳自己的设置：开机启动、关掉窗口后留不留在托盘
   getShellPrefs: () => ipcRenderer.invoke('amotask:getShellPrefs'),
   setShellPref: (key: string, value: boolean) => ipcRenderer.invoke('amotask:setShellPref', key, value),

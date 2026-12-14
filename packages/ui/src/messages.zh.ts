@@ -16,6 +16,10 @@ export const zh = {
 
   // ---------- Host 连接 ----------
   'host.failed': '连不上 Host：{error}',
+  'host.outdated': 'AMOTask 更新过了，但后台的 Host 还是之前的版本，新功能要重启 Host 才能用上。',
+  'host.outdatedBusy': '有 {n} 个任务正在进行，重启会打断 agent 正在做的那一步；之后在任务里发一条消息就能接着聊。',
+  'host.restart': '重启 Host',
+  'host.restarting': '正在重启…',
   'host.reconnecting': '和 Host 的连接断了，正在重连。在重连上之前，界面上看到的可能不是最新的。',
 
   // ---------- 搜索 ----------
@@ -360,6 +364,12 @@ export const zh = {
   'finish.resultKept': '改动留在分支 {branch} 上，worktree 已清理。',
   'finish.resultDone': '已完成。',
   'finish.resultDiscarded': '改动已丢弃。',
+  'conflict.title': '合并进 {base} 时有冲突，项目目录已经恢复原样。冲突的文件：',
+  'conflict.more': '等 {n} 个',
+  'conflict.handOff': '让 {agent} 解决冲突',
+  'conflict.sent': '已经交给 {agent}。它解决完会回到待审阅，到时再来合并。',
+  'conflict.cantSend': '会话现在发不了消息。等 {agent} 停下来，或者在对话里自己说。',
+  'conflict.prompt': '把这个任务的分支合并进 {base} 时有冲突，冲突的文件：\n{files}\n\n请在这个任务的目录里先把 {base} 合并进来（git merge {base}），解决冲突后提交，然后告诉我。我再来合并。',
   'finish.leftover': '工作区的目录没能删掉，可以手动删除：{path}',
 
   // ---------- 放弃任务 ----------
