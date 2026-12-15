@@ -1,7 +1,7 @@
 {
   "name": "amotask",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "跨 Windows 和 macOS 的多任务编排平台",
   "type": "module",
   "engines": {
