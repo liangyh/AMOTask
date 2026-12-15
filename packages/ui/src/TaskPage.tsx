@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
-import { canReadConversation, CHAT_MIN, isPendingApproval, paneMin, taskRequest } from './workbench';
-import { WorkbenchPane } from './WorkbenchPane';
+import { canReadConversation, CHAT_MIN, isPendingApproval, paneMin, taskRequest, visibleTaskTab } from './workbench';
+import { useDesk, WorkbenchPane } from './WorkbenchPane';
 import { unsent, type ComposerDraft, type SendResult } from './conversation';
 import { ChangesTab, useChanges, type Changes } from './Changes';
 import { host, isMac, keyHint } from './host';
@@ -715,10 +715,12 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const request = taskRequest(view, taskId);
   const explicit = !!request;
   const now = useMinuteTick();
-  // 默认让列表和对话并排。只有人点开面板时，列表才把位置让给它。
+  // 默认让列表和对话并排。人点开面板、宽度又不够时，列表才把位置让给它（D38）。
   const asked = request?.tab;
   const [tab, setTab] = useState<TaskTab>(() => asked ?? savedTab());
   const [panelShown, setPanelOpen] = useState(!!asked);
+  // 列表还在旁边时不用「返回列表」；让出位置以后才给返回箭头
+  const listYielded = useDesk((s) => s.yielded);
   useEffect(() => {
     if (view.name === 'board') setPanelOpen(false);
     if (asked) { setTab(asked); setPanelOpen(true); }
@@ -911,8 +913,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   // 任务所在的项目叫什么（别的设备上的任务用那边报上来的名字）
   const placeName = remote ? remote.projectName : project?.name;
 
-  // 别的设备上的任务没有终端这一页
-  const page: TaskTab = tab === 'terminal' && remote ? 'info' : tab;
+  const page = visibleTaskTab(tab, !!remote);
   const tabButton = (key: TaskTab, label: string, count?: number) => (
     <button
       type="button"
@@ -941,7 +942,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
         <section aria-label={t('task.tabChat')} className={cover ? 'hidden' : 'flex min-w-0 flex-1 flex-col'}>
           <Header
             left={<>
-              {(solo || panelShown) && <IconButton icon="left" label={t(task.archived ? 'task.backArchived' : 'desk.backList')}
+              {(solo || (panelShown && listYielded)) && <IconButton icon="left" label={t(task.archived ? 'task.backArchived' : 'desk.backList')}
                 onClick={() => panelShown && !solo ? showPanel(false) : open({ name: task.archived ? 'archived' : 'board' })} />}
               <ProjectIcon id={task.projectId} />
               <span className="truncate text-xs font-semibold text-fg2">{placeName || t(task.projectId ? 'card.projectRemoved' : 'card.noProject')}</span>
@@ -1118,7 +1119,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
           </div>
         </section>
         {panelShown && (
-          <WorkbenchPane pane="panel" split={!cover}>
+          <WorkbenchPane pane="panel" split={!cover} tab={tab}>
             <div role="tablist" aria-label={t('task.panel')} className={`flex h-[var(--bar)] shrink-0 items-center gap-x-5 border-b border-line pl-4 pr-2 ${isMac ? 'drag' : ''}`}>
               {cover && <Reveal />}
               {tabButton('changes', t('task.tabChanges'))}

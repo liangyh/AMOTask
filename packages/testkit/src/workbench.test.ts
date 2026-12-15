@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Session } from '@amotask/protocol';
 import { createTestHost } from './index';
-import { afterCreate, afterLeavingOrg, ComposerDrafts, entriesFor, isApprovalFocus, isConfirmKey, isPendingApproval, visibleIn, sortRows, matchesQuery, matchesFilters, resizedWidth, SessionLoads, taskRequest } from '@amotask/ui/workbench';
+import { afterCreate, afterLeavingOrg, ComposerDrafts, entriesFor, isApprovalFocus, isConfirmKey, isPendingApproval, keyboardWidth, listFit, listTaskView, matchesFilters, matchesQuery, paneMax, resizedWidth, SessionLoads, sortRows, taskRequest, visibleIn, visibleTaskTab } from '@amotask/ui/workbench';
 
 test('拖动分隔线：向右拉会加宽任务列表、缩窄右侧面板，两个方向都保留对话空间', () => {
   expect(resizedWidth('list', 350, 48, 900)).toBe(398);
@@ -10,6 +10,48 @@ test('拖动分隔线：向右拉会加宽任务列表、缩窄右侧面板，�
   expect(resizedWidth('panel', 370, 300, 900)).toBe(320);
   expect(resizedWidth('list', 315, 200, 736)).toBe(336);
   expect(resizedWidth('panel', 370, -200, 900)).toBe(500);
+});
+
+test('方向键只保存实际移动后的宽度，抵住边界不把临时压窄的宽度写成偏好', () => {
+  const { reserve } = listFit(1076, 370);
+  expect(keyboardWidth('list', 306, 'ArrowRight', 1076, reserve)).toBeUndefined();
+  expect(keyboardWidth('list', 306, 'ArrowLeft', 1076, reserve)).toBe(282);
+  expect(keyboardWidth('list', 300, 'ArrowRight', 1076, reserve)).toBe(306);
+  expect(keyboardWidth('list', 280, 'ArrowLeft', 1076, reserve)).toBeUndefined();
+  expect(keyboardWidth('panel', 370, 'ArrowLeft', 1076)).toBe(394);
+  expect(keyboardWidth('panel', 370, 'ArrowRight', 1076)).toBe(346);
+  expect(keyboardWidth('panel', 676, 'ArrowLeft', 1076)).toBeUndefined();
+  expect(keyboardWidth('panel', 320, 'ArrowRight', 1076)).toBeUndefined();
+});
+
+test('分隔线上限取决于整个工作台和预留空间，即使分栏本身没变宽也要更新', () => {
+  const listMax = (panel: number | null) => paneMax('list', 1236, listFit(1236, panel).reserve);
+  expect(listMax(null)).toBe(836);
+  expect(listMax(370)).toBe(466);
+  expect(listMax(394)).toBe(442);
+  expect(listMax(600)).toBe(280);
+  expect(paneMax('panel', 1076)).toBe(676);
+  expect(paneMax('panel', 1050)).toBe(650);
+});
+
+test('打开右侧面板：放得下时列表留着，放不下先把列表压窄，压到最窄还不够才收起', () => {
+  // 面板没开：列表右边只给对话留位置
+  expect(listFit(1400, null)).toEqual({ reserve: 400, hidden: false });
+  expect(listFit(500, null)).toEqual({ reserve: 400, hidden: false });
+  // 宽窗口：面板 370、对话 400 之外还有 630，列表照常
+  expect(listFit(1400, 370)).toEqual({ reserve: 770, hidden: false });
+  // 列表最多剩 380（比默认窄），压窄但不收
+  expect(listFit(1150, 370)).toEqual({ reserve: 770, hidden: false });
+  // 刚好压到最窄 280
+  expect(listFit(1050, 370).hidden).toBe(false);
+  // 再窄一点就收起列表，把位置让给面板
+  expect(listFit(1049, 370).hidden).toBe(true);
+  // 面板拉得越宽，列表越早让
+  expect(listFit(1150, 480).hidden).toBe(true);
+  // 窄得连对话和面板都放不下（任务页会让面板盖住对话），列表当然也收起
+  expect(listFit(700, 370).hidden).toBe(true);
+  // 还没量到宽度时不收，免得一打开就闪
+  expect(listFit(0, 370).hidden).toBe(false);
 });
 
 test('列表按谁能处理分组，看板保留出错时的阶段，切换排序不改变原始快照', async () => {
@@ -53,6 +95,20 @@ test('放弃请求只属于明确打开的任务，列表回落到别的预览�
   expect(taskRequest({ name: 'board' }, 'a')).toBeUndefined();
   expect(taskRequest(view, 'a')?.ask).toBe('cancel');
   expect(taskRequest({ name: 'task', taskId: 'a' }, 'a')?.ask).toBeUndefined();
+});
+
+test('在列表切任务只延续打开的页签，关掉就不再打开，远端不显示终端', () => {
+  const panel = { tab: 'terminal' as const, width: 370 };
+  const view = listTaskView('b', panel);
+  expect(view).toEqual({ name: 'task', taskId: 'b', tab: 'terminal' });
+  expect(taskRequest(view, 'a')).toBeUndefined();
+  expect(visibleTaskTab(panel.tab, true)).toBe('info');
+  expect(visibleTaskTab(panel.tab, false)).toBe('terminal');
+  for (const tab of ['info', 'changes'] as const) {
+    expect(taskRequest(listTaskView('c', { tab }), 'c')?.tab).toBe(tab);
+    expect(visibleTaskTab(tab, true)).toBe(tab);
+  }
+  expect(listTaskView('d', null)).toEqual({ name: 'task', taskId: 'd' });
 });
 
 test('确认快捷键：只响应一次 ⌘↩ 或 Ctrl+Enter，不吞输入法和已处理的键，也不把提问当成批准', () => {

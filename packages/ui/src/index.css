@@ -77,11 +77,11 @@ button:enabled:hover { filter: brightness(0.97); }
   .desk-rail { min-width: 200px; }
   .rail-title, .reveal { margin-left: 76px; }
 }
-/* 面板替换任务列表而不卸载它；收起时保留滚动位置、折叠分组和搜索结果。 */
-.desk:has([data-detail-panel]) .desk-list { display: none; }
-.desk:has([data-detail-panel]) .desk-detail { flex: 1; }
-.desk:has([data-detail-panel]) .desk-detail .reveal { display: inline-flex; }
-.desk:has(.desk-list) .desk-detail:not(:has([data-detail-panel])) .reveal { display: none; }
+/* 右侧面板放不下时才替换任务列表（D38），而且不卸载它：收起时保留滚动位置、折叠分组和搜索结果。
+   列表在的时候侧栏开关在列表顶上，让出位置后挪到任务页顶上。 */
+.desk-list[data-yield] { display: none; }
+.desk:has(.desk-list[data-yield]) .desk-detail .reveal { display: inline-flex; }
+.desk:has(.desk-list:not([data-yield])) .desk-detail .reveal { display: none; }
 /* 分隔线仍是一条细边，左右各留 4px 的抓取区，不占用布局宽度。 */
 .pane-divider { position: absolute; inset-block: 0; z-index: 10; width: 8px; cursor: col-resize; touch-action: none; user-select: none; }
 .pane-divider::after { content: ''; position: absolute; inset: 0 3px; }

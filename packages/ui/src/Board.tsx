@@ -4,8 +4,8 @@ import { formatElapsed, t } from './i18n';
 import { Reveal, SearchBox, useCompact, useRail } from './Shell';
 import { IncomingDetail } from './Inbox';
 import { TaskPage } from './TaskPage';
-import { WorkbenchPane } from './WorkbenchPane';
-import { columns, emptyFilters, groups, inInbox, matchesFilters, matchesQuery, sortRows, visibleIn, type Filters, type Group, type Row } from './workbench';
+import { useDesk, WorkbenchPane } from './WorkbenchPane';
+import { columns, emptyFilters, groups, inInbox, listTaskView, matchesFilters, matchesQuery, sortRows, visibleIn, type Filters, type Group, type Row } from './workbench';
 import { deviceLabel, hostFor, neverStarted, remoteDeviceOf, resumeTask, retryTask, useEntries, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
 import { Avatar, Button, Dialog, Empty, Icon, IconButton, Popup, ProjectIcon, STATUS, useMinuteTick, type IconName } from './ui';
@@ -262,7 +262,8 @@ function RowMeta({ row }: { row: Row }) {
 type RowProps = { row: Row; selected: boolean; now: number; hit?: string };
 function QueueRow({ row, selected, now, hit, progress, question }: RowProps & { progress: string; question?: boolean }) {
   return (
-    <button type="button" data-task-row={row.id} aria-pressed={selected} title={`${row.title} · ${progress}`} onClick={() => useStore.getState().open({ name: 'task', taskId: row.id })}
+    <button type="button" data-task-row={row.id} aria-pressed={selected} title={`${row.title} · ${progress}`}
+      onClick={() => useStore.getState().open(listTaskView(row.id, row.incoming ? null : useDesk.getState().panel))}
       className={`flex min-h-[60px] w-full items-start gap-2.5 rounded-ctrl border px-2.5 py-2 text-left ${selected ? 'border-selected bg-accent-soft' : 'border-transparent hover:bg-sel/50'}`}>
       <span className="mt-[3px] flex"><Mark group={row.group} status={row.task?.status} question={question} delayed={!!row.orgTask && !row.incoming && row.orgTask.delivery !== 'delivered'} /></span>
       <span className="flex min-w-0 flex-1 flex-col gap-1">

@@ -5,10 +5,28 @@ export const CHAT_MIN = 400;
 export const paneMin = { list: 280, panel: 320 };
 export type Pane = keyof typeof paneMin;
 
+// 拖动、方向键和读屏共用同一个上限。列表还要为打开的面板留位置。
+export function paneMax(pane: Pane, desk: number, reserve = CHAT_MIN): number {
+  return Math.max(paneMin[pane], desk - reserve);
+}
+
 // 相对按下时的实际宽度移动，抓住分隔线边缘时不会跳动。右侧面板的方向相反。
-export function resizedWidth(pane: Pane, start: number, dx: number, available: number): number {
+export function resizedWidth(pane: Pane, start: number, dx: number, desk: number, reserve = CHAT_MIN): number {
   const requested = pane === 'list' ? start + dx : start - dx;
-  return Math.max(paneMin[pane], Math.min(Math.round(requested), available - CHAT_MIN));
+  return Math.max(paneMin[pane], Math.min(Math.round(requested), paneMax(pane, desk, reserve)));
+}
+
+export function keyboardWidth(pane: Pane, current: number, key: 'ArrowLeft' | 'ArrowRight', desk: number, reserve = CHAT_MIN) {
+  const next = resizedWidth(pane, current, key === 'ArrowLeft' ? -24 : 24, desk, reserve);
+  return next === current ? undefined : next;
+}
+
+// 右侧面板打开时任务列表怎么让位（D38）：放得下照旧并排；放不下先把列表压窄，压到最窄还不够才收起。
+// reserve 是列表右边要留给对话和面板的宽度。收起后连对话和面板都放不下时，由任务页让面板盖住对话。
+// 还没量到工作台宽度（0）时先不收，免得一打开就闪一下。
+export function listFit(desk: number, panel: number | null): { reserve: number; hidden: boolean } {
+  const reserve = CHAT_MIN + (panel ?? 0);
+  return { reserve, hidden: panel !== null && desk > 0 && desk - reserve < paneMin.list };
 }
 
 // 只做显示投影。个人、组织、项目和搜索共用一份快照，不复制任务或替 Host 改状态。
@@ -17,6 +35,16 @@ export type Scope = 'mine' | 'sent' | 'all';
 export type TaskTab = 'changes' | 'terminal' | 'info';
 export type OrgTab = 'devices' | 'members' | 'requests' | 'audit';
 export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab; ask?: 'cancel' } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
+
+// 只在点列表行时延续打开的页签。看板、收件箱等入口仍由各自的打开请求决定。
+export function listTaskView(taskId: string, panel: { tab: TaskTab } | null): View {
+  return { name: 'task', taskId, ...(panel && { tab: panel.tab }) };
+}
+
+// 远端没有终端，临时显示信息，不改变切回本机时的选择。
+export function visibleTaskTab(tab: TaskTab, remote: boolean): TaskTab {
+  return remote && tab === 'terminal' ? 'info' : tab;
+}
 
 // 明确打开的任务可能还没到列表里。不能把它的确认框、面板和快捷键交给自动预览。
 export function taskRequest(view: View, taskId: string) {
