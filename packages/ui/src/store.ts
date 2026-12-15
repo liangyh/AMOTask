@@ -10,7 +10,8 @@ import { t } from './i18n';
 // 任务页右边面板里的页。对话不在里面：它一直在中间
 export type TaskTab = 'changes' | 'terminal' | 'info';
 export type OrgTab = 'devices' | 'members' | 'requests' | 'audit';
-export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
+// ask：打开任务页时顺带弹出哪个确认框（从看板卡片上点「放弃」过来的）
+export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab; ask?: 'cancel' } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
 // 等人处理的审批或提问。deviceId 有值的是别的设备上的
 export type Pending = QueryResult<'session.pending'>[number] & { deviceId?: string };
 export interface Stats { files: number; additions: number; deletions: number }
@@ -340,6 +341,25 @@ export async function hostFor(taskId: string): Promise<TaskHost> {
   const h = await host();
   const deviceId = remoteDeviceOf(useStore.getState(), taskId);
   return deviceId ? new RemoteClient(h, deviceId) : h;
+}
+// 出错停下的任务是哪一种（D36）：true 是没开始成的——工作区没准备好，agent 什么都没收到，留在待办、可以重试；
+// false 是做到一半断了的，留在进行中、可以接着做。选了项目的任务先准备工作区再启动 agent，所以没有工作区就是没开始成
+export function neverStarted(s: Remoteness & Pick<State, 'workspaces'>, task: Task): boolean {
+  if (task.status !== 'failed' || !task.projectId) return false;
+  return !(remoteDeviceOf(s, task.id) ? s.orgTasks[task.id]?.workspace : s.workspaces[task.id]);
+}
+type Done = { ok: true } | { ok: false; message: string };
+// 重试一个没开始成的任务：用上次写的需求再开始一次
+export async function retryTask(task: Task): Promise<Done> {
+  return (await hostFor(task.id)).command('run.start', { taskId: task.id, prompt: task.need.trim() || task.title });
+}
+// 接着做一个做到一半断了的任务：在它最后那个会话里说一句「接着做」，会话会重新接上 agent。
+// 连会话都没有的（agent 没启动起来）当成没开始成的，重试
+export async function resumeTask(task: Task): Promise<Done> {
+  const h = await hostFor(task.id);
+  const session = (await h.query('session.byTask', { taskId: task.id })).data.at(-1);
+  if (!session) return retryTask(task);
+  return h.command('session.send', { sessionId: session.id, text: t('task.resumeText') });
 }
 // 别的设备上的任务在组织任务板上的那一条；本机的任务是 null
 export const useRemote = (taskId: string): OrgTask | null => useStore((s) => (remoteDeviceOf(s, taskId) ? s.orgTasks[taskId]! : null));

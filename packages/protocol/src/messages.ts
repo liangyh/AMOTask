@@ -72,10 +72,12 @@ export const commandDefs = {
     result: z.object({}),
   },
   'workspace.prepare': {
+    // reopen：任务收尾过、现在重新打开（D36）。上次留着分支的（只保留分支、开了 PR）在那个分支上重建 worktree；
+    // 合并过的从基线分支现在的位置新开一个分支；直接在项目目录里的重新记一下起点。没准备成时上次的记录原样留着
     // 给任务准备工作区。按 mode 来，不替人换方式：选了 worktree 却建不了（不是 git 仓库、还没有提交）就失败
     // number：任务编号，分支名和 worktree 目录用它（task/12-login-retry）；不给就用任务 id 的前几位
     // setup、include、fetch 是项目设置（只对 worktree 有用）。准备的每一步发 workspace.progress；可以用 workspace.cancelPrepare 取消，取消时建了一半的 worktree 和分支会删掉
-    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional(), number: z.number().int().positive().optional(), setup: z.string().optional(), include: z.string().optional(), fetch: z.boolean().optional() }),
+    payload: z.object({ taskId: z.string(), repoPath: z.string(), title: z.string(), mode: WorkspaceModeSchema, base: z.string().optional(), number: z.number().int().positive().optional(), setup: z.string().optional(), include: z.string().optional(), fetch: z.boolean().optional(), reopen: z.boolean().optional() }),
     result: z.object({ path: z.string() }),
   },
   'workspace.finish': {
@@ -88,6 +90,17 @@ export const commandDefs = {
     // 开始一个还在待办的任务（或者上次没开始成、还没有会话的失败任务）：prompt 是发起人在任务里写的具体需求，也是发给 agent 的第一条消息。
     // 按顺序做：记下需求 → 排队 → 准备工作区 → 启动 agent 会话。
     payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    result: z.object({}),
+  },
+  'run.reopen': {
+    // 重新打开一个已经完成的任务（D36）：重建工作区 → 开一个新对话，prompt 是这一轮要做的事，也是新对话收到的第一条消息。
+    // 新对话不带之前的内容（用户定的），之前的对话留着能看。没准备成、或者准备时取消了，任务回到完成，什么都不变
+    payload: z.object({ taskId: z.string(), prompt: z.string().min(1), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    result: z.object({}),
+  },
+  'run.restart': {
+    // 重新开始一个已取消的任务（D36）：回到待办，标题、需求、之前的对话都在。改动在放弃时已经丢了，要重新发需求从头做
+    payload: z.object({ taskId: z.string() }),
     result: z.object({}),
   },
   'run.switchAgent': {

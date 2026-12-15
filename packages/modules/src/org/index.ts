@@ -195,7 +195,8 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     if ((cmd.type === 'approval.respond' || cmd.type === 'question.answer') && pol.approvals === 'owner') return '这台设备上的审批和提问只能由设备的主人处理';
     // 别人派来的任务最高用什么权限：默认只能用每个 agent 的第一种（每次询问）
     if (pol.permission === 'ask' && typeof p.permissionMode === 'string' && !agents.some((a) => a.permissionModes[0]?.id === p.permissionMode)) return '这台设备只允许别人派来的任务用「每次询问」的权限模式';
-    if (cmd.type === 'run.start') {
+    // 开始和重新打开都会让 agent 干活，一起算在同时能跑几个里
+    if (cmd.type === 'run.start' || cmd.type === 'run.reopen') {
       const running = (k.db.prepare(`SELECT COUNT(*) AS n FROM org_local WHERE created_by != ? AND status IN (${RUNNING.map(() => '?').join(', ')})`).get(m.member_id, ...RUNNING) as { n: number }).n;
       if (running >= pol.maxConcurrent) return `这台设备同时最多跑 ${pol.maxConcurrent} 个别人派来的任务，等前面的做完再开始`;
     }

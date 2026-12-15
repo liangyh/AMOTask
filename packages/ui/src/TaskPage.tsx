@@ -8,7 +8,7 @@ import { TerminalTab } from './Terminal';
 import { platformIcon } from './Org';
 import { Header } from './Shell';
 import { remember } from './prefs';
-import { deviceLabel, hostFor, modelsKey, prettyModel, sortItems, useAgentsFor, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
+import { deviceLabel, hostFor, modelsKey, prettyModel, resumeTask, sortItems, useAgentsFor, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
 import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, Ring, STATUS, deviceIcon, order, type IconName } from './ui';
 
 // 任务页（D31）：对话一直在中间，改动、终端、信息在右边的面板里，面板能拖宽、能收起。审批和提问直接出现在对话里，点了就发一条命令。
@@ -358,8 +358,9 @@ const COMPOSER_MAX = 240;
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 // blocked：现在不能在这里发消息的原因（别的设备上的任务轮不到我操作、还没送到、连不上主机），显示在输入框里
 // context：贴在输入框上沿的一行（这个任务在哪台设备、哪个项目、哪个分支上干活）
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked, context }: {
-  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string; context?: ReactNode;
+// startHint、startLabel：onStart 不是「开始任务」而是别的（重新打开一个完成的任务）时，输入框里的提示和发送按钮叫什么
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked, context, startHint, startLabel }: {
+  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string; context?: ReactNode; startHint?: string; startLabel?: string;
 }) {
   const [text, setText] = useState(initial);
   // 输入框跟着内容长高。宽度变了（拖右边的面板、面板盖住对话又回来）折行会变，也重新量一遍
@@ -429,7 +430,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
       : busy
       ? t('composer.starting')
       : onStart
-        ? t('composer.firstNeed')
+        ? (startHint ?? t('composer.firstNeed'))
         : !session
           ? t('composer.noSession')
           : steering
@@ -444,7 +445,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
               }[session.status];
 
   const canSend = canType && !!text.trim();
-  const sendLabel = onStart ? (initial ? t('composer.retry') : t('composer.sendAndStart')) : t('composer.send');
+  const sendLabel = onStart ? (startLabel ?? (initial ? t('composer.retry') : t('composer.sendAndStart'))) : t('composer.send');
   const round = 'inline-flex size-[var(--ctrl-h)] shrink-0 items-center justify-center rounded-full';
 
   return (
@@ -477,7 +478,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
             }}
             aria-label={onStart ? t('composer.needLabel') : t('composer.label', { agent: agentLabel })}
             rows={1}
-            autoFocus={!!onStart}
+            autoFocus={!!onStart && !startLabel}
             value={text}
             placeholder={placeholder}
             disabled={!canType}
@@ -699,7 +700,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
     remember.set('task.panelTab', which);
   };
   const [editing, setEditing] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  // 从看板卡片上点「放弃」过来的：打开就弹确认框，把后果写清楚
+  const [cancelling, setCancelling] = useState(view.name === 'task' && view.ask === 'cancel');
   const sessions = useStore((s) => s.sessions[taskId]);
   // 别的设备上的任务：agent、模型、项目都是那台设备上的；命令和查询经主机转过去（hostFor）
   const remote = useRemote(taskId);
@@ -713,7 +715,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 对话里 agent 名字后面显示的模型：agent 报上来的实际模型优先，没报过就用人选的
   // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容。
   // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次。sessions 还没加载完时不下结论。
-  const notStarted = sessions !== undefined && (task?.status === 'backlog' || task?.status === 'failed') && !session;
+  // 待办的任务可能有以前的会话（放弃之后又重新开始的，D36）：照样算还没开始，发出去的是新一轮的第一条需求
+  const notStarted = sessions !== undefined && (task?.status === 'backlog' || (task?.status === 'failed' && !session));
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
   const agentInfo = agents.find((a) => a.id === task?.agent);
@@ -739,11 +742,31 @@ export function TaskPage({ taskId }: { taskId: string }) {
     const r = await runStart(text, attachments);
     return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
   };
+  // 开始时带上的模型、权限、思考强度（选的是默认就不带）
+  const picked = () => ({ ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
   const runStart = async (text: string, attachments?: string[]) =>
-    (await hostFor(taskId)).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
+    (await hostFor(taskId)).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...picked() });
+  // 重新打开一个完成的任务（D36）：输入框里写的是这一轮要做的事，发出去就重新准备工作区、开一个新对话。
+  // reopening：从发出去到有结果这一段。这期间输入框不换，没打开成的话写的字还在
+  const [reopening, setReopening] = useState(false);
+  const reopen = async (text: string, attachments?: string[]): Promise<Result> => {
+    setReopening(true);
+    const r = await (await hostFor(taskId)).command('run.reopen', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...picked() });
+    setReopening(false);
+    if (r.ok) {
+      setStartModel('');
+      setStartMode('');
+      setStartEffort('');
+    }
+    // 准备过程中点了取消，不算出错
+    return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
+  };
   const [tuneError, setTuneError] = useState<string | null>(null);
+  const [reviving, setReviving] = useState(false);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
-  const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
+  // 发出去会开一个新会话的时候（还没开始的任务、重新打开完成的任务）：模型和权限选的是「开始时带上的」，不是现有会话上的
+  const fresh = notStarted || task?.status === 'done' || reopening;
+  const currentModel = fresh ? startModel || defaultModel : session?.model ?? defaultModel;
   const modelOptions = !canPickModel || !modelList ? [] : [
     ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.isDefault && m.label ? { short: m.label } : {}), ...(m.main ? {} : { group: t('model.older') }) })),
     ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
@@ -828,6 +851,16 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const act = !remote || !blocked; // 能不能对这个任务做操作（改名、放弃、归档）
   const canCancel = act && ['backlog', 'queued', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const canArchive = act && !task.archived && closed;
+  // 结束了的任务可以拿回来（D36）：完成的重新打开，已取消的重新开始。归档了的要先取消归档；
+  // 别的设备上的要轮得到我操作，而且那台设备现在连得上
+  const canRevive = !task.archived && (!remote || (canOperate && !!org?.connected && !!remoteDevice?.online));
+  const canReopen = task.status === 'done' && canRevive;
+  const revive = async (what: 'restart' | 'resume') => {
+    setReviving(true);
+    const r = what === 'restart' ? await (await hostFor(taskId)).command('run.restart', { taskId }) : await resumeTask(task);
+    setReviving(false);
+    setTuneError(r.ok ? null : r.message);
+  };
   const withdraw = async () => {
     const r = await (await host()).command('org.withdraw', { taskId });
     if (!r.ok) setTuneError(r.message);
@@ -836,7 +869,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
   // 别的设备上的任务：能操作它的人（发起人、那台设备的主人）都能换，换成那台设备上装好的 agent；让不让由那台设备把关
   const canSwitch = (!remote || !blocked) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
-  const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
+  const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : task.status === 'failed' && notStarted ? t('inbox.neverStarted') : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
   // 任务所在的项目叫什么（别的设备上的任务用那边报上来的名字）
   const placeName = remote ? remote.projectName : project?.name;
@@ -958,7 +991,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
                     {i > 0 && (
                       <div className="flex items-center gap-3 text-[length:var(--fs2)] text-fg3">
                         <span className="h-px flex-1 bg-line" />
-                        {t('task.switchedTo', { agent: label })}
+                        {sec.session.agent === sections[i - 1]!.session.agent ? t('task.newSession', { agent: label }) : t('task.switchedTo', { agent: label })}
                         <span className="h-px flex-1 bg-line" />
                       </div>
                     )}
@@ -993,16 +1026,34 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 </div>
               )}
               {!items.length && !problem && !notStarted && sessions !== undefined && task.status !== 'preparing' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
+              {/* 出错停下、已经结束的任务，在对话最后说清楚现在能做什么（D36） */}
+              {task.status === 'failed' && !notStarted && act && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line bg-surface px-3.5 py-2.5">
+                  <span className="min-w-0 flex-[1_1_260px] text-fg2">{t('task.stoppedHint', { agent: agentLabel })}</span>
+                  <Button kind="primary" disabled={reviving} onClick={() => void revive('resume')}>{reviving ? t('common.working') : t('card.resume')}</Button>
+                </div>
+              )}
+              {task.status === 'done' && (canReopen || task.archived) && !reopening && (
+                <p className="m-0 text-[length:var(--fs2)] text-fg3">{t(task.archived ? 'task.doneArchivedHint' : 'task.doneHint', { agent: agentLabel })}</p>
+              )}
+              {task.status === 'cancelled' && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line bg-surface px-3.5 py-2.5">
+                  <span className="min-w-0 flex-[1_1_260px] text-fg2">{t(task.archived ? 'task.cancelledArchivedHint' : 'task.cancelledHint')}</span>
+                  {canRevive && <Button disabled={reviving} onClick={() => void revive('restart')}>{reviving ? t('common.working') : t('task.restart')}</Button>}
+                </div>
+              )}
               <div ref={end} />
             </div>
           </div>
           <div className="px-5 pb-4 pt-3">
             <div className="mx-auto w-full max-w-[760px]">
               <Composer
-                key={notStarted ? 'start' : 'chat'}
+                key={notStarted ? 'start' : canReopen || reopening ? 'reopen' : 'chat'}
                 session={session}
-                closed={closed}
-                onStart={notStarted ? start : undefined}
+                closed={closed && !canReopen}
+                onStart={notStarted ? start : canReopen || reopening ? reopen : undefined}
+                startHint={notStarted ? undefined : t('task.reopenHint', { agent: agentLabel })}
+                startLabel={notStarted ? undefined : t('task.reopen')}
                 agentLabel={agentLabel}
                 initial={notStarted ? task.need : ''}
                 canSteer={agents.find((a) => a.id === session?.agent)?.steer}
@@ -1039,12 +1090,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   models: modelOptions,
                   modes,
                   model: currentModel,
-                  mode: notStarted ? startMode || modes[0]?.id || '' : session?.permissionMode ?? modes[0]?.id ?? '',
-                  onModel: (v) => (notStarted ? setStartModel(v) : void configure({ model: v })),
-                  onMode: (v) => (notStarted ? setStartMode(v) : void configure({ permissionMode: v })),
+                  mode: fresh ? startMode || modes[0]?.id || '' : session?.permissionMode ?? modes[0]?.id ?? '',
+                  onModel: (v) => (fresh ? setStartModel(v) : void configure({ model: v })),
+                  onMode: (v) => (fresh ? setStartMode(v) : void configure({ permissionMode: v })),
                   efforts,
-                  effort: notStarted ? startEffort || efforts[0]?.id || '' : session?.effort ?? efforts[0]?.id ?? '',
-                  onEffort: (v) => (notStarted ? setStartEffort(v) : void configure({ effort: v })),
+                  effort: fresh ? startEffort || efforts[0]?.id || '' : session?.effort ?? efforts[0]?.id ?? '',
+                  onEffort: (v) => (fresh ? setStartEffort(v) : void configure({ effort: v })),
                 }}
               />
               {tuneError && <span role="alert" className="mt-1 block px-1 text-[length:var(--fs2)] text-red">{tuneError}</span>}

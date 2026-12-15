@@ -20,7 +20,11 @@ export function runModule(): Module {
     name: 'run',
     setup(k: Kernel) {
       // agent 起草的提交信息记一份，界面刷新后还能找回来
-      migrate(k.db, 'run', [`CREATE TABLE run_drafts (task_id TEXT PRIMARY KEY, message TEXT NOT NULL, at INTEGER NOT NULL)`]);
+      // run_reopening：正在重新打开的任务。准备到一半 Host 重启了，靠它知道该放回「完成」而不是「待办」
+      migrate(k.db, 'run', [
+        `CREATE TABLE run_drafts (task_id TEXT PRIMARY KEY, message TEXT NOT NULL, at INTEGER NOT NULL)`,
+        `CREATE TABLE run_reopening (task_id TEXT PRIMARY KEY)`,
+      ]);
       k.queries.register('run.draft', (p) => (k.db.prepare('SELECT message, at FROM run_drafts WHERE task_id = ?').get(p.taskId) as { message: string; at: number } | undefined) ?? null);
 
       // 以系统的身份发命令。id 由调用方给：同一个事件、同一条命令重放时不会重复执行。
@@ -40,8 +44,9 @@ export function runModule(): Module {
       // 开始一个任务：（调用方已经把任务移到「准备中」）准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
       // 准备工作区可能要很久（git fetch、复制文件、setup 脚本），这段不排在事件队列里，免得别的任务的状态变化跟着等；
       // 前后改任务状态、启动会话还是排在队里。没开始成时任务标为失败；人取消了准备，任务回到待办。
+      // reopen：重新打开一个完成的任务（D36）。工作区按「重新打开」来准备；没准备成或者取消了，任务回到完成，什么都不变
       type Begun = { ok: true } | { ok: false; code: string; message: string };
-      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; effort?: string; attachments?: string[] } = {}): Promise<Begun> => {
+      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; effort?: string; attachments?: string[] } = {}, reopen = false): Promise<Begun> => {
         const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
         // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录；worktree 带上项目设置
         let cwd: string | undefined;
@@ -50,10 +55,10 @@ export function runModule(): Module {
           const prepared = await step('prepare', 'workspace.prepare', {
             taskId: t.id, repoPath: project.path, title: t.title, mode: t.workspaceMode ?? 'in_place',
             ...(t.baseBranch ? { base: t.baseBranch } : {}), ...(t.number ? { number: t.number } : {}),
-            setup: project.setupScript, include: project.include, fetch: project.fetch,
+            setup: project.setupScript, include: project.include, fetch: project.fetch, ...(reopen ? { reopen: true } : {}),
           });
           if (!prepared.ok) {
-            await serial(() => move(prepared.code === 'cancelled' ? 'backlog' : 'failed'));
+            await serial(() => move(reopen ? 'done' : prepared.code === 'cancelled' ? 'backlog' : 'failed'));
             return { ok: false, code: prepared.code, message: prepared.message };
           }
           cwd = (prepared.data as CommandData<'workspace.prepare'>).path;
@@ -112,8 +117,11 @@ export function runModule(): Module {
       recover = async () => {
         for (const t of (await query<Task[]>('task.list', {})) ?? []) {
           const step: Step = (name, type, payload) => send(`run:recover:${t.id}:${t.updatedAt}:${name}`, type, payload);
-          if (t.status === 'queued' || t.status === 'preparing') await step('backlog', 'task.move', { taskId: t.id, status: 'backlog' });
-          else if (t.status === 'finishing') {
+          if (t.status === 'queued' || t.status === 'preparing') {
+            // 重新打开到一半的放回完成，别的回到待办
+            const reopening = !!k.db.prepare('SELECT 1 FROM run_reopening WHERE task_id = ?').get(t.id);
+            await step('back', 'task.move', { taskId: t.id, status: reopening ? 'done' : 'backlog' });
+          } else if (t.status === 'finishing') {
             const ws = await query<Workspace>('workspace.get', { taskId: t.id });
             if (!ws || ws.status === 'active') await step('back', 'task.move', { taskId: t.id, status: 'in_review' });
             else {
@@ -155,6 +163,50 @@ export function runModule(): Module {
         if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
         return {};
       });
+
+      // 重新打开一个完成的任务（D36）：重建工作区，开一个新对话。新对话不带之前的内容（用户定的），prompt 就是它收到的第一条消息。
+      // 原来的需求不改；之前的会话都已经关了，留着能看。
+      k.commands.register('run.reopen', 'run', async (p, ctx) => {
+        const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+        const prompt = p.prompt.trim();
+        const task = await serial(async () => {
+          const t = await taskOf(p.taskId);
+          if (!t) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (t.status !== 'done') throw new CommandError('not_done', '只有已经完成的任务可以重新打开');
+          if (t.archived) throw new CommandError('archived', '这个任务已经归档了。先取消归档，再重新打开');
+          if (t.projectId && !(await query<Project>('project.get', { projectId: t.projectId }))) throw new CommandError('project_removed', '这个任务的项目已经从 AMOTask 里移除了，没法重新打开。把项目加回来再试');
+          k.db.prepare('INSERT OR REPLACE INTO run_reopening (task_id) VALUES (?)').run(t.id);
+          await queueUp(t, step);
+          return t;
+        });
+        try {
+          const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) }, true);
+          if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
+        } finally {
+          k.db.prepare('DELETE FROM run_reopening WHERE task_id = ?').run(task.id);
+        }
+        return {};
+      });
+
+      // 重新开始一个已取消的任务（D36）：忘掉上次的工作区（放弃时已经清掉了）→ 任务回到待办。
+      // 标题、需求、之前的对话都在；改动在放弃时已经丢了，要重新发需求从头做
+      k.commands.register('run.restart', 'run', (p, ctx) =>
+        serial(async () => {
+          const task = await taskOf(p.taskId);
+          if (!task) throw new CommandError('not_found', `没有任务 ${p.taskId}`);
+          if (task.status !== 'cancelled') throw new CommandError('not_cancelled', '只有已取消的任务可以重新开始');
+          if (task.archived) throw new CommandError('archived', '这个任务已经归档了。先取消归档，再重新开始');
+          if (task.projectId && !(await query<Project>('project.get', { projectId: task.projectId }))) throw new CommandError('project_removed', '这个任务的项目已经从 AMOTask 里移除了，没法重新开始。把项目加回来再试');
+          const step: Step = (name, type, payload) => send(`${ctx.commandId}:${name}`, type, payload);
+          if (await query<Workspace>('workspace.get', { taskId: task.id })) {
+            const forgot = await step('forget', 'workspace.forget', { taskId: task.id });
+            if (!forgot.ok) throw new CommandError(forgot.code, forgot.message);
+          }
+          const moved = await step('backlog', 'task.move', { taskId: task.id, status: 'backlog' });
+          if (!moved.ok) throw new CommandError(moved.code, moved.message);
+          return {};
+        }),
+      );
 
       // 换个 agent 接着做（D22）。新的 agent 看不到前面的对话，交接的话由界面写好、人可以改，作为它收到的第一条消息。
       // 顺序：停掉旧的（会话标成已结束，等着的审批和提问取消）→ 任务改成新的 agent → 在同一个工作区里起新的会话 → 任务回到进行中

@@ -8,18 +8,20 @@ export const TaskStatusSchema = z.enum(TASK_STATUSES);
 export type TaskStatus = z.infer<typeof TaskStatusSchema>;
 
 // 允许的状态流转。task 模块按这张表拒绝非法的移动。
+// 只有人能让任务结束（完成、已取消），结束了的也能拿回来（D36）：完成的可以重新打开，已取消的可以重新开始。
+// 失败不是结局：没开始成的可以重试，做到一半断了的可以接着做。
 export const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   backlog: ['queued', 'cancelled'],
-  queued: ['preparing', 'cancelled', 'backlog'], // backlog：排着队时 Host 重启了，回到待办
-  preparing: ['running', 'failed', 'backlog'], // backlog：人取消了准备，任务回到待办
+  queued: ['preparing', 'cancelled', 'backlog', 'done'], // backlog：排着队时 Host 重启了，回到待办；done：重新打开到一半 Host 重启了，回到完成
+  preparing: ['running', 'failed', 'backlog', 'done'], // backlog：人取消了准备，任务回到待办；done：重新打开时没准备成或者取消了，回到完成
   // cancelled：人放弃了这个任务。除了正在准备和收尾的那一小会儿，没结束的任务都可以放弃。
   running: ['needs_input', 'in_review', 'failed', 'cancelled'],
   needs_input: ['running', 'in_review', 'failed', 'cancelled'], // in_review：等人的时候被人叫停
   in_review: ['running', 'finishing', 'cancelled'],
   finishing: ['in_review', 'done', 'cancelled'], // cancelled：收尾时选了丢弃
-  done: [],
+  done: ['queued'], // 重新打开：重建工作区，开一个新对话接着做
   failed: ['queued', 'running', 'cancelled'], // running：断开的会话重新接上了
-  cancelled: [],
+  cancelled: ['backlog'], // 重新开始：回到待办，标题和需求还在，改动在放弃时已经丢了
 };
 
 // 任务在哪里干活。建任务时由人明确选，系统不替人决定：

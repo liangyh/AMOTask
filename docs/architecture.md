@@ -193,7 +193,7 @@ stateDiagram-v2
     state "待审阅" as in_review
     state "收尾中" as finishing
     state "完成" as done
-    state "失败" as failed
+    state "出错停下" as failed
     state "已取消" as cancelled
 
     [*] --> backlog
@@ -211,8 +211,14 @@ stateDiagram-v2
     in_review --> finishing: 选择收尾方式
     finishing --> in_review: 合并冲突
     finishing --> done
-    done --> [*]
+    preparing --> backlog: 取消准备
+    failed --> queued: 没开始成的重试
+    failed --> running: 接着做（会话重新接上）
+    done --> queued: 重新打开（新对话）
+    cancelled --> backlog: 重新开始
 ```
+
+只有人能让任务结束（D36）：「完成」是人收尾过的，「已取消」是人放弃的。「出错停下」不是结局——没开始成的（工作区没准备好）留在待办、可以重试，做到一半断了的留在进行中、可以接着做。结束了的也能拿回来：完成的重新打开（`run.reopen`：重建工作区、开一个新对话，不带之前的内容），已取消的重新开始（`run.restart`：回到待办，从头做）。重新打开没准备成或者取消了准备，任务回到完成（`preparing → done`）。
 
 「等待你」是整个产品里最重要的状态：看板卡片、托盘图标、系统通知和「需要你」汇总页都由它驱动。
 

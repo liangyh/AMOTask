@@ -821,6 +821,8 @@ function describeCommand(type: string, payload: unknown): string | null {
     case 'question.answer': return p.answers ? '回答了提问，任务' : '跳过了提问，任务';
     case 'run.finish': return `收尾（${FINISH[String(p.action)] ?? String(p.action)}）了任务`;
     case 'run.cancel': return '放弃了任务';
+    case 'run.reopen': return '重新打开了任务';
+    case 'run.restart': return '重新开始了任务';
     case 'run.switchAgent': return `换成 ${String(p.agent)} 接着做任务`;
     case 'task.archive': return '归档了任务';
     default: return null;

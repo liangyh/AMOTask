@@ -185,7 +185,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
     async start(k: Kernel) {
       const rows = k.db.prepare('SELECT * FROM workspace_prep WHERE running = 1').all() as { task_id: string; steps: string; log: string; repo_path: string | null; path: string | null; branch: string | null }[];
       for (const r of rows) {
-        const done = k.db.prepare('SELECT 1 FROM workspaces WHERE task_id = ?').get(r.task_id);
+        // 重新打开到一半的任务还留着上次收尾过的记录，那不算准备好了
+        const done = k.db.prepare("SELECT 1 FROM workspaces WHERE task_id = ? AND status = 'active'").get(r.task_id);
         if (!done && r.repo_path && r.path) {
           await tryGit(r.repo_path, ['worktree', 'remove', '--force', r.path]);
           if (r.branch) await tryGit(r.repo_path, ['branch', '-D', r.branch]);
@@ -234,7 +235,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         k.db
           .prepare(
             `INSERT INTO workspaces (task_id, repo_path, mode, path, branch, base_branch, base_commit, status, created_at, pr_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON CONFLICT(task_id) DO UPDATE SET status = excluded.status, pr_url = excluded.pr_url`,
+             ON CONFLICT(task_id) DO UPDATE SET repo_path = excluded.repo_path, mode = excluded.mode, path = excluded.path, branch = excluded.branch,
+               base_branch = excluded.base_branch, base_commit = excluded.base_commit, status = excluded.status, created_at = excluded.created_at, pr_url = excluded.pr_url`,
           )
           .run(w.taskId, w.repoPath, w.mode, w.path, w.branch, w.baseBranch, w.baseCommit, w.status, w.createdAt, w.prUrl ?? null);
 
@@ -265,7 +267,9 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
 
       k.commands.register('workspace.prepare', 'workspace', async (p, ctx) => {
         const had = get(p.taskId);
-        if (had) return { path: had.path };
+        // 重新打开（D36）：上次的工作区收尾过了，这次重新准备。没准备成时上次的记录原样留着
+        const again = !!p.reopen && !!had && had.status !== 'active';
+        if (had && !again) return { path: had.path };
         // 没准备成：记下原因（任务页要显示），发事件，命令失败。不会悄悄换一种方式。
         const fail = (reason: string): never => {
           k.db.prepare('INSERT INTO workspace_problems (task_id, reason) VALUES (?, ?) ON CONFLICT(task_id) DO UPDATE SET reason = excluded.reason').run(p.taskId, reason);
@@ -278,6 +282,10 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
         if (top && wanted && (await tryGit(p.repoPath, ['rev-parse', '--verify', '-q', `refs/heads/${wanted}`])) === null) fail(`项目里没有分支 ${wanted}，建不了 worktree。`);
         const head = top ? await tryGit(p.repoPath, ['rev-parse', wanted ? `refs/heads/${wanted}` : 'HEAD']) : null;
         const baseBranch = wanted ?? (head ? await tryGit(p.repoPath, ['symbolic-ref', '--short', '-q', 'HEAD']) : null);
+        // 重新打开时，上次留着分支的（只保留分支、开了 PR）接着用那个分支，前提是它还在。
+        // 合并过的、分支已经不在了的，和新任务一样从基线分支现在的位置新开一个
+        const kept = again && p.mode === 'worktree' && had!.mode === 'worktree' && (had!.status === 'kept' || had!.status === 'pr') ? had!.branch : null;
+        const keepOn = kept && top && (await tryGit(p.repoPath, ['rev-parse', '--verify', '-q', `refs/heads/${kept}`])) !== null ? kept : null;
         // 直接在项目目录里干活：不建分支。是 git 仓库的话记下开始时的提交，之后可以对比着看改动。
         let w: Workspace = {
           taskId: p.taskId, repoPath: p.repoPath, mode: 'in_place', path: p.repoPath, branch: null, baseBranch, baseCommit: head,
@@ -293,7 +301,15 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
           const taken = async (b: string, dir: string) => existsSync(dir) || (await tryGit(p.repoPath, ['rev-parse', '--verify', '-q', `refs/heads/${b}`])) !== null;
           const named = (n: string) => ({ branch: ['task', [n, slug(p.title)].filter(Boolean).join('-')].join('/'), path: join(worktreesDir, basename(p.repoPath), n) });
           let { branch, path } = named(name);
-          if (name !== short && (await taken(branch, path))) ({ branch, path } = named(`${name}-${short}`));
+          if (keepOn) {
+            // 接着用上次的分支：只要找一个空着的目录
+            branch = keepOn;
+            for (let i = 2; existsSync(path); i++) path = named(`${name}-${short}-${i}`).path;
+          } else {
+            if (name !== short && (await taken(branch, path))) ({ branch, path } = named(`${name}-${short}`));
+            // 重新打开过不止一次、上次的分支又还留着：接着往后编号
+            for (let i = 2; again && (await taken(branch, path)); i++) ({ branch, path } = named(`${name}-${short}-${i}`));
+          }
           mkdirSync(join(worktreesDir, basename(p.repoPath)), { recursive: true });
 
           // 准备分四步，每一步发 workspace.progress，界面上看得到进行到哪了；能随时取消（workspace.cancelPrepare）
@@ -307,15 +323,16 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
             ctx.emit('workspace.progress', { taskId: p.taskId, steps: steps.map((s) => ({ ...s })) });
           };
           let created = false;
-          // 取消：停在哪一步就把哪一步标成取消；建了一半的 worktree 和分支删掉，不留东西，下次重新来
+          // 取消：停在哪一步就把哪一步标成取消；建了一半的 worktree 和分支删掉，不留东西，下次重新来。
+          // 接着用的是上次留下的分支时，分支不是这次建的，不删
           const cancelled = async (step: PrepStep['step']): Promise<never> => {
             if (created) {
               await tryGit(p.repoPath, ['worktree', 'remove', '--force', path]);
-              await tryGit(p.repoPath, ['branch', '-D', branch]);
+              if (!keepOn) await tryGit(p.repoPath, ['branch', '-D', branch]);
               if (existsSync(path) && path.startsWith(worktreesDir + sep)) rmSync(path, { recursive: true, force: true });
             }
             mark(step, 'cancelled');
-            throw new CommandError('cancelled', '准备已取消，任务回到了待办。');
+            throw new CommandError('cancelled', again ? '准备已取消，任务还是完成的状态。' : '准备已取消，任务回到了待办。');
           };
           const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
           try {
@@ -339,11 +356,14 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
             if (ctrl.signal.aborted) await cancelled('worktree');
             mark('worktree', 'running');
             try {
-              await git(p.repoPath, ['worktree', 'add', '-b', branch, path, head!]);
+              await git(p.repoPath, keepOn ? ['worktree', 'add', path, branch] : ['worktree', 'add', '-b', branch, path, head!]);
               created = true;
-              k.db.prepare('UPDATE workspace_prep SET repo_path = ?, path = ?, branch = ? WHERE task_id = ?').run(p.repoPath, path, branch, p.taskId);
+              // 记下建到哪了，Host 这时候重启的话靠它收拾。不是这次建的分支不记，免得被当成半成品删掉
+              k.db.prepare('UPDATE workspace_prep SET repo_path = ?, path = ?, branch = ? WHERE task_id = ?').run(p.repoPath, path, keepOn ? null : branch, p.taskId);
             } catch (e) {
               mark('worktree', 'failed', msg(e));
+              // 上次留下的分支正被别的目录检出着（比如项目目录切到了它）：git 不让再检出一份。说清楚，不替人切分支
+              if (keepOn && /already (checked out|used by)/i.test(msg(e))) fail(`上次留下的分支 ${branch} 正被别的目录检出着，建不了 worktree。先在那个目录里切到别的分支，再重新打开。（${msg(e)}）`);
               fail(`建 worktree 失败：${msg(e)}`);
             }
             mark('worktree', 'done', branch);
@@ -387,6 +407,8 @@ export function workspaceModule(opts: { worktreesDir: string; open?: Opener; gh?
             savePrep(p.taskId, steps, log);
           }
           w = { ...w, mode: 'worktree', path, branch };
+          // 接着上次的分支做：改动还是对比这个分支从基线分出来的地方，上一轮做的也看得到
+          if (keepOn) w.baseCommit = (await tryGit(p.repoPath, ['merge-base', branch, head!])) ?? had!.base_commit ?? head;
         }
         save(w);
         // 这次准备成了，上次失败留下的原因作废

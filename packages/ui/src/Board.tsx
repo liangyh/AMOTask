@@ -3,7 +3,7 @@ import { host, isMac } from './host';
 import { formatAgo, formatElapsed, t } from './i18n';
 import { remember } from './prefs';
 import { Header } from './Shell';
-import { deviceLabel, hostFor, remoteDeviceOf, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
+import { deviceLabel, hostFor, neverStarted, remoteDeviceOf, resumeTask, retryTask, useBoardTasks, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
 import { Button, Empty, Icon, Popup, StatusLine, useMinuteTick } from './ui';
 
@@ -11,13 +11,16 @@ import { Button, Empty, Icon, Popup, StatusLine, useMinuteTick } from './ui';
 // 任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
 // 等我处理的审批和提问在卡片底下用琥珀色标出来，可以直接批准、拒绝或选答案。
 // 顶上只有一行：「看板」「列表」两个页签，右边是设备筛选和搜索。按项目筛选在侧栏里点。
+// 出错停下的任务不算结束（D36）：没开始成的留在待办，做到一半断了的留在进行中，卡片上直接能重试或接着做。
+// 「完成」那一列只放人亲手结束的：完成的和已取消的。
 
+// statuses 的先后就是这一列里从上到下的顺序：要人处理的（等你、出错停下）排在最前面。
+// failed 在两列里都有：没开始成的算待办，做到一半断了的算进行中（见 neverStarted）
 const COLUMNS: { name: 'board.todo' | 'board.doing' | 'board.review' | 'board.done'; statuses: TaskStatus[] }[] = [
-  { name: 'board.todo', statuses: ['backlog', 'queued'] },
-  // 「等你」的任务排在进行中那一列的最前面
-  { name: 'board.doing', statuses: ['needs_input', 'preparing', 'running'] },
+  { name: 'board.todo', statuses: ['failed', 'backlog', 'queued'] },
+  { name: 'board.doing', statuses: ['needs_input', 'failed', 'preparing', 'running'] },
   { name: 'board.review', statuses: ['in_review', 'finishing'] },
-  { name: 'board.done', statuses: ['done', 'failed', 'cancelled'] },
+  { name: 'board.done', statuses: ['done', 'cancelled'] },
 ];
 
 // 等人处理的那件事用一句话说出来：要批准的操作，或者要回答的问题
@@ -57,6 +60,8 @@ function useCardInfo(task: Task, now: number) {
   // 主人就是我自己、也不是别人派来的：卡片上不用每张都写一遍「我」
   const ownerIsJustMe = !owner || owner.slice(owner.indexOf('|') + 1) === t('org.me');
   const deviceName = useDeviceLabel(remote?.deviceId);
+  // 出错停下的是哪一种：没开始成的，还是做到一半断了的
+  const never = useStore((s) => neverStarted(s, task));
   // 还没送到那台设备：卡片上写它卡在哪一步
   const undelivered = remote && remote.delivery !== 'delivered' ? (remote.delivery === 'rejected' ? t('delivery.rejected') : t(`delivery.${remote.delivery}`, { device: deviceName })) : undefined;
   const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept' || workspace.status === 'pr') ? workspace.branch : null;
@@ -94,7 +99,7 @@ function useCardInfo(task: Task, now: number) {
         if (remote) return t('card.reviewRemote');
         return t(task.projectId ? 'card.reviewNoChanges' : 'card.reviewReply');
       case 'failed':
-        return t('card.failed');
+        return t(never ? 'card.neverStarted' : 'card.stopped');
       case 'done':
         if (workspace?.status === 'merged') return t('card.merged');
         if (workspace?.status === 'kept' && workspace.branch) return t('card.kept');
@@ -107,7 +112,7 @@ function useCardInfo(task: Task, now: number) {
         return undefined;
     }
   })();
-  return { project, agent, workspace, pending, branch, inPlace, status, owner, ownerIsJustMe };
+  return { project, agent, workspace, pending, branch, inPlace, status, owner, ownerIsJustMe, never };
 }
 
 // 主人：名字前面一个圆的首字
@@ -168,6 +173,28 @@ function Todo({ task, pending, compact }: { task: Task; pending: Pending; compac
   );
 }
 
+// 出错停下的任务，卡片上直接给出路（D36）：没开始成的「重试」（用上次写的需求再开始一次），做到一半断了的「接着做」。
+// 放弃会删掉 worktree 和里面的改动，要先看清后果再确认：点了打开任务，在那里弹确认框。点这一块不会打开任务
+function Stopped({ task, never, compact }: { task: Task; never: boolean; compact?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true);
+    const r = await (never ? retryTask(task) : resumeTask(task));
+    setBusy(false);
+    setError(r.ok ? null : r.message);
+  };
+  return (
+    <div role="group" aria-label={t('card.stoppedActions')} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className={`flex cursor-default flex-col gap-1.5 text-[length:var(--fs2)] ${compact ? '' : 'mt-0.5'}`}>
+      <span className="flex flex-wrap items-center gap-1.5">
+        <Button small kind="primary" disabled={busy} onClick={() => void go()}>{busy ? t('common.working') : t(never ? 'card.retry' : 'card.resume')}</Button>
+        <Button small disabled={busy} onClick={() => useStore.getState().open({ name: 'task', taskId: task.id, ask: 'cancel' })}>{t('card.giveUp')}</Button>
+      </span>
+      {error && <span role="alert" className="text-red">{error}</span>}
+    </div>
+  );
+}
+
 // 搜索命中会话内容时，在卡片上显示找到的那句话（截出关键字前后一段）
 const around = (text: string, q: string) => {
   const flat = text.replace(/\s+/g, ' ');
@@ -182,14 +209,15 @@ function Hit({ text }: { text?: string }) {
 // 卡片三行：任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
 // 等我处理的那一件在最底下，可以直接答
 function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, status, owner, ownerIsJustMe, branch, workspace } = useCardInfo(task, now);
+  const { project, agent, pending, status, owner, ownerIsJustMe, branch, workspace, never } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input' && !!pending;
+  const canOperate = useCanOperate(task.id);
   // 在哪里干活：用 worktree 的写分支名（有分支名就说明是 worktree）；直接在项目目录里的写明，后面是开始时所在的分支。
   // 没选项目的、还没建出分支的不写
   const mode = task.projectId ? (workspace?.mode ?? task.workspaceMode) : null;
   const ref = mode === 'worktree' ? branch : mode === 'in_place' ? (workspace?.baseBranch ?? null) : null;
-  // 完成那一列的（做完的、失败的、取消的）名字淡一些，把注意力留给前面三列
-  const over = task.status === 'done' || task.status === 'cancelled' || task.status === 'failed';
+  // 完成那一列的（做完的、取消的）名字淡一些，把注意力留给前面三列
+  const over = task.status === 'done' || task.status === 'cancelled';
   return (
     <div
       role="button"
@@ -215,15 +243,17 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
       </span>
       <Hit text={hit} />
       {waiting && <Todo task={task} pending={pending!} />}
+      {task.status === 'failed' && canOperate && <Stopped task={task} never={never} />}
     </div>
   );
 }
 
 // 列表视图：一行一个任务，等你的排在最前面
-const ORDER: TaskStatus[] = ['needs_input', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
+const ORDER: TaskStatus[] = ['needs_input', 'failed', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
 function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, branch, inPlace, status, owner } = useCardInfo(task, now);
+  const { project, agent, pending, branch, inPlace, status, owner, never } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input' && !!pending;
+  const canOperate = useCanOperate(task.id);
   return (
     <tr onClick={() => openTask(task)} className="cursor-pointer hover:bg-sel/40">
       <td className="relative border-b border-line py-2 pl-3 pr-2.5 align-middle">
@@ -236,6 +266,7 @@ function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
       <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
         <span className="flex min-w-0"><StatusLine status={task.status}>{status}</StatusLine></span>
         {waiting && <div className="mt-1.5"><Todo task={task} pending={pending!} compact /></div>}
+        {task.status === 'failed' && canOperate && <div className="mt-1.5"><Stopped task={task} never={never} compact /></div>}
       </td>
       <td className="border-b border-line px-2.5 py-2 align-middle text-fg3">
         {(branch || inPlace) && <span className={`block truncate ${branch ? 'font-mono text-[11.5px]' : 'text-[length:var(--fs2)]'}`}>{branch ?? t('card.inPlace')}</span>}
@@ -277,6 +308,9 @@ export function BoardPage() {
   const onDevice = (x: Task) => !deviceFilter || (deviceFilter === 'local' ? !!local[x.id] : !local[x.id] && orgTasks[x.id]?.deviceId === deviceFilter);
   const projects = useStore((s) => s.projects);
   const workspaces = useStore((s) => s.workspaces);
+  const archived = useStore((s) => s.archived);
+  // 出错停下的任务放哪一列：没开始成的在待办，做到一半断了的在进行中
+  const never = (x: Task) => neverStarted({ workspaces, orgTasks, tasks: local, archived, org }, x);
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const projectFilter = useStore((s) => s.projectFilter);
@@ -349,7 +383,9 @@ export function BoardPage() {
         ) : (
         <div className={`flex flex-wrap items-start gap-3 pb-5 pt-3 ${pad}`}>
           {COLUMNS.map((col) => {
-            const list = all.filter((x) => col.statuses.includes(x.status)).sort((a, b) => col.statuses.indexOf(a.status) - col.statuses.indexOf(b.status));
+            const list = all
+              .filter((x) => col.statuses.includes(x.status) && (x.status !== 'failed' || (col.name === 'board.todo') === never(x)))
+              .sort((a, b) => col.statuses.indexOf(a.status) - col.statuses.indexOf(b.status));
             const over = list.filter(isOver);
             return (
               <section key={col.name} className="flex min-w-0 flex-[1_1_220px] flex-col gap-2">
@@ -362,7 +398,7 @@ export function BoardPage() {
                       <Icon name="plus" size={14} />
                     </button>
                   )}
-                  {/* 完成和已取消的可以一次收起来；失败的留着，它们还能接着聊或者放弃 */}
+                  {/* 完成和已取消的可以一次收起来 */}
                   {col.name === 'board.done' && over.length > 0 && (
                     <button type="button" title={t('board.archiveAllHint')} onClick={() => void archiveAll(over)} className="rounded-ctrl px-1 text-[length:var(--fs2)] text-fg3 hover:text-fg">{t('board.archiveAll')}</button>
                   )}

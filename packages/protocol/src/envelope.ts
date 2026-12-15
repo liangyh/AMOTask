@@ -46,7 +46,7 @@ export const ORIGIN_ALLOWED: Record<Origin, readonly CommandType[] | '*'> = {
   // 具体让不让（谁派的、哪个任务、什么权限）由设备策略再把一次关
   hub: [
     'task.create', 'task.update', 'task.archive', 'task.unarchive',
-    'run.start', 'run.finish', 'run.cancel', 'run.draftCommit', 'run.switchAgent', 'workspace.cancelPrepare',
+    'run.start', 'run.finish', 'run.cancel', 'run.reopen', 'run.restart', 'run.draftCommit', 'run.switchAgent', 'workspace.cancelPrepare',
     'session.send', 'session.interrupt', 'session.configure', 'approval.respond', 'question.answer',
   ],
   automation: ['task.create'],
