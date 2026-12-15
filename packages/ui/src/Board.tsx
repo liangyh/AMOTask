@@ -1,14 +1,16 @@
 import type { Item, Task, TaskStatus } from '@amotask/protocol';
-import { host, isMac, keyHint } from './host';
+import { host, isMac } from './host';
 import { formatAgo, formatElapsed, t } from './i18n';
 import { remember } from './prefs';
-import { Header, PageTitle } from './Shell';
-import { deviceLabel, hostFor, remoteDeviceOf, remoteProjectGroups, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
+import { Header } from './Shell';
+import { deviceLabel, hostFor, remoteDeviceOf, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
-import { Button, Dot, Empty, Icon, IconButton, Popup, Seg, StatusLine, useMinuteTick } from './ui';
+import { Button, Empty, Icon, Popup, StatusLine, useMinuteTick } from './ui';
 
-// 看板：四列（待办、进行中、待审阅、完成）照设计稿的 board.mjs。卡片后来按用户的要求重做了（D30）：
-// 任务名字、主人、进度（走到哪了、为什么停在这）、项目和 agent、在哪里干活（worktree 和分支名）；等我处理的审批和提问在卡片底下用琥珀色标出来，可以直接批准、拒绝或选答案。
+// 看板：四列（待办、进行中、待审阅、完成）照设计稿的 board.mjs。卡片按用户的要求重做过两轮（D30、D35），现在是三行：
+// 任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
+// 等我处理的审批和提问在卡片底下用琥珀色标出来，可以直接批准、拒绝或选答案。
+// 顶上只有一行：「看板」「列表」两个页签，右边是设备筛选和搜索。按项目筛选在侧栏里点。
 
 const COLUMNS: { name: 'board.todo' | 'board.doing' | 'board.review' | 'board.done'; statuses: TaskStatus[] }[] = [
   { name: 'board.todo', statuses: ['backlog', 'queued'] },
@@ -52,6 +54,8 @@ function useCardInfo(task: Task, now: number) {
     const real = (deviceId ? s.org.members.find((m) => m.id === d?.memberId)?.name : s.org.me?.name) ?? name;
     return `${real.slice(0, 1)}|${[name, by ? t('card.by', { name: by }) : '', d && !d.online ? t('org.offlineState') : ''].filter(Boolean).join(' · ')}`;
   });
+  // 主人就是我自己、也不是别人派来的：卡片上不用每张都写一遍「我」
+  const ownerIsJustMe = !owner || owner.slice(owner.indexOf('|') + 1) === t('org.me');
   const deviceName = useDeviceLabel(remote?.deviceId);
   // 还没送到那台设备：卡片上写它卡在哪一步
   const undelivered = remote && remote.delivery !== 'delivered' ? (remote.delivery === 'rejected' ? t('delivery.rejected') : t(`delivery.${remote.delivery}`, { device: deviceName })) : undefined;
@@ -76,7 +80,8 @@ function useCardInfo(task: Task, now: number) {
       case 'preparing':
         return t('card.preparing');
       case 'running':
-        return `${t('status.running')} · ${formatElapsed(now - task.updatedAt)}`;
+        // 知道它现在在做哪一步，就写「多久 · 在做什么」；不知道就写「进行中 · 多久」
+        return doing ? `${formatElapsed(now - task.updatedAt)} · ${doing}` : `${t('status.running')} · ${formatElapsed(now - task.updatedAt)}`;
       case 'needs_input': {
         const kind = pending?.item.kind ?? remote?.waiting;
         // 等的不是我（别人设备上的任务，轮不到我答）：写在等人，不写「等你」
@@ -102,15 +107,15 @@ function useCardInfo(task: Task, now: number) {
         return undefined;
     }
   })();
-  return { project, agent, workspace, pending, branch, inPlace, status, owner, doing };
+  return { project, agent, workspace, pending, branch, inPlace, status, owner, ownerIsJustMe };
 }
 
-// 主人那一行：名字前面一个圆的首字
-function Owner({ owner }: { owner: string | null }) {
+// 主人：名字前面一个圆的首字
+function Owner({ owner, className = '' }: { owner: string | null; className?: string }) {
   if (!owner) return null;
   const [initial, text] = [owner.slice(0, owner.indexOf('|')), owner.slice(owner.indexOf('|') + 1)];
   return (
-    <span className="flex min-w-0 items-center gap-1.5 text-[length:var(--fs2)] text-fg2">
+    <span title={text} className={`flex min-w-0 items-center gap-1.5 text-[length:var(--fs2)] text-fg2 ${className}`}>
       <span aria-hidden="true" className="inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-line bg-raised text-[10px] leading-none">{initial}</span>
       <span className="min-w-0 truncate">{text}</span>
     </span>
@@ -174,13 +179,17 @@ function Hit({ text }: { text?: string }) {
   return text ? <span className="line-clamp-2 text-[length:var(--fs2)] text-fg3">{t('board.hitInSession', { text })}</span> : null;
 }
 
-// 卡片从上到下：任务名字、主人、进度（走到哪了、为什么停在这）、项目和 agent；等我处理的那一件在最底下，可以直接答
+// 卡片三行：任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
+// 等我处理的那一件在最底下，可以直接答
 function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, status, owner, doing, branch, workspace } = useCardInfo(task, now);
+  const { project, agent, pending, status, owner, ownerIsJustMe, branch, workspace } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input' && !!pending;
-  // 在哪里干活：独立的 worktree（带分支名），还是直接在项目目录里（带开始时所在的分支）。没选项目的任务没有这一行
+  // 在哪里干活：用 worktree 的写分支名（有分支名就说明是 worktree）；直接在项目目录里的写明，后面是开始时所在的分支。
+  // 没选项目的、还没建出分支的不写
   const mode = task.projectId ? (workspace?.mode ?? task.workspaceMode) : null;
   const ref = mode === 'worktree' ? branch : mode === 'in_place' ? (workspace?.baseBranch ?? null) : null;
+  // 完成那一列的（做完的、失败的、取消的）名字淡一些，把注意力留给前面三列
+  const over = task.status === 'done' || task.status === 'cancelled' || task.status === 'failed';
   return (
     <div
       role="button"
@@ -192,23 +201,18 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
           openTask(task);
         }
       }}
-      className={`flex cursor-pointer flex-col gap-1.5 rounded-card border bg-surface p-3 text-left ${waiting ? 'border-amber-line' : 'border-line'}`}
+      className={`flex cursor-pointer flex-col gap-1.5 rounded-card border bg-surface p-3 text-left hover:border-fg3/50 ${waiting ? 'border-amber-line' : 'border-line'}`}
     >
-      <span className="line-clamp-2 font-semibold leading-[19px]">{task.title}</span>
-      <Owner owner={owner} />
+      <span className={`line-clamp-2 font-semibold leading-[19px] ${over ? 'text-fg2' : ''}`}>{task.title}</span>
       <span className="flex min-w-0 text-[length:var(--fs2)]"><StatusLine status={task.status}>{status}</StatusLine></span>
-      {doing && <span className="truncate pl-[14px] text-[length:var(--fs2)] text-fg3">{doing}</span>}
-      <span className="flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3">
-        <Icon name="folder" size={12} />
-        <span className="min-w-0 truncate">{[project ?? t('card.noProject'), agent].filter(Boolean).join(' · ')}</span>
-      </span>
-      {mode && (
-        <span className="flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3" title={ref ?? undefined}>
-          <Icon name={mode === 'worktree' ? 'branch' : 'pencil'} size={12} />
-          <span className="shrink-0 whitespace-nowrap">{t(mode === 'worktree' ? 'card.worktree' : 'card.inPlace')}</span>
-          {ref && <span className="min-w-0 truncate font-mono text-[11.5px]">{ref}</span>}
+      <span className="flex min-w-0 items-center gap-2 text-[length:var(--fs2)] text-fg3">
+        <span className="min-w-0 flex-1 truncate" title={ref ?? undefined}>
+          {[project ?? t('card.noProject'), agent].filter(Boolean).join(' · ')}
+          {mode === 'in_place' && ` · ${t('card.inPlace')}`}
+          {ref && <> · <span className="font-mono text-[11.5px]">{ref}</span></>}
         </span>
-      )}
+        {!ownerIsJustMe && <Owner owner={owner} className="max-w-[55%] shrink-0" />}
+      </span>
       <Hit text={hit} />
       {waiting && <Todo task={task} pending={pending!} />}
     </div>
@@ -218,7 +222,7 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
 // 列表视图：一行一个任务，等你的排在最前面
 const ORDER: TaskStatus[] = ['needs_input', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
 function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, branch, inPlace, status, owner, doing } = useCardInfo(task, now);
+  const { project, agent, pending, branch, inPlace, status, owner } = useCardInfo(task, now);
   const waiting = task.status === 'needs_input' && !!pending;
   return (
     <tr onClick={() => openTask(task)} className="cursor-pointer hover:bg-sel/40">
@@ -231,7 +235,6 @@ function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
       <td className="border-b border-line px-2.5 py-2 align-middle"><Owner owner={owner} /></td>
       <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
         <span className="flex min-w-0"><StatusLine status={task.status}>{status}</StatusLine></span>
-        {doing && <span className="mt-0.5 block truncate pl-[14px] text-fg3">{doing}</span>}
         {waiting && <div className="mt-1.5"><Todo task={task} pending={pending!} compact /></div>}
       </td>
       <td className="border-b border-line px-2.5 py-2 align-middle text-fg3">
@@ -277,7 +280,6 @@ export function BoardPage() {
   const query = useStore((s) => s.query);
   const setQuery = useStore((s) => s.setQuery);
   const projectFilter = useStore((s) => s.projectFilter);
-  const setProjectFilter = useStore((s) => s.setProjectFilter);
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const now = useMinuteTick();
   // 看板还是列表，记在这台设备上
@@ -312,38 +314,35 @@ export function BoardPage() {
     .sort((a, b) => b.createdAt - a.createdAt);
   // 只是会话里命中的才显示那句话；标题本身就命中的不用
   const hitOf = (x: Task) => (q && !matches(x) ? hits[x.id] : undefined);
-  const waiting = tasks.filter((x) => x.status === 'needs_input' && onDevice(x) && (!projectFilter || x.projectId === projectFilter)).length;
   const deviceOptions = [{ value: '', label: t('board.allDevices') }, ...(org?.devices ?? []).map((d) => (d.id === org?.me?.deviceId ? { value: 'local', label: `${d.name}（${t('org.thisDevice')}）` } : { value: d.id, label: deviceLabel(org, d) }))];
-  // 本机的项目在前；组织里别的设备上的项目按「主人 · 设备」分组列在后面
-  const remoteGroups = remoteProjectGroups(org);
-  const projectOptions: { value: string; label: string; group?: string }[] = [
-    { value: '', label: t('board.allProjects') },
-    ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ value: p.id, label: p.name })),
-    ...remoteGroups.flatMap((g) => g.projects.map((p) => ({ value: p.id, label: p.name, group: g.label }))),
-  ];
   const pad = isMac ? 'px-4' : 'px-5';
+  // 顶上的两个页签：当前这一页加粗、底下一道强调色的线
+  const tab = (key: 'board' | 'list', label: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={mode === key}
+      onClick={() => chooseMode(key)}
+      className={`no-drag relative inline-flex h-7 items-center whitespace-nowrap px-0.5 text-[15px] ${mode === key ? 'font-semibold text-fg' : 'text-fg3 hover:text-fg'}`}
+    >
+      {label}
+      {mode === key && <span aria-hidden="true" className="absolute inset-x-0 -bottom-1 h-0.5 rounded-full bg-accent-fg" />}
+    </button>
+  );
 
   return (
     <>
       <Header
-        left={<><PageTitle>{t('board.title')}</PageTitle><Seg label={t('board.viewMode')} value={mode} onChange={chooseMode} options={[{ value: 'board', label: t('board.viewBoard') }, { value: 'list', label: t('board.viewList') }]} /></>}
-        right={<Button kind="primary" icon="plus" hint={keyHint('N')} onClick={() => setNewTaskOpen(true)}>{t('board.newTask')}</Button>}
+        left={<div role="tablist" aria-label={t('board.viewMode')} className="flex items-center gap-5">{tab('board', t('board.viewBoard'))}{tab('list', t('board.viewList'))}</div>}
+        right={org?.org ? <Popup icon="monitor" label={t('board.filterDevice')} value={deviceFilter} options={deviceOptions} onChange={setDeviceFilter} /> : undefined}
       />
-      <div className={`flex shrink-0 flex-wrap items-center gap-2 pt-2.5 ${pad}`}>
-        <Popup small icon="folder" label={t('board.filterProject')} value={projectFilter} options={projectOptions} onChange={setProjectFilter} />
-        {projects[projectFilter] && <IconButton icon="gear" label={t('nav.projectSettings')} title={t('nav.projectSettings')} onClick={() => useStore.getState().setProjectSettings(projectFilter)} />}
-        {org?.org && <Popup small icon="monitor" label={t('board.filterDevice')} value={deviceFilter} options={deviceOptions} onChange={setDeviceFilter} />}
-        {q && (
-          <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-fg2">
-            {t('board.searchResult', { query: query.trim(), n: all.length })}
-            <button type="button" onClick={() => setQuery('')} className="text-accent-fg hover:underline">{t('board.clearSearch')}</button>
-          </span>
-        )}
-        <span className="flex-1" />
-        {waiting > 0 && (
-          <span className="inline-flex items-center gap-1.5 text-[length:var(--fs2)] text-amber"><Dot className="bg-amber" />{t('board.waiting', { n: waiting })}</span>
-        )}
-      </div>
+      {/* 搜索时才多出一行：找的是什么、找到几个 */}
+      {q && (
+        <div className={`flex shrink-0 flex-wrap items-center gap-1.5 pt-2.5 text-[length:var(--fs2)] text-fg2 ${pad}`}>
+          {t('board.searchResult', { query: query.trim(), n: all.length })}
+          <button type="button" onClick={() => setQuery('')} className="text-accent-fg hover:underline">{t('board.clearSearch')}</button>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {mode === 'list' ? (
           <div className={`pb-5 pt-3 ${pad}`}><ListView tasks={all} now={now} hits={Object.fromEntries(all.flatMap((x) => (hitOf(x) ? [[x.id, hitOf(x)!]] : [])))} empty={q ? t('board.noMatch') : t('board.empty')} /></div>

@@ -140,25 +140,6 @@ export function Chip({ tone = 'neutral', icon, children }: { tone?: Tone; icon?:
   );
 }
 
-// 分段控件（看板 / 列表这种二选一），照设计稿的 seg()
-export function Seg<V extends string>({ value, options, onChange, label }: { value: V; options: { value: V; label: string }[]; onChange(v: V): void; label: string }) {
-  return (
-    <div role="group" aria-label={label} className="no-drag inline-flex gap-0.5 rounded-[calc(var(--radius-ctrl)+1px)] border border-line bg-field p-0.5">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          aria-pressed={value === o.value}
-          onClick={() => onChange(o.value)}
-          className={`h-[calc(var(--ctrl-h)-6px)] rounded-[calc(var(--radius-ctrl)-1px)] px-2.5 text-[length:var(--fs2)] font-medium ${value === o.value ? 'bg-raised text-fg' : 'text-fg2 hover:text-fg'}`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 // 实心点和空心圈
 export function Dot({ className }: { className: string }) {
   return <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${className}`} />;

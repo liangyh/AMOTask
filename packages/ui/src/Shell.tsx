@@ -1,13 +1,14 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { host, inShell, isMac, keyHint, type UpdateInfo } from './host';
 import { t } from './i18n';
 import { useInbox } from './Inbox';
-import { ROLE, platformIcon } from './Org';
+import { ROLE } from './Org';
 import { remember } from './prefs';
-import { deviceLabel, remoteProjectGroups, useStore } from './store';
-import { Button, Dot, Icon, Ring, deviceIcon, type IconName } from './ui';
+import { deviceLabel, remoteProjectGroups, useBoardTasks, useStore } from './store';
+import { Button, Dot, Icon, deviceIcon, type IconName } from './ui';
 
-// 窗口外壳：侧栏 + 内容区，照设计稿的 shell()。
+// 窗口外壳：侧栏 + 内容区，照设计稿的 shell()。侧栏后来按用户的要求重排了（D35）：
+// 顶上是「新任务」和两个去处（需要你、看板），中间是项目，底下是设备与成员、已归档、设置。上下两段固定，只有项目那一段会滚。
 // mac：侧栏从窗口顶到底，红绿灯嵌在侧栏左上角，内容区顶上是工具栏（标题在左，搜索和按钮在右）。
 // Windows：最上面一条 44 高的标题栏（应用名在左、搜索居中、系统窗口按钮在右），下面是侧栏和一块左上圆角的内容区。
 
@@ -68,8 +69,9 @@ export function PageTitle({ children }: { children: ReactNode }) {
 }
 
 // action：鼠标移上去（或键盘移到这一行）时在右边出现的小按钮，比如项目设置；出现时盖住数字
-function NavItem({ icon, label, active, badge, count, trail, onClick, title, action }: {
-  icon: IconName; label: string; active?: boolean; badge?: number; count?: number; trail?: ReactNode; onClick(): void; title?: string;
+// note：名字后面的小字（别的设备上的项目是谁的）；mark：数字前面的点（这个项目里有事）
+function NavItem({ icon, label, note, active, badge, count, mark, onClick, title, action, quiet }: {
+  icon: IconName; label: string; note?: string; active?: boolean; badge?: number; count?: number; mark?: ReactNode; onClick(): void; title?: string; quiet?: boolean;
   action?: { icon: IconName; label: string; onClick(): void };
 }) {
   const row = (
@@ -78,15 +80,15 @@ function NavItem({ icon, label, active, badge, count, trail, onClick, title, act
       title={title}
       aria-current={active ? 'page' : undefined}
       onClick={onClick}
-      className={`relative flex h-[var(--nav-h)] shrink-0 items-center gap-2 rounded-ctrl text-left ${isMac ? 'px-2' : 'px-3'} ${active ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}
+      className={`relative flex h-[var(--nav-h)] shrink-0 items-center gap-2 rounded-ctrl text-left ${isMac ? 'px-2' : 'px-3'} ${active ? 'bg-sel text-fg' : quiet ? 'text-fg3 hover:text-fg' : 'text-fg2 hover:text-fg'}`}
     >
       {/* Windows：选中项左边有一根强调色的短条 */}
       {!isMac && active && <span aria-hidden="true" className="absolute left-0 top-1/2 -mt-2 h-4 w-[3px] rounded-[2px] bg-accent-fg" />}
       <span className={`flex ${active ? 'text-accent-fg' : 'text-fg3'}`}><Icon name={icon} /></span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 flex-1 truncate">{label}{note && <span className="text-fg3"> · {note}</span>}</span>
+      {mark}
       {!!badge && <span className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-[9px] bg-amber-solid px-[5px] text-[11px] font-semibold leading-none text-on-amber">{badge}</span>}
       {!!count && <span className={`text-[length:var(--fs2)] ${active ? 'text-fg2' : 'text-fg3'} ${action ? 'group-hover:invisible group-focus-within:invisible' : ''}`}>{count}</span>}
-      {trail}
     </button>
   );
   if (!action) return row;
@@ -106,6 +108,10 @@ function NavItem({ icon, label, active, badge, count, trail, onClick, title, act
   );
 }
 
+// 侧栏里的项目先列这么多个，其余收在「全部项目」那一行里
+const PROJECTS_SHOWN = 5;
+const BUSY: string[] = ['needs_input', 'preparing', 'running', 'finishing'];
+
 function Sidebar({ onAddProject }: { onAddProject(): void }) {
   const view = useStore((s) => s.view);
   const open = useStore((s) => s.open);
@@ -121,102 +127,93 @@ function Sidebar({ onAddProject }: { onAddProject(): void }) {
   const deviceFilter = useStore((s) => s.deviceFilter);
   const setDeviceFilter = useStore((s) => s.setDeviceFilter);
   const inOrg = !!org?.org;
-  const orgTasks = useStore((s) => s.orgTasks);
+  const boardTasks = useBoardTasks();
+  const pending = useStore((s) => s.pending);
   // 等批准的加入申请：所有者和管理员要处理，在「设备与成员」上标出来
   const requests = useStore((s) => (s.org?.me && s.org.me.role !== 'member' ? s.requests.length : 0));
   const application = org?.application ?? null;
-  const remoteGroups = remoteProjectGroups(org);
   const openTask = view.name === 'task' ? (tasks[view.taskId] ? 'board' : archived[view.taskId] ? 'archived' : 'board') : null;
   const onBoard = (view.name === 'board' || openTask === 'board') && !projectFilter && !deviceFilter;
-  const list = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
   const pad = isMac ? 'px-2' : 'px-3';
+  // 「全部项目」展开没有，记在这台设备上
+  const [showAll, setShowAll] = useState(() => remember.get('nav.allProjects') === '1');
+  const toggleAll = () => {
+    remember.set('nav.allProjects', showAll ? '0' : '1');
+    setShowAll(!showAll);
+  };
+
+  // 项目：本机的和组织里别的设备上的放在一起（别的设备上的在名字后面写是谁的；只有名字，路径和代码都在那台设备上）。
+  // 有事的排前面：有等我处理的，其次是 agent 正在干活的，再是有任务的；一样的里面本机的在前，再按最近有动静的排，最后是先加的在前
+  const entries = useMemo(() => {
+    const waitingTasks = new Set(pending.map((x) => x.taskId));
+    const list = [
+      ...Object.values(projects).sort((a, b) => a.createdAt - b.createdAt).map((p) => ({ id: p.id, name: p.name, who: '', title: p.path, local: true })),
+      ...remoteProjectGroups(org).flatMap((g) => g.projects.map((p) => ({ id: p.id, name: p.name, who: deviceLabel(org, g.device, true), title: `${g.label} · ${p.name}`, local: false }))),
+    ].map((p, order) => {
+      const mine = boardTasks.filter((x) => x.projectId === p.id);
+      return { ...p, order, count: mine.length, waiting: mine.some((x) => waitingTasks.has(x.id)), busy: mine.some((x) => BUSY.includes(x.status)), last: Math.max(0, ...mine.map((x) => x.updatedAt)) };
+    });
+    return list.sort((a, b) => Number(b.waiting) - Number(a.waiting) || Number(b.busy) - Number(a.busy) || Number(b.count > 0) - Number(a.count > 0) || Number(b.local) - Number(a.local) || b.last - a.last || a.order - b.order);
+  }, [projects, org, boardTasks, pending]);
+  // 收着的时候只列前几个；正在看的那个项目不在里面的话也带上，免得看板筛着它、侧栏里却找不到
+  const shown = showAll || entries.length <= PROJECTS_SHOWN ? entries : [...entries.slice(0, PROJECTS_SHOWN), ...entries.slice(PROJECTS_SHOWN).filter((p) => p.id === projectFilter)];
 
   return (
     <>
       {inOrg ? (
         // 在一个组织里：顶上是组织的名字，点了去「设备与成员」
-        <button type="button" title={t('org.navDevices')} onClick={() => open({ name: 'org' })} className={`no-drag mb-1.5 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 rounded-ctrl text-left font-semibold hover:bg-sel/60 ${pad}`}>
+        <button type="button" title={t('org.navDevices')} onClick={() => open({ name: 'org' })} className={`no-drag mb-1 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 rounded-ctrl text-left font-semibold hover:bg-sel/60 ${pad}`}>
           <span aria-hidden="true" className="inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] bg-accent text-[11px] text-on-accent">{org!.org!.name.slice(0, 1)}</span>
           <span className="min-w-0 flex-1 truncate">{org!.org!.name}</span>
         </button>
       ) : (
         // 还没加入组织：只有这台电脑上的东西
-        <div className={`mb-1.5 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 font-semibold ${pad}`}>
+        <div className={`mb-1 flex h-[calc(var(--nav-h)+6px)] shrink-0 items-center gap-2 font-semibold ${pad}`}>
           <span aria-hidden="true" className="inline-flex size-5 items-center justify-center rounded-[5px] bg-bubble text-fg2"><Icon name={deviceIcon} size={13} /></span>
           <span className="min-w-0 flex-1 truncate">{t('nav.local')}</span>
         </div>
       )}
+      {/* 最常用的一件事放在最上面 */}
+      <Button kind="primary" icon="plus" hint={keyHint('N')} onClick={() => useStore.getState().setNewTaskOpen(true)} className="no-drag mb-2 w-full">{t('board.newTask')}</Button>
       <NavItem icon="bell" label={t('nav.inbox')} active={view.name === 'inbox'} badge={inbox} onClick={() => open({ name: 'inbox' })} />
       <NavItem icon="board" label={t('nav.board')} active={onBoard} onClick={() => { setDeviceFilter(''); setProjectFilter(''); }} />
-      {inOrg && <NavItem icon="people" label={t('org.navDevices')} active={view.name === 'org'} badge={requests} onClick={() => open(requests ? { name: 'org', tab: 'requests' } : { name: 'org' })} />}
       <div className={`mt-3 flex h-6 shrink-0 items-center justify-between text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>
         <span>{t('nav.projects')}</span>
         <button type="button" aria-label={t('nav.addProject')} title={t('nav.addProject')} onClick={onAddProject} className="inline-flex size-5 items-center justify-center rounded-[4px] text-fg3 hover:text-fg">
           <Icon name="plus" size={13} />
         </button>
       </div>
-      {list.map((p) => (
-        <NavItem
-          key={p.id}
-          icon="folder"
-          label={p.name}
-          title={p.path}
-          active={view.name === 'board' && projectFilter === p.id}
-          count={Object.values(tasks).filter((x) => x.projectId === p.id).length}
-          onClick={() => setProjectFilter(projectFilter === p.id ? '' : p.id)}
-          action={{ icon: 'gear', label: t('nav.projectSettings'), onClick: () => useStore.getState().setProjectSettings(p.id) }}
-        />
-      ))}
-      {!list.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
-      {/* 组织里别的设备上的项目：按主人和设备分开列，点一个看板只看它的任务。只有名字，路径和代码都在那台设备上 */}
-      {remoteGroups.map((g) => (
-        <Fragment key={g.device.id}>
-          <div className={`mt-2 flex h-6 shrink-0 items-center gap-1.5 text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`} title={g.label}>
-            <Icon name={platformIcon(g.device.platform)} size={12} />
-            <span className="min-w-0 truncate">{t('nav.projectsOf', { who: g.label })}</span>
-          </div>
-          {g.projects.map((p) => (
-            <NavItem
-              key={p.id}
-              icon="folder"
-              label={p.name}
-              title={`${g.label} · ${p.name}`}
-              active={view.name === 'board' && projectFilter === p.id}
-              count={Object.values(orgTasks).filter((x) => x.task.projectId === p.id && !x.task.archived).length}
-              onClick={() => setProjectFilter(projectFilter === p.id ? '' : p.id)}
-            />
-          ))}
-        </Fragment>
-      ))}
-      {/* 组织里的设备：点一台，看板只看它上面的任务 */}
-      {inOrg && (
-        <>
-          <div className={`mt-3 flex h-6 shrink-0 items-center text-[length:var(--fs3)] font-semibold text-fg3 ${pad}`}>{t('org.navSection')}</div>
-          {org!.devices.map((d) => {
-            const mine = d.id === org!.me?.deviceId;
-            const key = mine ? 'local' : d.id;
-            return (
-              <NavItem
-                key={d.id}
-                icon={platformIcon(d.platform)}
-                label={mine ? `${d.name}（${t('org.thisDevice')}）` : deviceLabel(org, d)}
-                active={view.name === 'board' && deviceFilter === key}
-                trail={d.online ? <Dot className="bg-green-dot" /> : <Ring />}
-                title={`${deviceLabel(org, d)} · ${t(d.online ? 'org.online' : 'org.offlineState')}`}
-                onClick={() => setDeviceFilter(deviceFilter === key ? '' : key)}
-              />
-            );
-          })}
-        </>
-      )}
-      <div className="flex-[1_1_12px]" />
+      {/* 只有这一段会滚：项目再多，上面的去处和底下的设置也都还在原地 */}
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+        {shown.map((p) => (
+          <NavItem
+            key={p.id}
+            icon="folder"
+            label={p.name}
+            note={p.who}
+            title={p.title}
+            active={view.name === 'board' && projectFilter === p.id}
+            count={p.count}
+            mark={p.waiting ? <span title={t('nav.projectWaiting')} className="flex"><Dot className="bg-amber" /></span> : p.busy ? <span title={t('nav.projectBusy')} className="flex"><Dot className="bg-accent-fg" /></span> : undefined}
+            onClick={() => setProjectFilter(projectFilter === p.id ? '' : p.id)}
+            {...(p.local ? { action: { icon: 'gear' as const, label: t('nav.projectSettings'), onClick: () => useStore.getState().setProjectSettings(p.id) } } : {})}
+          />
+        ))}
+        {!entries.length && <p className={`m-0 text-[length:var(--fs2)] text-fg3 ${pad}`}>{t('nav.noProjects')}</p>}
+        {entries.length > PROJECTS_SHOWN && (
+          <NavItem quiet icon={showAll ? 'up' : 'right'} label={showAll ? t('nav.fewerProjects') : t('nav.allProjects')} count={showAll ? undefined : entries.length} onClick={toggleAll} />
+        )}
+      </div>
       {/* 还没有组织：在这里创建或加入（Host 是旧版本、不认识组织时不显示） */}
       {org && !inOrg && (
-        <button type="button" onClick={() => useStore.getState().setOrgDialog('join')} className={`mb-1.5 flex shrink-0 items-start gap-2 rounded-card border border-dashed border-line py-2 text-left text-[length:var(--fs2)] leading-[17px] text-fg3 hover:text-fg2 ${pad}`}>
+        <button type="button" onClick={() => useStore.getState().setOrgDialog('join')} className={`mb-1.5 mt-2 flex shrink-0 items-start gap-2 rounded-card border border-dashed border-line py-2 text-left text-[length:var(--fs2)] leading-[17px] text-fg3 hover:text-fg2 ${pad}`}>
           <span className="mt-px flex"><Icon name="people" size={14} /></span>
           <span>{application ? t(application.state === 'rejected' ? 'org.appliedRejected' : 'org.applied', { name: application.orgName }) : t('org.hint')}</span>
         </button>
       )}
+      {/* 底下一段是不常去的地方：设备和成员（每台设备在不在线在那一页看）、已归档、设置 */}
+      <div className="-mx-1 mb-1.5 mt-2 h-px shrink-0 bg-line" />
+      {inOrg && <NavItem icon="people" label={t('org.navDevices')} active={view.name === 'org'} badge={requests} onClick={() => open(requests ? { name: 'org', tab: 'requests' } : { name: 'org' })} />}
       <NavItem icon="archive" label={t('nav.archived')} active={view.name === 'archived' || openTask === 'archived'} onClick={() => open({ name: 'archived' })} />
       {/* 设置入口放在侧栏底部。mac 桌面应用里点了打开单独的设置窗口（应用菜单里的「设置…」⌘, 也行），别的情况在主窗口里打开 */}
       <NavItem icon="gear" label={t('nav.settings')} active={view.name === 'settings'} onClick={() => openSettings()} />
