@@ -341,6 +341,8 @@ export const zh = {
   'composer.starting': '正在开始…',
   'composer.stop': '停下',
   'composer.retry': '再试一次',
+  'composer.unconfirmed': '还不能确认消息是否送达。直接重试不会重复发送，编辑后会作为新消息发送。',
+  'composer.inProgress': '这条消息还在处理中。请稍后直接重试，不会重复发送。',
   'composer.sendAndStart': '发送并开始',
   'composer.sendHint': '回车发送，{key} 换行',
   'composer.send': '发送',

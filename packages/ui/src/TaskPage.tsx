@@ -2,7 +2,7 @@ import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type R
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
 import { canReadConversation, CHAT_MIN, isPendingApproval, paneMin, taskRequest } from './workbench';
 import { WorkbenchPane } from './WorkbenchPane';
-import { unsent, type ComposerDraft } from './conversation';
+import { unsent, type ComposerDraft, type SendResult } from './conversation';
 import { ChangesTab, useChanges, type Changes } from './Changes';
 import { host, isMac, keyHint } from './host';
 import { formatAgo, formatDate, t, tr, type MsgKey } from './i18n';
@@ -348,8 +348,6 @@ const readImage = (file: File): Promise<string> =>
   });
 
 // ---------- 输入框 ----------
-type Result = { ok: true } | { ok: false; message: string };
-
 // 模型和权限模式的名字。认不得的就直接显示 id
 // 模型的名字：在 agent 给的列表里就用列表上的（默认那一项写明指向哪个模型）；不在列表里的（以前选的别名）首字母大写
 const modelLabel = (id: string, list: ModelOption[] | undefined) => {
@@ -373,9 +371,11 @@ const COMPOSER_MAX = 240;
 // context：贴在输入框上沿的一行（这个任务在哪台设备、哪个项目、哪个分支上干活）
 // startHint、startLabel：onStart 不是「开始任务」而是别的（重新打开一个完成的任务）时，输入框里的提示和发送按钮叫什么
 function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked, context, startHint, startLabel }: {
-  taskId: string; draftKey: string; focus: boolean; preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string; context?: ReactNode; startHint?: string; startLabel?: string;
+  taskId: string; draftKey: string; focus: boolean; preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (id: string, text: string, attachments?: string[]) => Promise<SendResult>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string; context?: ReactNode; startHint?: string; startLabel?: string;
 }) {
-  const [draft, setDraft] = useState<ComposerDraft>(() => unsent.get(taskId, draftKey) ?? { text: initial, picked: [] });
+  const [input, setInput] = useState(() => unsent.open(taskId, draftKey, initial));
+  const { draft, job, error } = input;
+  const busy = !!job;
   const { text, picked } = draft;
   // 输入框跟着内容长高。宽度变了（拖右边的面板、面板盖住对话又回来）折行会变，也重新量一遍
   const area = useRef<HTMLTextAreaElement>(null);
@@ -392,32 +392,26 @@ function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabe
     return () => ro.disconnect();
   }, [text]);
   const fileInput = useRef<HTMLInputElement>(null);
-  // 切走时还没发完的那一轮，回来时一打开就算在发送中，不给再点一次的机会
-  const [busy, setBusy] = useState(() => !!unsent.sending(taskId, draftKey));
-  const [error, setError] = useState<string | null>(null);
-  // 等这一轮的发送结果。发出去的那个输入框和切回来新建的输入框都走这里，结果只有一份
-  const follow = async (job: Promise<Result>) => {
-    setBusy(true);
-    const r = await job;
-    setBusy(false);
-    setError(r.ok ? null : r.message);
-    if (r.ok) setDraft(unsent.get(taskId, draftKey) ?? { text: '', picked: [] });
-  };
+  // 新发送和切回来的输入框都等同一个 Promise，即使回执已经到了也不会错过。
   useEffect(() => {
-    const job = unsent.sending(taskId, draftKey);
-    if (job) void follow(job);
-  }, [taskId, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!job) return;
+    let live = true;
+    void job.then(() => {
+      if (live) setInput(unsent.open(taskId, draftKey));
+    });
+    return () => { live = false; };
+  }, [job, taskId, draftKey]);
+  const setError = (message: string) => setInput((s) => ({ ...s, error: message }));
   const edit = (next: ComposerDraft) => {
     if (!unsent.save(taskId, draftKey, next, initial)) return setError(t('composer.imagesFull'));
-    setDraft(next);
-    setError(null);
+    setInput({ draft: next, job: undefined, error: null });
   };
   // 断开的会话（failed）也能发：发出去会重新接上 agent。任务收尾之后不能再聊。
   const idle = (session?.status === 'idle' || session?.status === 'failed') && !closed;
   const working = session?.status === 'running';
   // agent 支持的话，它干活途中也能发：消息会并进它正在做的这一轮
   const steering = working && canSteer && !closed;
-  const canType = (!!onStart || idle || steering) && !busy && !blocked;
+  const canType = (!!onStart || idle || steering) && !busy && !preparing && !blocked;
   const unsupportedImages = picked.length > 0 && !canAttach;
   // 附图片：从文件选，或者直接粘贴进输入框
   const addFiles = (files: Iterable<File>) => {
@@ -426,24 +420,25 @@ function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabe
     if (list.some((f) => f.size > MAX_BYTES)) return setError(t('composer.imageTooBig'));
     edit({ text, picked: [...picked, ...list].slice(0, MAX_IMAGES) });
   };
-  // 先把图片一张张传上去，拿到编号，再发消息。输入框中途卸载也会发完
-  const deliver = async (body: string): Promise<Result> => {
-    const h = await host();
-    const ids: string[] = [];
-    for (const file of picked) {
+  const body = text.trim();
+  // 先上传图片再发消息。重试跳过已上传的图片，上传回执丢了也按原编号去重。
+  const deliver = async (commandId: string, uploaded: string[]): Promise<SendResult> => {
+    for (const file of picked.slice(uploaded.length)) {
       const data = await readImage(file).catch(() => null);
       if (data === null) return { ok: false, message: t('composer.imageReadFailed', { name: file.name }) };
-      const up = await h.command('attachment.add', { mediaType: file.type as 'image/png', data });
-      if (!up.ok) return { ok: false, message: up.message };
-      ids.push(up.data.id);
+      const up = await (await host()).command('attachment.add', { mediaType: file.type as 'image/png', data }, `${commandId}:attachment:${uploaded.length}`);
+      if (!up.ok) return up;
+      uploaded.push(up.data.id);
     }
-    const attachments = ids.length ? ids : undefined;
-    return onStart ? onStart(body, attachments) : (await hostFor(session!.taskId)).command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
+    const attachments = uploaded.length ? uploaded : undefined;
+    if (onStart) return onStart(commandId, body, attachments);
+    return (await hostFor(taskId)).command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) }, commandId);
   };
-  const send = async () => {
-    const body = text.trim();
-    if (!canType || !body || unsupportedImages || unsent.sending(taskId, draftKey)) return;
-    await follow(unsent.track(taskId, draftKey, draft, deliver(body)));
+  const canSend = canType && !!body && !unsupportedImages;
+  const send = () => {
+    if (!canSend) return;
+    const sending = unsent.track(taskId, draftKey, draft, deliver);
+    setInput({ draft, job: sending, error: null });
   };
   const stop = async () => session && (await hostFor(session.taskId)).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed
@@ -469,7 +464,6 @@ function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabe
                 closed: t('composer.closed'),
               }[session.status];
 
-  const canSend = canType && !!text.trim() && !unsupportedImages;
   const sendLabel = onStart ? (startLabel ?? (initial ? t('composer.retry') : t('composer.sendAndStart'))) : t('composer.send');
   const round = 'inline-flex size-[var(--ctrl-h)] shrink-0 items-center justify-center rounded-full';
 
@@ -781,10 +775,9 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const available = readable && (!remote || !!remoteDevice?.online);
   const conversation = useConversation(taskId, !!remote, readable);
   const session = sessions?.at(-1);
-  // 还在待办、没有会话：任务只有标题，agent 还没收到任何内容。
-  // 上次没开始成、连会话都没有的失败任务也算：可以改一改需求再试一次。sessions 还没加载完时不下结论。
-  // 待办的任务可能有以前的会话（放弃之后又重新开始的，D36）：照样算还没开始，发出去的是新一轮的第一条需求
-  const notStarted = sessions !== undefined && (task?.status === 'backlog' || (task?.status === 'failed' && !session));
+  const draftKey = task ? unsent.keyFor(taskId, task.status, sessions) : 'chat';
+  const preparing = task?.status === 'queued' || task?.status === 'preparing';
+  const notStarted = draftKey === 'start' && !preparing;
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
   const agentInfo = agents.find((a) => a.id === task?.agent);
@@ -808,35 +801,27 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const [startMode, setStartMode] = useState('');
   const efforts = agentInfo?.efforts ?? [];
   const [startEffort, setStartEffort] = useState('');
-  // 开始任务。人在准备过程中点了取消，不算出错：输入框里的话留着，再发一次就重新准备
-  const start = async (text: string, attachments?: string[]): Promise<Result> => {
-    const r = await runStart(text, attachments);
-    return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
-  };
-  // 开始时带上的模型、权限、思考强度（选的是默认就不带）
-  const picked = () => ({ ...(startModel && startModel !== defaultModel ? { model: startModel } : {}), ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}), ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}) });
-  const runStart = async (text: string, attachments?: string[]) =>
-    (await hostFor(taskId)).command('run.start', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...picked() });
-  // 重新打开一个完成的任务（D36）：输入框里写的是这一轮要做的事，发出去就重新准备工作区、开一个新对话。
-  // reopening：从发出去到有结果这一段。这期间输入框不换，没打开成的话写的字还在
-  const [reopening, setReopening] = useState(false);
-  const reopen = async (text: string, attachments?: string[]): Promise<Result> => {
-    setReopening(true);
-    const r = await (await hostFor(taskId)).command('run.reopen', { taskId, prompt: text, ...(attachments ? { attachments } : {}), ...picked() });
-    setReopening(false);
-    if (r.ok) {
+  // 开始和重新打开都以第一条需求开启新会话。发哪条命令只看任务当前状态，回执丢失也不会卡在「重新打开」。
+  const start = async (id: string, text: string, attachments?: string[]): Promise<SendResult> => {
+    const r = await (await hostFor(taskId)).command(notStarted ? 'run.start' : 'run.reopen', {
+      taskId, prompt: text, ...(attachments ? { attachments } : {}),
+      ...(startModel && startModel !== defaultModel ? { model: startModel } : {}),
+      ...(startMode && startMode !== modes[0]?.id ? { permissionMode: startMode } : {}),
+      ...(startEffort && startEffort !== efforts[0]?.id ? { effort: startEffort } : {}),
+    }, id);
+    if (r.ok && !notStarted) {
       setStartModel('');
       setStartMode('');
       setStartEffort('');
     }
-    // 准备过程中点了取消，不算出错
+    // 准备过程中点了取消，不算出错，保留原稿。
     return r.ok || r.code !== 'cancelled' ? r : { ok: false, message: '' };
   };
   const [tuneError, setTuneError] = useState<string | null>(null);
   const [reviving, setReviving] = useState(false);
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
   // 发出去会开一个新会话的时候（还没开始的任务、重新打开完成的任务）：模型和权限选的是「开始时带上的」，不是现有会话上的
-  const fresh = notStarted || task?.status === 'done' || reopening;
+  const fresh = draftKey === 'start' || draftKey === 'reopen';
   const currentModel = fresh ? startModel || defaultModel : session?.model ?? defaultModel;
   const modelOptions = !canPickModel || !modelList ? [] : [
     ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.isDefault && m.label ? { short: m.label } : {}), ...(m.main ? {} : { group: t('model.older') }) })),
@@ -950,7 +935,6 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   );
   const firstAsk = items.find((i) => (i.kind === 'approval' || i.kind === 'question') && i.state === 'pending');
   const firstApproval = items.find(isPendingApproval);
-  const draftKey = notStarted ? 'start' : canReopen || reopening ? 'reopen' : session?.id ?? 'chat';
   return (
     <>
       <div ref={body} className="flex min-h-0 min-w-0 flex-1">
@@ -1073,7 +1057,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                   <Button kind="primary" disabled={reviving} onClick={() => void revive('resume')}>{reviving ? t('common.working') : t('card.resume')}</Button>
                 </div>
               )}
-              {task.status === 'done' && (canReopen || task.archived) && !reopening && (
+              {task.status === 'done' && (canReopen || task.archived) && (
                 <p className="m-0 text-[length:var(--fs2)] text-fg3">{t(task.archived ? 'task.doneArchivedHint' : 'task.doneHint', { agent: agentLabel })}</p>
               )}
               {task.status === 'cancelled' && (
@@ -1090,7 +1074,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                 key={draftKey} taskId={taskId} draftKey={draftKey} focus={explicit && !cover}
                 session={session}
                 closed={closed && !canReopen}
-                onStart={notStarted ? start : canReopen || reopening ? reopen : undefined}
+                onStart={notStarted || canReopen ? start : undefined}
                 startHint={notStarted ? undefined : t('task.reopenHint', { agent: agentLabel })}
                 startLabel={notStarted ? undefined : t('task.reopen')}
                 agentLabel={agentLabel}
@@ -1099,7 +1083,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                 // 图片要先传到任务所在的那台设备上，别的设备上的任务先不支持
                 canAttach={!remote && agentInfo?.images}
                 blocked={blocked ?? awaitSender}
-                preparing={task.status === 'preparing'}
+                preparing={preparing}
                 // 输入框上沿一行：这个任务在哪台设备、哪个项目、哪个分支上干活。点了在右边看详情
                 context={
                   <button type="button" title={t('task.tabInfo')} onClick={() => showPanel(true, 'info')} className="flex h-8 w-full items-center gap-x-2 overflow-hidden px-0.5 text-left text-[length:var(--fs3)] text-fg3 hover:text-fg2">

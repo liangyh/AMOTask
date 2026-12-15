@@ -270,7 +270,7 @@ export const commandDefs = {
   },
   'org.relay': {
     // 把一条命令交给另一台设备执行（经主机转发）。那台设备按自己的策略决定接不接；返回的是那条命令自己的结果
-    payload: z.object({ deviceId: z.string(), type: z.string(), payload: z.unknown() }),
+    payload: z.object({ deviceId: z.string(), type: z.string(), payload: z.unknown(), deliveryId: z.string().min(1).optional() }),
     result: z.unknown(),
   },
   'org.watch': {

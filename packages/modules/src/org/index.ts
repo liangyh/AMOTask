@@ -760,15 +760,16 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         if (!m) throw new CommandError('no_org', '这台设备还没有加入组织');
         const type = p.type;
         if (!isCommandType(type) || !RELAYABLE.includes(type)) throw new CommandError('not_relayable', `这个操作只能在任务所在的那台设备上做：${type}`);
+        const id = p.deliveryId ?? ctx.commandId;
         if (p.deviceId === m.device_id) {
-          const r = await k.commands.dispatch({ id: `${ctx.commandId}:local`, type, payload: p.payload, actor: ctx.actor, origin: ctx.origin });
+          const r = await k.commands.dispatch({ id: `${id}:local`, type, payload: p.payload, actor: ctx.actor, origin: ctx.origin });
           if (!r.ok) throw new CommandError(r.code, r.message);
           return r.data;
         }
         const payload = commandDefs[type].payload.safeParse(p.payload);
         if (!payload.success) throw new CommandError('invalid_payload', payload.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
         // 开始任务要等那台设备把工作区准备好，所以等得久
-        const r = await ask('command', { deviceId: p.deviceId, id: `${ctx.commandId}:relay`, type, payload: payload.data }, 30 * 60_000);
+        const r = await ask('command', { deviceId: p.deviceId, id: `${id}:relay`, type, payload: payload.data }, 30 * 60_000);
         if (!r.ok) throw new CommandError(r.code, r.message);
         return r.data;
       });

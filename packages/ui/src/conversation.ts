@@ -1,4 +1,5 @@
-import type { EventEnvelope, Session, Task } from '@amotask/protocol';
+import { newId, type EventEnvelope, type Session, type Task } from '@amotask/protocol';
+import { t } from './i18n';
 
 type SessionEvent = EventEnvelope<'session.started'> | EventEnvelope<'session.updated'> | EventEnvelope<'session.statusChanged'>;
 
@@ -49,24 +50,61 @@ export class SessionLoads {
 }
 
 export type ComposerDraft = { text: string; picked: File[] };
-export type SendResult = { ok: true } | { ok: false; message: string };
+export type SendResult = { ok: true } | { ok: false; message: string; code?: string };
+type Delivery = { id: string; uploaded: string[] };
+type SavedDraft = { key: string; draft: ComposerDraft; retry?: Delivery; error?: string };
 
-// 一个任务只保留当前一轮的手动编辑。图片留原文件，发送时才逐张编码，
+// 一个任务只保留当前一轮的编辑。图片留原文件，发送时才逐张编码，
 // 超过窗口总量时拒绝新附件，不在切换任务时悄悄丢掉别的草稿。
 export class ComposerDrafts {
-  private drafts = new Map<string, { key: string; draft: ComposerDraft }>();
-  // 正在发送的那一轮。输入框切走再回来时要接着显示「发送中」，不能让同一份草稿再发一次。
+  private drafts = new Map<string, SavedDraft>();
   private sends = new Map<string, { key: string; job: Promise<SendResult> }>();
   constructor(private readonly maxBytes = 100 * 1024 * 1024) {}
 
-  // 发送不随输入框卸载而停下。成功后由这里清草稿，哪个输入框都不在了也照样清；
-  // 发送期间人又改过（存进来的已不是发出去的那份），就不动新的。出错转成结果，不让输入框一直卡在发送中。
-  track(taskId: string, key: string, sent: ComposerDraft, job: Promise<SendResult>): Promise<SendResult> {
-    const done: Promise<SendResult> = job
+  // 准备工作区时仍显示发出去的需求。进入新会话就按会话发消息，不等开始或重新打开的回执。
+  keyFor(taskId: string, status: Task['status'], sessions: readonly Pick<Session, 'id'>[] | undefined) {
+    if (status === 'done') return 'reopen';
+    if (status === 'queued' || status === 'preparing') return this.drafts.get(taskId)?.key ?? 'chat';
+    // 放弃后重新开始的任务可能有旧会话。会话没加载完时，先不判断能否重试开始。
+    if (sessions && (status === 'backlog' || (status === 'failed' && !sessions.length))) return 'start';
+    return sessions?.at(-1)?.id ?? 'chat';
+  }
+
+  // 挂载时就拿到这一次发送本身。哪怕回执早于输入框的 effect，也能等到同一个结果。
+  open(taskId: string, key: string, initial = '') {
+    const entry = this.drafts.get(taskId);
+    const saved = entry?.key === key ? entry : undefined;
+    const draft: ComposerDraft = saved?.draft ?? { text: initial, picked: [] };
+    return { draft, job: this.sending(taskId, key), error: saved?.error ?? null };
+  }
+
+  track(taskId: string, key: string, sent: ComposerDraft, deliver: (id: string, uploaded: string[]) => Promise<SendResult>): Promise<SendResult> {
+    const pending = this.sending(taskId, key);
+    if (pending) return pending;
+    // 命令总线也会记住明确拒绝的结果。只有送达不明且没编辑过的原稿才沿用命令号。
+    const prev = this.drafts.get(taskId);
+    const retry = prev?.key === key && prev.draft === sent ? prev.retry : undefined;
+    const delivery = retry ?? { id: newId('cmd'), uploaded: [] };
+    const entry: SavedDraft = { key, draft: sent };
+    this.drafts.set(taskId, entry);
+    const unconfirmed = (code: string): SendResult => {
+      entry.retry = delivery;
+      entry.error = t(code === 'in_progress' ? 'composer.inProgress' : 'composer.unconfirmed');
+      return { ok: false, code, message: entry.error };
+    };
+    const done = Promise.resolve()
+      .then(() => deliver(delivery.id, delivery.uploaded))
       .then((r) => {
-        if (r.ok && this.get(taskId, key) === sent) this.clear(taskId);
+        if (r.ok) {
+          // 输入框卸载后也清草稿，但不动后来编辑或换轮产生的那一份。
+          if (this.drafts.get(taskId) === entry) this.clear(taskId);
+        } else if (r.code && ['in_progress', 'hub_offline', 'device_offline', 'timeout'].includes(r.code)) {
+          return unconfirmed(r.code);
+        } else {
+          entry.error = r.message;
+        }
         return r;
-      }, (e: unknown): SendResult => ({ ok: false, message: e instanceof Error ? e.message : String(e) }))
+      }, () => unconfirmed('unconfirmed'))
       .finally(() => {
         if (this.sends.get(taskId)?.job === done) this.sends.delete(taskId);
       });

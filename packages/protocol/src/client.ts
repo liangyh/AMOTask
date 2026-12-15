@@ -19,7 +19,7 @@ export interface QueryResponse<T extends QueryType> {
 
 // 界面对一个任务能做的事：发命令、做查询。本机的任务直接找 Host；别的设备上的任务经主机转过去（RemoteClient）
 export interface TaskHost {
-  command<T extends CommandType>(type: T, payload: CommandPayload<T>): Promise<CommandResult<T>>;
+  command<T extends CommandType>(type: T, payload: CommandPayload<T>, id?: string): Promise<CommandResult<T>>;
   query<T extends QueryType>(type: T, params: QueryParams<T>): Promise<QueryResponse<T>>;
 }
 
@@ -85,8 +85,9 @@ export class HostClient implements TaskHost {
 export class RemoteClient implements TaskHost {
   constructor(private readonly host: HostClient, readonly deviceId: string) {}
 
-  async command<T extends CommandType>(type: T, payload: CommandPayload<T>): Promise<CommandResult<T>> {
-    const r = await this.host.command('org.relay', { deviceId: this.deviceId, type, payload });
+  async command<T extends CommandType>(type: T, payload: CommandPayload<T>, id?: string): Promise<CommandResult<T>> {
+    // 本机每次都重新转发（上次可能断线了），执行设备按原命令号去重。
+    const r = await this.host.command('org.relay', { deviceId: this.deviceId, type, payload, deliveryId: id });
     return r.ok ? { ok: true, data: r.data as CommandData<T> } : r;
   }
 

@@ -325,19 +325,24 @@ test('甲给乙的电脑派任务：在乙那里建任务、干活，甲实时�
   expect(audit.filter((x) => x.action === 'task.dispatched')).toHaveLength(1);
 });
 
-test('执行设备不在线时任务排队，它上线后送达', async () => {
-  const { a, b, bId, projectId } = await pair();
+test('执行设备不在线时任务排队，上线后能用同一命令号重试且只执行一次', async () => {
+  const { a, b, bId, projectId, onB } = await pair();
   await b.halt();
   await until('甲看到乙离线', async () => (await stateOf(a)).devices.find((d) => d.id === bId)?.online === false);
 
   const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId, '离线时派的'));
   expect(await orgTask(a, taskId)).toMatchObject({ delivery: 'queued', task: { title: '离线时派的', status: 'backlog' } });
   // 乙不在线，对它的操作发不过去，说明原因
-  expect(await new RemoteClient(a.client, bId).command('run.start', { taskId, prompt: '开始' })).toMatchObject({ ok: false, code: 'device_offline' });
+  const start = () => onB.command('run.start', { taskId, prompt: '开始' }, 'retry-start');
+  expect(await start()).toMatchObject({ ok: false, code: 'device_offline' });
 
   await b.restart();
   await until('任务送到了乙那里', async () => (await orgTask(a, taskId))?.delivery === 'delivered');
   expect((await b.client.query('task.get', { taskId })).data).toMatchObject({ title: '离线时派的', status: 'backlog' });
+  // 不能命中甲那里缓存的离线错误，也不能在乙那里再次执行已收到的命令。
+  expect(await start()).toMatchObject({ ok: true });
+  expect(await start()).toMatchObject({ ok: true });
+  expect((await b.client.query('session.byTask', { taskId })).data).toHaveLength(1);
 });
 
 test('主机不在线：本机照常，派发先记在本机，执行设备的事件攒着，主机回来后都补上', async () => {
