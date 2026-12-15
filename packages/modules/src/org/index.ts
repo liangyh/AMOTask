@@ -5,7 +5,7 @@ import { CommandError, migrate, type Kernel, type Module, type Policy } from '@a
 import {
   DevicePolicySchema, ORIGIN_ALLOWED, commandDefs, isCommandType, isQueryType, newId, normalizeHubAddress, normalizeRemote,
   type AgentInfo, type ApplyResult, type CommandEnvelope, type CommandResult, type CommandType, type DeviceInfo, type DeviceMethods, type DevicePolicy, type DeviceReport, type Directory, type DiscoveredOrg, type DispatchRequest,
-  type EventEnvelope, type HubMethods, type HubNotices, type Incoming, type JoinApplication, type JoinRequest, type JoinResult, type MemberRole, type OrgState, type OrgTask, type Project, type ProjectGit, type RemotePending, type Task,
+  type EventEnvelope, type EventType, type HubMethods, type HubNotices, type Incoming, type JoinApplication, type JoinRequest, type JoinResult, type MemberRole, type OrgState, type OrgTask, type Project, type ProjectGit, type RemotePending, type Task,
 } from '@amotask/protocol';
 import { newIdentity, pairingCode, type Identity } from '@amotask/protocol/node';
 
@@ -54,6 +54,7 @@ const RELAYABLE: readonly CommandType[] = (ORIGIN_ALLOWED.hub as readonly Comman
 // 别的设备能向这台设备做的查询
 const REMOTE_QUERIES = new Set(['workspace.changes', 'workspace.diff', 'workspace.preparation', 'workspace.problem', 'workspace.get', 'run.draft', 'agent.models', 'project.git', 'session.byTask', 'session.items', 'attachment.get', 'task.get']);
 const RUNNING = ['queued', 'preparing', 'running', 'needs_input'];
+const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
 
 const codeOf = (e: unknown) => String((e as { code?: unknown })?.code ?? 'link_failed');
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -102,8 +103,9 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     requests = list;
     k.events.append('org.requestsChanged', {});
   };
-  const localTask = (taskId: string) => k.db.prepare('SELECT created_by, status FROM org_local WHERE task_id = ?').get(taskId) as { created_by: string; status: string } | undefined;
-  const sessionTask = (sessionId: string) => (k.db.prepare('SELECT task_id FROM org_sessions WHERE session_id = ?').get(sessionId) as { task_id: string } | undefined)?.task_id ?? null;
+  // 退出后只保留本机任务的来源。上传、查询、远程控制和并发计数都只能看到当前组织的任务。
+  const localTask = (taskId: string) => k.db.prepare('SELECT created_by, status FROM org_active WHERE task_id = ?').get(taskId) as { created_by: string; status: string } | undefined;
+  const sessionTask = (sessionId: string) => (k.db.prepare('SELECT task_id FROM org_sessions JOIN org_active USING (task_id) WHERE session_id = ?').get(sessionId) as { task_id: string } | undefined)?.task_id ?? null;
   const cachedTask = (taskId: string) => {
     const r = k.db.prepare('SELECT data FROM org_tasks WHERE task_id = ?').get(taskId) as { data: string } | undefined;
     return r ? (JSON.parse(r.data) as OrgTask) : null;
@@ -197,7 +199,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     if (pol.permission === 'ask' && typeof p.permissionMode === 'string' && !agents.some((a) => a.permissionModes[0]?.id === p.permissionMode)) return '这台设备只允许别人派来的任务用「每次询问」的权限模式';
     // 开始和重新打开都会让 agent 干活，一起算在同时能跑几个里
     if (cmd.type === 'run.start' || cmd.type === 'run.reopen') {
-      const running = (k.db.prepare(`SELECT COUNT(*) AS n FROM org_local WHERE created_by != ? AND status IN (${RUNNING.map(() => '?').join(', ')})`).get(m.member_id, ...RUNNING) as { n: number }).n;
+      const running = (k.db.prepare(`SELECT COUNT(*) AS n FROM org_active WHERE created_by != ? AND status IN (${RUNNING.map(() => '?').join(', ')})`).get(m.member_id, ...RUNNING) as { n: number }).n;
       if (running >= pol.maxConcurrent) return `这台设备同时最多跑 ${pol.maxConcurrent} 个别人派来的任务，等前面的做完再开始`;
     }
     return null;
@@ -206,7 +208,9 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
   // 在本机建一个别人派来的任务。先记下「这是组织任务」，它的事件才会被传给主机
   const createLocal = async (task: DispatchRequest, memberId: string): Promise<CommandResult> => {
     if (task.agent && !agents.some((a) => a.id === task.agent && a.installed)) return { ok: false, code: 'unknown_agent', message: `这台设备上没有装 ${task.agent}` };
-    k.db.prepare('INSERT OR IGNORE INTO org_local (task_id, created_by, status, at) VALUES (?, ?, ?, ?)').run(task.id, memberId, 'backlog', Date.now());
+    const added = k.db.prepare(`INSERT OR IGNORE INTO org_local (task_id, created_by, status, at, org_id, hub_key, device_id)
+      SELECT ?, ?, 'backlog', ?, org_id, hub_key, device_id FROM org_membership`).run(task.id, memberId, Date.now());
+    if (!added.changes) return { ok: false, code: 'exists', message: '这台设备上已有相同编号的任务，不能重复接收' };
     const r = await k.commands.dispatch({
       id: `org:create:${task.id}`, type: 'task.create', actor: { kind: 'member', id: memberId }, origin: 'hub',
       payload: { id: task.id, title: task.title, autoStart: false, ...(task.agent ? { agent: task.agent } : {}), ...(task.projectId ? { projectId: task.projectId, workspaceMode: task.workspaceMode } : {}), ...(task.baseBranch ? { baseBranch: task.baseBranch } : {}) },
@@ -328,8 +332,15 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const events = mine.filter((e) => e.type !== 'session.itemUpdated' || last.get((e.payload as { item: { id: string } }).item.id) === e.seq);
         // 没有要传的也隔一阵告诉主机传到哪了，免得重连后从很早的地方重新扫
         if (events.length || upTo - pinned > 2000) {
-          await link.request('events', { events: events.map((e) => ({ seq: e.seq, type: e.type, payload: e.payload, at: e.at, commandId: e.commandId })), upTo });
+          const current = link;
+          await current.request('events', { events: events.map((e) => ({ seq: e.seq, type: e.type, payload: e.payload, at: e.at, commandId: e.commandId })), upTo });
+          if (stopped || link !== current) return;
           pinned = upTo;
+          // 离开组织时也能在本机删除。等主机收到删除事件再清理来源，否则补传时认不出它。
+          for (const e of events) if (is(e, 'task.deleted')) {
+            k.db.prepare('DELETE FROM org_sessions WHERE task_id = ?').run(e.payload.taskId);
+            k.db.prepare('DELETE FROM org_local WHERE task_id = ?').run(e.payload.taskId);
+          }
         }
         cursor = upTo;
       }
@@ -373,15 +384,72 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     }
   };
 
+  // 即使暂时不在原组织里，也要记下这些任务的新会话和最新状态。
+  const indexLocal = (e: EventEnvelope) => {
+    if (is(e, 'session.started')) {
+      const { id, taskId } = e.payload.session;
+      k.db.prepare('INSERT OR IGNORE INTO org_sessions (session_id, task_id) SELECT ?, task_id FROM org_local WHERE task_id = ?').run(id, taskId);
+    } else if (is(e, 'task.statusChanged')) {
+      k.db.prepare('UPDATE org_local SET status = ? WHERE task_id = ?').run(e.payload.to, e.payload.taskId);
+    }
+  };
+
+  // 旧版退出时删掉了本机的派发记录。只在主机还有这些单时，从本机事件日志重建索引，
+  // 不能仅凭任务板上的编号把个人任务开放给组织。新版本退出保留索引，不用再扫日志。
+  const recoverLegacy = (m: Membership, tasks: OrgTask[], previous: string[]): string[] => {
+    const devices = new Set([...previous, m.device_id]);
+    const known = k.db.prepare('SELECT 1 FROM org_local WHERE task_id = ?');
+    const missing = new Map(tasks.filter((t) => devices.has(t.deviceId) && t.delivery === 'delivered' && !known.get(t.task.id)).map((t) => [t.task.id, t]));
+    if (!missing.size) return [];
+    const restored = new Set<string>();
+    let deviceId: string | undefined;
+    let seq = 0;
+    for (;;) {
+      const batch = k.events.since(seq, 300);
+      if (!batch.length) break;
+      for (const e of batch) {
+        seq = e.seq;
+        if (is(e, 'org.changed')) {
+          const { state } = e.payload;
+          deviceId = state.org?.id === m.org_id ? state.me?.deviceId : undefined;
+        } else if (is(e, 'task.created')) {
+          const { task } = e.payload;
+          const t = missing.get(task.id);
+          if (!t || t.deviceId !== deviceId || e.commandId !== `org:create:${task.id}`) continue;
+          const added = k.db.prepare(`INSERT OR IGNORE INTO org_local (task_id, created_by, status, at, org_id, hub_key, device_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)`).run(task.id, t.createdBy, task.status, e.at, m.org_id, m.hub_key, deviceId);
+          if (added.changes) restored.add(task.id);
+        } else if (e.type === 'task.statusChanged' || e.type === 'session.started') {
+          const taskId = taskOf(e);
+          if (taskId && restored.has(taskId)) indexLocal(e);
+        }
+      }
+    }
+    return [...restored];
+  };
+
   // 连上主机后先同步一次：上报能力和策略，拿回成员、设备和任务板，然后把攒着的都发出去
   const sync = async (): Promise<void> => {
     const l = link;
     const m = membership();
     if (!l || !m) return;
+    const start = k.events.head(); // 上报能力时就可能收到新单，首次同步不能跳过这些事件
     const mine = await report();
     if (stopped || link !== l) return; // 等的这一会儿 Host 在停了、或者换了连接：数据库可能已经关了，不再往下做
-    const r = await l.request('sync', { report: mine, policy: policy() });
+    const resumeTaskIds = (k.db.prepare(`SELECT task_id FROM org_local WHERE org_id = ? AND hub_key = ? AND device_id != ?`)
+      .all(m.org_id, m.hub_key, m.device_id) as { task_id: string }[]).map((x) => x.task_id);
+    let r = await l.request('sync', { report: mine, policy: policy(), resumeTaskIds });
     if (stopped || link !== l || !membership()) return;
+    const restored = r.previousDeviceIds && recoverLegacy(m, r.tasks, r.previousDeviceIds);
+    if (restored?.length) {
+      r = await l.request('sync', { report: mine, policy: policy(), resumeTaskIds: restored });
+      if (stopped || link !== l) return;
+    }
+    // 主机验过设备公钥、确认任务已经转到新编号后，才允许补传和远程操作。
+    if (resumeTaskIds.length || restored?.length) {
+      const bind = k.db.prepare(`UPDATE org_local SET device_id = ? WHERE task_id = ? AND org_id = ? AND hub_key = ? AND device_id != ?`);
+      for (const t of r.tasks) if (t.deviceId === m.device_id && t.delivery === 'delivered') bind.run(m.device_id, t.task.id, m.org_id, m.hub_key, m.device_id);
+    }
     k.db.prepare('UPDATE org_membership SET org_name = ?, member_name = ?, role = ? WHERE id = 1').run(r.org.name, r.me.name, r.me.role);
     directory = r.directory;
     setKv('directory', JSON.stringify(directory));
@@ -395,7 +463,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     for (const row of incomingRows()) if (!now.has(row.taskId)) k.db.prepare('DELETE FROM org_incoming WHERE task_id = ?').run(row.taskId);
     k.events.append('org.incomingChanged', {});
     // 第一次连上（主机还没有这台设备的位置）：从现在开始传，并马上告诉主机，之后断线重连才接得上
-    cursor = r.cursor ?? k.events.head();
+    cursor = r.cursor ?? start;
     pinned = cursor;
     if (r.cursor === null) await l.request('events', { events: [], upTo: cursor });
     if (stopped || link !== l) return;
@@ -457,7 +525,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     connected = false;
     uplink = false;
     const tasks = cachedTasks();
-    for (const table of ['org_membership', 'org_tasks', 'org_local', 'org_sessions', 'org_outbox', 'org_incoming']) k.db.exec(`DELETE FROM ${table}`);
+    for (const table of ['org_membership', 'org_tasks', 'org_outbox', 'org_incoming']) k.db.exec(`DELETE FROM ${table}`);
     k.db.prepare(`DELETE FROM org_kv WHERE key = 'directory'`).run();
     directory = { members: [], devices: [] };
     pending = [];
@@ -563,16 +631,19 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         `CREATE TABLE org_sessions (session_id TEXT PRIMARY KEY, task_id TEXT NOT NULL)`, // 这些任务的会话
         `CREATE TABLE org_outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL)`, // 等主机上线再发的
         `CREATE TABLE org_incoming (task_id TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL)`, // 别人派来、等主人接受的
+        `ALTER TABLE org_local ADD COLUMN org_id TEXT;
+         ALTER TABLE org_local ADD COLUMN hub_key TEXT;
+         ALTER TABLE org_local ADD COLUMN device_id TEXT;
+         UPDATE org_local SET (org_id, hub_key, device_id) = (SELECT org_id, hub_key, device_id FROM org_membership);
+         CREATE VIEW org_active AS SELECT l.* FROM org_local l JOIN org_membership m USING (org_id, hub_key, device_id)`,
       ]);
 
       // 本机发生的事：记下组织任务的会话和状态（策略检查要用）；能力变了重新上报；有新事件就往主机传
       let reportTimer = false;
       off = k.events.subscribe((e) => {
         if (e.type.startsWith('org.')) return;
-        const p = e.payload as { session?: { id: string; taskId: string }; taskId?: string; to?: string };
-        if (e.type === 'session.started' && p.session && localTask(p.session.taskId)) k.db.prepare('INSERT OR IGNORE INTO org_sessions (session_id, task_id) VALUES (?, ?)').run(p.session.id, p.session.taskId);
-        else if (e.type === 'task.statusChanged') k.db.prepare('UPDATE org_local SET status = ? WHERE task_id = ?').run(p.to ?? '', p.taskId ?? '');
-        else if ((e.type.startsWith('project.') || e.type === 'agent.changed') && connected && !reportTimer) {
+        indexLocal(e);
+        if ((e.type.startsWith('project.') || e.type === 'agent.changed') && connected && !reportTimer) {
           reportTimer = true;
           later(() => {
             reportTimer = false;
@@ -580,13 +651,6 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
           }, 300);
         }
         schedulePump();
-        // 任务彻底删掉之后（事件已经排着队要传了），本机不用再记着它
-        if (e.type === 'task.deleted') {
-          later(() => {
-            k.db.prepare('DELETE FROM org_sessions WHERE task_id = ?').run(p.taskId ?? '');
-            k.db.prepare('DELETE FROM org_local WHERE task_id = ?').run(p.taskId ?? '');
-          }, 5000);
-        }
       });
 
       k.commands.register('org.create', 'org', async (p) => {

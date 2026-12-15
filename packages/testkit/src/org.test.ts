@@ -556,6 +556,107 @@ test('自己的另一台设备：申请后由自己认领，算在自己名下�
   expect((await a.client.query('task.get', { taskId: local.taskId })).data).toMatchObject({ title: '本机的', status: 'backlog' });
 });
 
+test('退出后在本机完成，原设备重新获批后同一张组织任务单补到已完成，之后仍能同步', async () => {
+  const { a, b, org, bId, projectId } = await pair();
+  const before = (await stateOf(b)).me!;
+  const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
+  await must(b.client.command('run.start', { taskId, prompt: '先做到待审阅' }));
+  const { sessionId, itemId } = (await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW)).payload;
+  await must(b.client.command('approval.respond', { sessionId, itemId, decision: 'approve' }));
+  await until('甲看到待审阅', async () => (await orgTask(a, taskId))?.task.status === 'in_review');
+
+  await must(b.client.command('org.leave', {}));
+  expect(await tasksOf(b)).toEqual([]);
+  await must(b.client.command('run.finish', { taskId, action: 'keep' }));
+  expect((await b.client.query('task.get', { taskId })).data?.status).toBe('done');
+  expect((await orgTask(a, taskId))?.task.status).toBe('in_review');
+  await b.restart();
+
+  // 同名的另一台设备不能认领旧任务。原设备改名回来也是新成员，不恢复旧身份。
+  const c = await boot();
+  await must(joinOrg(c, org, before.name));
+  await until('丙同步了任务板', async () => await orgTask(c, taskId));
+  expect((await orgTask(c, taskId))?.deviceId).toBe(bId);
+  await must(joinOrg(b, org, '林夏的新名字'));
+  const after = (await stateOf(b)).me!;
+  expect(after.deviceId).not.toBe(bId);
+  expect(after.memberId).not.toBe(before.memberId);
+  for (const h of [a, b, c]) {
+    await until('同一张单在新设备编号下显示已完成', async () => (await orgTask(h, taskId))?.task.status === 'done');
+    expect(await tasksOf(h)).toMatchObject([{ deviceId: after.deviceId, task: { id: taskId, status: 'done' }, delivery: 'delivered', workspace: { status: 'kept' }, waiting: null }]);
+  }
+  const remote = new RemoteClient(a.client, after.deviceId);
+  expect((await remote.query('session.byTask', { taskId })).data).toMatchObject([{ id: sessionId, status: 'closed' }]);
+  await must(remote.command('task.archive', { taskId }));
+  await until('甲看到归档', async () => (await orgTask(a, taskId))?.task.archived);
+  expect((await a.client.query('org.audit', {})).data.filter((x) => x.taskId === taskId && x.action === 'run.finish')).toHaveLength(1);
+
+  await must(b.client.command('org.leave', {}));
+  await must(b.client.command('run.deleteTask', { taskId }));
+  await b.restart();
+  await must(joinOrg(b, org, '林夏'));
+  await until('再次离开期间已删除的任务不再留在原组织', async () => !(await orgTask(a, taskId)) && !(await orgTask(c, taskId)));
+});
+
+test('旧版本退出时已清掉关联：从本机日志找回原单和会话，补上离开期间的答复，不重复审计', async () => {
+  const { a, b, org, bId, projectId } = await pair();
+  const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
+  await must(b.client.command('run.start', { taskId, prompt: '等审批时退出' }));
+  const { sessionId, itemId } = (await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW)).payload;
+  await until('甲看到审批', async () => (await orgTask(a, taskId))?.waiting === 'approval');
+  await must(b.client.command('org.leave', {}));
+  await must(b.client.command('approval.respond', { sessionId, itemId, decision: 'approve' }));
+  await b.waitFor('task.statusChanged', (e) => e.payload.taskId === taskId && e.payload.to === 'in_review', SLOW);
+  await must(b.client.command('run.finish', { taskId, action: 'keep' }));
+
+  // 模拟旧版留下的数据，只剩事件日志和普通本机任务。
+  await b.halt();
+  const db = openDb(join(b.dataDir, 'amotask.db'));
+  db.exec('DELETE FROM org_sessions; DELETE FROM org_local');
+  db.close();
+  await b.restart();
+  await must(joinOrg(b, org, '林夏'));
+  await until('原单已完成，待答已清空', async () => (await orgTask(a, taskId))?.task.status === 'done' && !(await a.client.query('org.pending', {})).data.length);
+  const remote = new RemoteClient(a.client, (await stateOf(b)).me!.deviceId);
+  expect((await remote.query('session.items', { sessionId })).data.find((x) => x.id === itemId)).toMatchObject({ state: 'approved' });
+  await b.restart();
+  await inOrg(b);
+  await must(b.client.command('task.archive', { taskId }));
+  await until('再次连接后仍能同步', async () => (await orgTask(a, taskId))?.task.archived);
+  const audit = (await a.client.query('org.audit', {})).data.filter((x) => x.taskId === taskId);
+  for (const action of ['approval.respond', 'run.finish']) expect(audit.filter((x) => x.action === action)).toHaveLength(1);
+});
+
+test('换组织期间原单和个人任务不能被远程操作；回原组织不接管未接受的单', async () => {
+  const { a, b, org, bId, projectId } = await pair({ accept: 'manual' });
+  const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
+  const { taskId: pending } = await must<{ taskId: string }>(dispatch(a, bId, projectId, '不接受'));
+  await must(b.client.command('org.accept', { taskId, accept: true }));
+  await until('甲看见已接受', async () => (await orgTask(a, taskId))?.delivery === 'delivered');
+  await must(b.client.command('org.leave', {}));
+  const { taskId: personal } = await must<{ taskId: string }>(b.client.command('task.create', { title: '个人任务', agent: 'fake' }));
+  const c = await boot();
+  await must(joinOrg(b, await found(c), '林夏'));
+  const otherId = (await stateOf(b)).me!.deviceId;
+  const remote = new RemoteClient(c.client, otherId);
+  await must(b.client.command('run.start', { taskId, prompt: '在本机接着做' }));
+  const { sessionId, itemId } = (await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW)).payload;
+  const outside = { ok: false, code: 'not_permitted', message: expect.stringContaining('不是组织派到这台设备上的') };
+  expect(await remote.command('approval.respond', { sessionId, itemId, decision: 'approve' })).toMatchObject(outside);
+  for (const id of [taskId, personal]) expect(await remote.command('task.update', { taskId: id, title: '不能改' })).toMatchObject(outside);
+  expect(await tasksOf(c)).toEqual([]);
+  await must(b.client.command('org.leave', {}));
+  await must(joinOrg(b, org, '林夏'));
+  await until('新会话和审批只传到原组织', async () => (await orgTask(a, taskId))?.waiting === 'approval');
+  const onB = new RemoteClient(a.client, (await stateOf(b)).me!.deviceId);
+  await must(onB.command('approval.respond', { sessionId, itemId, decision: 'approve' }));
+  await until('重新加入后仍能远程审批', async () => (await orgTask(a, taskId))?.task.status === 'in_review');
+  expect(await orgTask(a, pending)).toMatchObject({ delivery: 'pending', deviceId: bId });
+  expect((await b.client.query('task.get', { taskId: pending })).data).toBeNull();
+  expect(await orgTask(a, personal)).toBeUndefined();
+  expect(await onB.command('task.update', { taskId: personal, title: '不能改' })).toMatchObject({ ok: false, code: 'not_permitted' });
+});
+
 test('移除设备、退出组织、解散组织', async () => {
   const { a, b, org, bId, projectId } = await pair();
   const c = await boot();
@@ -575,6 +676,7 @@ test('移除设备、退出组织、解散组织', async () => {
   // 它之前的身份再也连不上；要回来得重新申请、重新批准
   await must(joinOrg(b, org, '林夏'));
   expect((await stateOf(b)).me!.deviceId).not.toBe(bId);
+  await until('移除后重新获批也接回原单', async () => (await orgTask(a, taskId))?.deviceId === (await stateOf(b)).me!.deviceId);
   // 回来之后名单里只有一个林夏
   await until('成员是三个，林夏只有一个', async () => (await stateOf(a)).members.map((m) => m.name).join() === '陈屿,周衡,林夏');
 

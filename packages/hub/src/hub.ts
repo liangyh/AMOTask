@@ -53,7 +53,7 @@ const STORED_QUERIES = new Set(['session.byTask', 'session.items', 'workspace.ge
 interface MemberRow { id: string; name: string; role: string; joined_at: number; removed: number }
 interface DeviceRow { id: string; member_id: string; public_key: string; report: string; policy: string; last_seen: number; is_host: number; removed: number; cursor: number | null }
 interface RequestRow { id: string; public_key: string; member_name: string; report: string; state: string; created_at: number }
-interface TaskRow { id: string; device_id: string; request: string; data: string }
+interface TaskRow { id: string; device_id: string; request: string; data: string; resume_after: number }
 
 function openHubDb(dataDir: string): Db {
   mkdirSync(dataDir, { recursive: true });
@@ -78,6 +78,8 @@ function openHubDb(dataDir: string): Db {
     // 加入改成申请加批准（D27）：邀请码不用了。state 是 pending 或 rejected；批准后这一行就删掉，设备进 devices
     `DROP TABLE invites`,
     `CREATE TABLE join_requests (id TEXT PRIMARY KEY, public_key TEXT NOT NULL UNIQUE, member_name TEXT NOT NULL, report TEXT NOT NULL, state TEXT NOT NULL, created_at INTEGER NOT NULL)`,
+    // 同一台设备的几次入组可能各有一批任务，补传时每批已收到的位置不同。
+    `ALTER TABLE tasks ADD COLUMN resume_after INTEGER NOT NULL DEFAULT 0`,
   ]);
   return db;
 }
@@ -117,6 +119,7 @@ interface Conn {
   deviceId: string;
   memberId: string;
   alive: boolean;
+  synced?: boolean;
   watch: Set<string>;
   waiting: Map<string, { resolve(d: unknown): void; reject(e: Error): void; timer: ReturnType<typeof setTimeout> }>;
   auth?: { t: LinkTranscript; publicKey: string; device: DeviceRow | null; shared: Buffer }; // device 是 null：还没加入的设备来申请
@@ -143,7 +146,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
   const toMember = (r: MemberRow): Member => ({ id: r.id, name: r.name, role: r.role as MemberRole, joinedAt: r.joined_at });
   const reportOf = (d: DeviceRow) => JSON.parse(d.report) as DeviceReport;
   const policyOf = (d: DeviceRow) => JSON.parse(d.policy) as DevicePolicy;
-  const taskRow = (id: string) => db.prepare('SELECT id, device_id, request, data FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+  const taskRow = (id: string) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
   const orgTask = (id: string): OrgTask | null => {
     const r = taskRow(id);
     return r ? (JSON.parse(r.data) as OrgTask) : null;
@@ -191,6 +194,37 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     saveTask(t);
     broadcast('task', { task: t });
     directoryChanged(); // 设备上正在进行的任务数可能变了
+  };
+
+  // 重新批准分配的是新身份。只接回本机确实建过、原执行设备公钥也相同的任务，不继承成员权限。
+  const resumeTasks = (d: DeviceRow, ids: string[]): number | null => {
+    const accepted = new Set(ids);
+    const previous = db.prepare(`SELECT t.data, d.cursor FROM tasks t JOIN devices d ON d.id = t.device_id
+      WHERE d.public_key = ? AND d.removed = 1`).all(d.public_key) as { data: string; cursor: number | null }[];
+    const moved: { task: OrgTask; after: number }[] = [];
+    let cursor = d.cursor;
+    for (const row of previous) {
+      const t = JSON.parse(row.data) as OrgTask;
+      if (!accepted.has(t.task.id) || t.delivery === 'rejected') continue;
+      const after = row.cursor ?? 0;
+      cursor = Math.min(cursor ?? after, after);
+      moved.push({ task: { ...t, deviceId: d.id, delivery: 'delivered', reason: '' }, after });
+    }
+    if (!moved.length) return cursor;
+    // 旧版可能已经重新加入并同步了新单。回到最早的缺口时，不重复应用其他单的事件和审计。
+    db.exec('BEGIN');
+    try {
+      db.prepare('UPDATE tasks SET resume_after = MAX(resume_after, ?) WHERE device_id = ?').run(d.cursor ?? 0, d.id);
+      const move = db.prepare('UPDATE tasks SET device_id = ?, data = ?, resume_after = MAX(resume_after, ?) WHERE id = ?');
+      for (const { task, after } of moved) move.run(d.id, JSON.stringify(task), after, task.task.id);
+      db.prepare('UPDATE devices SET cursor = ? WHERE id = ?').run(cursor, d.id);
+      db.exec('COMMIT');
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
+    for (const { task } of moved) broadcast('task', { task });
+    return cursor;
   };
   // 向一台设备发请求，等它应答
   const request = <M extends keyof DeviceMethods>(c: Conn, m: M, p: DeviceMethods[M][0], timeoutMs = 20_000): Promise<DeviceMethods[M][1]> =>
@@ -291,8 +325,8 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     const p = (e.payload ?? {}) as Record<string, unknown>;
     // 只认这台设备自己的组织任务：别的设备的、没派发过的都不理
     const mine = (id: unknown): OrgTask | null => {
-      const t = typeof id === 'string' ? orgTask(id) : null;
-      return t && t.deviceId === deviceId ? t : null;
+      const row = typeof id === 'string' ? taskRow(id) : null;
+      return row && row.device_id === deviceId && e.seq > row.resume_after ? JSON.parse(row.data) as OrgTask : null;
     };
     let t: OrgTask | null = null;
     let changed = false;
@@ -375,13 +409,19 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       // 主机不在线的时候在设备上改过策略：同步上来时补记一笔
       if (JSON.stringify(next) !== JSON.stringify(DevicePolicySchema.parse(policyOf(d)))) audit(db, { memberId: c.memberId, deviceId: d.id, action: 'policy.changed', detail: `改了「${reportOf(d).name}」的派发策略：${describePolicy(next)}` });
       db.prepare('UPDATE devices SET report = ?, policy = ?, last_seen = ? WHERE id = ?').run(JSON.stringify(DeviceReportSchema.parse(p.report)), JSON.stringify(next), Date.now(), d.id);
+      const cursor = Array.isArray(p.resumeTaskIds) && p.resumeTaskIds.length ? resumeTasks(d, p.resumeTaskIds) : d.cursor;
+      const previousDeviceIds = (db.prepare('SELECT id FROM devices WHERE public_key = ? AND removed = 1').all(d.public_key) as { id: string }[]).map((x) => x.id);
       directoryChanged();
       const m = memberRow(c.memberId)!;
-      // 应答发出去之后，把等着这台设备的任务送过去
-      setTimeout(() => {
-        for (const t of allTasks()) if (t.deviceId === c.deviceId && t.delivery === 'queued') void deliver(t.task.id);
-      }, 0);
-      return { org: { id: orgId, name: orgName() }, me: { memberId: m.id, name: m.name, role: m.role as MemberRole, deviceId: d.id }, directory: directory(), tasks: allTasks(), cursor: d.cursor, requests: applications() };
+      // 旧版补回派发记录时会再同步一次。同一条连接只投递一次，连接失效就留给下一次。
+      if (!c.synced) {
+        c.synced = true;
+        setTimeout(() => {
+          if (closing || online.get(c.deviceId) !== c) return;
+          for (const t of allTasks()) if (t.deviceId === c.deviceId && t.delivery === 'queued') void deliver(t.task.id);
+        }, 0);
+      }
+      return { org: { id: orgId, name: orgName() }, me: { memberId: m.id, name: m.name, role: m.role as MemberRole, deviceId: d.id }, directory: directory(), tasks: allTasks(), cursor, previousDeviceIds, requests: applications() };
     },
     report(c, p) {
       db.prepare('UPDATE devices SET report = ? WHERE id = ?').run(JSON.stringify(DeviceReportSchema.parse(p.report)), c.deviceId);

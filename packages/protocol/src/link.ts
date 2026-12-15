@@ -38,6 +38,7 @@ export interface SyncResult {
   directory: Directory;
   tasks: OrgTask[];
   cursor: number | null; // 这台设备的事件已经传到了哪个序号；第一次是 null
+  previousDeviceIds?: string[]; // 同一把设备公钥在本组织用过的旧编号，供旧版本升级时找回派发记录
   requests: JoinApplication[]; // 等批准的加入申请
 }
 
@@ -51,7 +52,7 @@ export type ApplyResult =
 
 // 设备 → Hub 的请求：[参数, 结果]
 export interface HubMethods {
-  sync: [{ report: DeviceReport; policy: DevicePolicy }, SyncResult];
+  sync: [{ report: DeviceReport; policy: DevicePolicy; resumeTaskIds?: string[] }, SyncResult];
   report: [{ report: DeviceReport }, Record<string, never>];
   policy: [{ policy: DevicePolicy }, Record<string, never>];
   // 处理一个加入申请。approve + asMine：是我的另一台设备，算在我名下（任何成员都能对自己这么做）；
