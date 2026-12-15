@@ -162,7 +162,8 @@ export const commandDefs = {
     result: z.object({}),
   },
   'session.start': {
-    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional(), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional() }),
+    // by：第一条消息是谁发的（成员编号），经主机从别的设备发来时才给，记在那条消息上
+    payload: z.object({ taskId: z.string(), agent: z.string(), prompt: z.string().min(1), cwd: z.string().optional(), model: z.string().optional(), permissionMode: z.string().optional(), effort: z.string().optional(), attachments: z.array(z.string()).max(5).optional(), by: z.string().optional() }),
     result: z.object({ sessionId: z.string() }),
   },
   'session.purge': {
@@ -272,6 +273,17 @@ export const commandDefs = {
     // 把一条命令交给另一台设备执行（经主机转发）。那台设备按自己的策略决定接不接；返回的是那条命令自己的结果
     payload: z.object({ deviceId: z.string(), type: z.string(), payload: z.unknown(), deliveryId: z.string().min(1).optional() }),
     result: z.unknown(),
+  },
+  'org.addParticipant': {
+    // 把组织里的一个成员加进任务当协作成员：能在任务里对话、答审批（按那台设备的策略）、换 agent。
+    // 发起人和设备主人能加；发起人加的人还要是那台设备允许给它派任务的人。任务要已经送到那台设备、那台设备在线
+    payload: z.object({ taskId: z.string(), memberId: z.string() }),
+    result: z.object({}),
+  },
+  'org.removeParticipant': {
+    // 把协作成员移出任务。发起人和设备主人能移除任何协作成员；协作成员能把自己移出去
+    payload: z.object({ taskId: z.string(), memberId: z.string() }),
+    result: z.object({}),
   },
   'org.watch': {
     // 开始或停止实时接收一个远程任务的会话内容（打开、离开它的任务页时发）

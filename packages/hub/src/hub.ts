@@ -147,11 +147,13 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
   const reportOf = (d: DeviceRow) => JSON.parse(d.report) as DeviceReport;
   const policyOf = (d: DeviceRow) => JSON.parse(d.policy) as DevicePolicy;
   const taskRow = (id: string) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
+  // 以前存下的任务没有 participants
+  const readTask = (text: string): OrgTask => ({ participants: [], ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
   const orgTask = (id: string): OrgTask | null => {
     const r = taskRow(id);
-    return r ? (JSON.parse(r.data) as OrgTask) : null;
+    return r ? readTask(r.data) : null;
   };
-  const allTasks = () => (db.prepare('SELECT data FROM tasks ORDER BY created_at').all() as { data: string }[]).map((r) => JSON.parse(r.data) as OrgTask);
+  const allTasks = () => (db.prepare('SELECT data FROM tasks ORDER BY created_at').all() as { data: string }[]).map((r) => readTask(r.data));
   const saveTask = (t: OrgTask) => db.prepare('UPDATE tasks SET data = ? WHERE id = ?').run(JSON.stringify(t), t.task.id);
   const dropTask = (taskId: string) => {
     db.prepare('DELETE FROM items WHERE session_id IN (SELECT id FROM sessions WHERE task_id = ?)').run(taskId);
@@ -204,7 +206,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     const moved: { task: OrgTask; after: number }[] = [];
     let cursor = d.cursor;
     for (const row of previous) {
-      const t = JSON.parse(row.data) as OrgTask;
+      const t = readTask(row.data);
       if (!accepted.has(t.task.id) || t.delivery === 'rejected') continue;
       const after = row.cursor ?? 0;
       cursor = Math.min(cursor ?? after, after);
@@ -297,7 +299,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
   // 把一个排着队的任务送到执行设备。设备不在线就留着，它上线同步时再送
   const deliver = async (taskId: string): Promise<void> => {
     const row = taskRow(taskId);
-    const t = row ? (JSON.parse(row.data) as OrgTask) : null;
+    const t = row ? readTask(row.data) : null;
     const c = row ? online.get(row.device_id) : undefined;
     if (!row || !t || t.delivery !== 'queued' || !c) return;
     const creator = memberRow(t.createdBy);
@@ -326,7 +328,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     // 只认这台设备自己的组织任务：别的设备的、没派发过的都不理
     const mine = (id: unknown): OrgTask | null => {
       const row = typeof id === 'string' ? taskRow(id) : null;
-      return row && row.device_id === deviceId && e.seq > row.resume_after ? JSON.parse(row.data) as OrgTask : null;
+      return row && row.device_id === deviceId && e.seq > row.resume_after ? readTask(row.data) : null;
     };
     let t: OrgTask | null = null;
     let changed = false;
@@ -479,6 +481,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       for (const d of db.prepare('SELECT * FROM devices WHERE member_id = ? AND removed = 0').all(m.id) as unknown as DeviceRow[]) removeDevice(d, c.memberId);
       db.prepare('UPDATE members SET removed = 1 WHERE id = ?').run(m.id);
       audit(db, { memberId: c.memberId, action: 'member.removed', detail: `把「${m.name}」移出了组织` });
+      dropParticipant(m.id);
       directoryChanged();
       return {};
     },
@@ -521,7 +524,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
         id: req.id, title: req.title.trim(), need: '', status: 'backlog', agent: req.agent ?? report.agents.find((a) => a.installed)?.id ?? '',
         projectId: req.projectId ?? null, workspaceMode: req.projectId ? (req.workspaceMode ?? null) : null, baseBranch: req.baseBranch ?? null, archived: false, number: 0, createdAt: now, updatedAt: now,
       };
-      const t: OrgTask = { task, deviceId: d.id, createdBy: c.memberId, delivery: 'queued', reason: '', projectName: project?.name ?? '', workspace: null, waiting: null };
+      const t: OrgTask = { task, deviceId: d.id, createdBy: c.memberId, delivery: 'queued', reason: '', projectName: project?.name ?? '', workspace: null, waiting: null, participants: [] };
       db.prepare('INSERT INTO tasks (id, device_id, request, data, created_at) VALUES (?, ?, ?, ?, ?)').run(task.id, d.id, JSON.stringify(req), JSON.stringify(t), now);
       audit(db, { memberId: c.memberId, deviceId: d.id, taskId: task.id, action: 'task.dispatched', detail: `把任务「${task.title}」派给了「${report.name}」` });
       broadcast('task', { task: t });
@@ -605,13 +608,38 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       for (const r of rows) {
         const t = orgTask(r.task_id);
         const d = t ? deviceRow(t.deviceId) : undefined;
-        // 本机的任务本机自己会显示。能答的人：设备主人；发起人（那台设备没有收紧成只有主人能答时）
+        // 本机的任务本机自己会显示。能答的人：设备主人；发起人和协作成员（那台设备没有收紧成只有主人能答时）
         if (!t || !d || t.deviceId === c.deviceId || t.task.archived) continue;
-        if (d.member_id !== c.memberId && !(t.createdBy === c.memberId && policyOf(d).approvals === 'both')) continue;
+        if (d.member_id !== c.memberId && !((t.createdBy === c.memberId || t.participants.includes(c.memberId)) && policyOf(d).approvals === 'both')) continue;
         const item = JSON.parse(r.data) as Item;
         out.push({ taskId: t.task.id, sessionId: item.sessionId, deviceId: t.deviceId, item });
       }
       return out.sort((a, b) => a.item.at - b.item.at);
+    },
+    async participant(c, p) {
+      const t = orgTask(String(p.taskId));
+      if (!t) throw new HubError('not_found', '组织任务板上没有这个任务');
+      const d = deviceRow(t.deviceId);
+      const target = memberRow(String(p.memberId));
+      const on = !!p.on;
+      // 移除时不要求那个人还在组织里（他可能刚被移出）；加人要
+      if (on && (!target || target.removed)) throw new HubError('not_found', '组织里没有这个成员');
+      const memberId = target?.id ?? String(p.memberId);
+      const leaving = !on && memberId === c.memberId; // 协作成员自己退出
+      if (t.createdBy !== c.memberId && d?.member_id !== c.memberId && !leaving) throw new HubError('not_permitted', '只有任务的发起人和执行设备的主人能加人、移除协作成员');
+      if (t.delivery !== 'delivered') throw new HubError('not_delivered', '任务送到那台设备之后才能加协作成员');
+      if (on && (memberId === t.createdBy || memberId === d?.member_id)) throw new HubError('bad_request', `「${target!.name}」是这个任务的发起人或设备的主人，本来就能操作它`);
+      if (on === t.participants.includes(memberId)) return { task: t }; // 已经是这样了
+      // 让不让由执行设备按它的策略决定；它记下之后这边才改
+      const r = await request(connOf(t.deviceId), 'participants', { taskId: t.task.id, memberId, on, from: fromOf(c) });
+      const now = orgTask(t.task.id);
+      if (!now) throw new HubError('not_found', '这个任务已经不在组织任务板上了');
+      const list = (Array.isArray(r.participants) ? r.participants : []).filter((id) => typeof id === 'string' && !!memberRow(id) && !memberRow(id)!.removed);
+      const next: OrgTask = { ...now, participants: list };
+      const name = target?.name ?? '一个已经不在组织里的成员';
+      audit(db, { memberId: c.memberId, deviceId: t.deviceId, taskId: t.task.id, action: on ? 'task.participantAdded' : 'task.participantRemoved', detail: on ? `把「${name}」加进了任务「${t.task.title}」当协作成员` : leaving ? `退出了任务「${t.task.title}」的协作` : `把「${name}」移出了任务「${t.task.title}」的协作成员` });
+      taskChanged(next);
+      return { task: next };
     },
     audit(_c, p) {
       const rows = db.prepare('SELECT * FROM audit ORDER BY id DESC LIMIT ?').all(Math.min(500, Math.max(1, Number(p.limit) || 100))) as { id: number; at: number; member_id: string | null; device_id: string | null; task_id: string | null; action: string; detail: string }[];
@@ -639,7 +667,12 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
     if ((db.prepare('SELECT COUNT(*) AS n FROM devices WHERE member_id = ? AND removed = 0').get(memberId) as { n: number }).n) return;
     db.prepare('UPDATE members SET removed = 1 WHERE id = ?').run(memberId);
     audit(db, { memberId, action: 'member.left', detail: `「${m.name}」没有设备在组织里了，不再是成员` });
+    dropParticipant(memberId);
     directoryChanged();
+  }
+  // 不在组织里的人不再是任何任务的协作成员。执行设备上记的那份不用管：他已经连不上主机，发不了命令
+  function dropParticipant(memberId: string): void {
+    for (const t of allTasks()) if (t.participants.includes(memberId)) taskChanged({ ...t, participants: t.participants.filter((x) => x !== memberId) });
   }
   // 以前移出设备时没有这么做，留下过 0 台设备的成员：启动时清掉
   for (const m of db.prepare(`SELECT id FROM members WHERE removed = 0 AND role != 'owner' AND id NOT IN (SELECT member_id FROM devices WHERE removed = 0)`).all() as { id: string }[]) dropEmptyMember(m.id);

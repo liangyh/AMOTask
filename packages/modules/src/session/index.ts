@@ -273,7 +273,7 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
           .run(row.id, row.task_id, row.agent, row.status, row.cwd, row.model, row.permission_mode, row.effort, row.created_at);
         const att = imagesOf(p.attachments, adapter);
         ctx.emit('session.started', { session: toSession(row) });
-        appendItem(row.id, { kind: 'user', text: p.prompt, ...(att.meta ? { attachments: att.meta } : {}) }, ctx.commandId);
+        appendItem(row.id, { kind: 'user', text: p.prompt, ...(att.meta ? { attachments: att.meta } : {}), ...(p.by ? { by: p.by } : {}) }, ctx.commandId);
 
         let agent: AgentSession;
         try {
@@ -295,7 +295,8 @@ export function sessionModule(opts: { adapters: AgentAdapter[]; attachmentsDir?:
         if (!s) throw new CommandError('not_found', `没有会话 ${p.sessionId}`);
         if (s.status === 'closed') throw new CommandError('session_closed', '任务已经收尾，这个会话不能再接着聊');
         const att = imagesOf(p.attachments, adapters.get(s.agent));
-        const userItem = { kind: 'user' as const, text: p.text, ...(att.meta ? { attachments: att.meta } : {}) };
+        // 经主机从别的设备发来的，记下是谁发的（一个任务可能有好几个人在说话）。发给 agent 的还是原话
+        const userItem = { kind: 'user' as const, text: p.text, ...(att.meta ? { attachments: att.meta } : {}), ...(ctx.origin === 'hub' ? { by: ctx.actor.id } : {}) };
         const l = live.get(s.id);
         if (l) {
           // agent 正在干活时发消息是插话：要 agent 支持才行。它在等人的时候不能插，先把审批或提问处理掉。

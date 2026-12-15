@@ -4,7 +4,7 @@ import { RemoteClient, type AgentInfo, type DeviceInfo, type EventEnvelope, type
 import { host } from './host';
 import { t } from './i18n';
 import { remember } from './prefs';
-import { afterLeavingOrg, entriesFor, remoteDeviceOf, type Area, type Scope, type View } from './workbench';
+import { afterLeavingOrg, entriesFor, remoteDeviceOf, roleOf, type Area, type Scope, type TaskRole, type View } from './workbench';
 import { SessionLoads, unsent } from './conversation';
 export { neverStarted, remoteDeviceOf, type TaskTab, type OrgTab, type View } from './workbench';
 
@@ -434,12 +434,10 @@ export function useAgentsFor(taskId: string): AgentInfo[] {
   const remote = useDevice(useRemote(taskId)?.deviceId);
   return remote?.agents ?? local;
 }
-// 我能不能操作这个任务：本机的都能；别的设备上的，只有发起人和那台设备的主人能
-export function useCanOperate(taskId: string): boolean {
+// 我对这个任务能做什么：本机的都能；别的设备上的，发起人和那台设备的主人都能，协作成员能对话、答审批、换 agent，其余的人只能看
+export function useTaskRole(taskId: string): TaskRole {
   const remote = useRemote(taskId);
-  const me = useStore((s) => s.org?.me?.memberId);
-  const owner = useDevice(remote?.deviceId)?.memberId;
-  return !remote || (!!me && (remote.createdBy === me || owner === me));
+  return useStore((s) => (remote ? roleOf(s.org, remote) : 'full'));
 }
 
 // 一个任务，不管它在看板上、已经归档，还是在别的设备上

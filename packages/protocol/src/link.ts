@@ -71,6 +71,7 @@ export interface HubMethods {
   watch: [{ taskId: string; on: boolean }, Record<string, never>];
   pending: [Record<string, never>, RemotePending[]];
   audit: [{ limit: number }, AuditEntry[]];
+  participant: [{ taskId: string; memberId: string; on: boolean }, { task: OrgTask }]; // 加、移除协作成员
 }
 
 // Hub → 设备的请求
@@ -78,6 +79,8 @@ export interface DeviceMethods {
   dispatch: [{ task: DispatchRequest; from: LinkFrom }, { state: 'accepted' | 'pending' | 'rejected'; reason?: string }];
   command: [{ id: string; type: string; payload: unknown; from: LinkFrom }, CommandResult];
   query: [{ type: string; params: unknown; from: LinkFrom }, { data: unknown }];
+  // 加、移除一个任务的协作成员。设备按自己的策略把关，返回现在的协作成员
+  participants: [{ taskId: string; memberId: string; on: boolean; from: LinkFrom }, { participants: string[] }];
 }
 
 // Hub → 设备的通知

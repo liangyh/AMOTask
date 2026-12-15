@@ -412,8 +412,9 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
   );
 }
 
-export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel, send, canOperate, onContinue }: {
-  canOperate: boolean; onContinue(): void;
+// canOperate：能收尾（发起人、设备主人）；canComment：能把批注发回会话（协作成员也能）
+export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel, send, canOperate, canComment = canOperate, onContinue }: {
+  canOperate: boolean; canComment?: boolean; onContinue(): void;
   task: Task; workspace: Workspace | null; changes: Changes | null; refresh: unknown; onDone(): void; agentLabel: string;
   send: { can: boolean; run(text: string): Promise<{ ok: true } | { ok: false; message: string }> };
 }) {
@@ -467,7 +468,7 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
           })}
         </div>
         {file ? (
-          <Diff canComment={canOperate} taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
+          <Diff canComment={canComment} taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
         ) : (
           <div className="flex min-w-0 shrink-0 items-start p-4 text-fg3 @3xl:flex-[999_1_420px]">
             {!workspace ? t('changes.noWorkspace') : workspace.status !== 'active' ? t('changes.finished') : !workspace.baseCommit ? t('changes.notGit') : t('changes.none')}

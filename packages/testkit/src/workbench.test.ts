@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Session } from '@amotask/protocol';
 import { createTestHost } from './index';
-import { afterCreate, afterLeavingOrg, ComposerDrafts, entriesFor, isApprovalFocus, isConfirmKey, isPendingApproval, keyboardWidth, listFit, listTaskView, matchesFilters, matchesQuery, paneMax, resizedWidth, SessionLoads, sortRows, taskRequest, visibleIn, visibleTaskTab } from '@amotask/ui/workbench';
+import { addableMembers, afterCreate, afterLeavingOrg, ComposerDrafts, entriesFor, inInbox, roleOf, senderOf, isApprovalFocus, isConfirmKey, isPendingApproval, keyboardWidth, listFit, listTaskView, matchesFilters, matchesQuery, paneMax, resizedWidth, SessionLoads, sortRows, taskRequest, visibleIn, visibleTaskTab } from '@amotask/ui/workbench';
 
 test('拖动分隔线：向右拉会加宽任务列表、缩窄右侧面板，两个方向都保留对话空间', () => {
   expect(resizedWidth('list', 350, 48, 900)).toBe(398);
@@ -84,6 +84,70 @@ test('列表按谁能处理分组，看板保留出错时的阶段，切换排�
     expect(matchesFilters(first, { agent: 'other' }, null)).toBe(false);
     expect(rows.every((x) => visibleIn(x, 'personal', 'mine'))).toBe(true);
     expect(entriesFor({ ...snapshot, pending: [] })[0]?.group).toBe('doing');
+  } finally {
+    await h.stop();
+  }
+});
+
+test('协作成员：任务算「与我有关」，轮到我答的审批进「需要你」，待审阅和出错重试不归我；能加谁按执行设备的策略', async () => {
+  const h = await createTestHost();
+  try {
+    const r = await h.client.command('task.create', { need: '占个位', agent: 'fake' });
+    if (!r.ok) throw new Error(r.message);
+    const base = (await h.client.query('task.get', { taskId: r.data.taskId })).data!;
+    const state = (await h.client.query('org.state', {})).data;
+    const policy = state.policy;
+    const device = (id: string, memberId: string, over: Partial<typeof policy> = {}) => ({ id, memberId, name: id, platform: 'darwin', version: '1', agents: [], projects: [], online: true, lastSeenAt: 0, isHost: false, activeTasks: 0, policy: { ...policy, ...over } });
+    const member = (id: string) => ({ id, name: id, role: 'member' as const, joinedAt: 0 });
+    const org = {
+      ...state, org: { id: 'org', name: '组织' }, connected: true, me: { memberId: 'me', name: '我', role: 'member' as const, deviceId: 'mine' },
+      members: ['me', 'creator', 'owner', 'other', 'third'].map(member),
+      devices: [device('mine', 'me'), device('theirs', 'owner')],
+    };
+    const shared = (id: string, status: typeof base.status, participants: string[]) => ({
+      task: { ...base, id, status }, deviceId: 'theirs', createdBy: 'creator', delivery: 'delivered' as const, reason: '', projectName: '', workspace: null, waiting: null, participants,
+    });
+    const orgTasks = { ask: shared('ask', 'needs_input', ['me']), review: shared('review', 'in_review', ['me']), failed: shared('failed', 'failed', ['me']), watch: shared('watch', 'needs_input', []) };
+    const snapshot = { tasks: {}, orgTasks, org, incoming: [], pending: [{ taskId: 'ask' }, { taskId: 'watch' }], workspaces: {} };
+    const rows = Object.fromEntries(entriesFor(snapshot).map((x) => [x.id, x]));
+
+    expect(roleOf(org, orgTasks.ask)).toBe('collab');
+    expect(roleOf(org, orgTasks.watch)).toBe('view');
+    expect(roleOf(org, { ...orgTasks.watch, createdBy: 'me' })).toBe('full');
+    expect(roleOf(org, { ...orgTasks.watch, deviceId: 'mine' })).toBe('full');
+    // 协作的任务在「与我有关」里；轮到我答的审批进「需要你」
+    expect(rows.ask).toMatchObject({ joined: true, mine: true, actionable: false, group: 'waiting' });
+    expect(visibleIn(rows.ask!, 'org', 'mine')).toBe(true);
+    expect(visibleIn(rows.ask!, 'org', 'sent')).toBe(false);
+    expect(inInbox(rows.ask!)).toBe(true);
+    // 待审阅要发起人或设备主人来收尾，出错了也轮不到协作成员重试：都不进「需要你」
+    expect(rows.review).toMatchObject({ joined: true, mine: true, group: 'review' });
+    expect(inInbox(rows.review!)).toBe(false);
+    expect(rows.failed).toMatchObject({ joined: true, actionable: false, group: 'doing' });
+    // 和我无关的任务还是只能看
+    expect(rows.watch).toMatchObject({ joined: false, mine: false, group: 'doing' });
+    expect(visibleIn(rows.watch!, 'org', 'mine')).toBe(false);
+    // 设备收紧成只有主人能答：协作成员的审批不算等我
+    const strict = { ...org, devices: [device('mine', 'me'), device('theirs', 'owner', { approvals: 'owner' })] };
+    expect(entriesFor({ ...snapshot, org: strict }).find((x) => x.id === 'ask')?.group).toBe('doing');
+    // 按成员筛选时，协作成员也算在这个任务里
+    expect(matchesFilters(rows.ask!, { member: 'me' }, org)).toBe(true);
+    expect(matchesFilters(rows.watch!, { member: 'me' }, org)).toBe(false);
+
+    // 谁说的话：经主机发来的看 by，没有 by 的是执行设备的主人；个人任务不标
+    expect(senderOf(org, orgTasks.ask, 'creator')).toBe('creator');
+    expect(senderOf(org, orgTasks.ask)).toBe('owner');
+    expect(senderOf(org, undefined, 'creator')).toBeNull();
+
+    // 我是发起人：能加的是那台设备允许派任务的人，已经在任务里的不再列
+    const sent = { ...orgTasks.watch, createdBy: 'me', participants: ['third'] };
+    const withPolicy = (over: Partial<typeof policy>) => ({ ...org, devices: [device('mine', 'me'), device('theirs', 'owner', over)] });
+    expect(addableMembers(withPolicy({ dispatch: 'org' }), sent).members.map((m) => m.id)).toEqual(['creator', 'other']);
+    expect(addableMembers(withPolicy({ dispatch: 'members', members: ['other', 'third'] }), sent).members.map((m) => m.id)).toEqual(['other']);
+    expect(addableMembers(withPolicy({ dispatch: 'owner' }), sent)).toEqual({ members: [], ownerOnly: true });
+    // 我是设备主人：不受自己的派发策略限制
+    const onMine = { ...orgTasks.watch, deviceId: 'mine', participants: [] };
+    expect(addableMembers({ ...org, devices: [device('mine', 'me', { dispatch: 'owner' })] }, onMine)).toMatchObject({ ownerOnly: false, members: [{ id: 'owner' }, { id: 'other' }, { id: 'third' }] });
   } finally {
     await h.stop();
   }

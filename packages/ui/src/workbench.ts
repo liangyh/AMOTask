@@ -88,8 +88,33 @@ type Snapshot = {
 export type Row = {
   id: string; title: string; projectId: string | null; at: number;
   local: boolean; shared: boolean; sent: boolean; mine: boolean; actionable: boolean;
+  joined: boolean; // 我是这个任务的协作成员：能对话、答审批，开始、收尾、放弃轮不到我
   column: Column; group: Group; orgTask?: OrgTask;
 } & ({ task: Task; incoming?: never } | { task?: never; incoming: Incoming });
+
+// 我对一个组织任务能做什么。full：发起人、执行设备的主人，什么都能做；collab：协作成员，能对话、答审批、换 agent；view：只能看
+export type TaskRole = 'full' | 'collab' | 'view';
+export function roleOf(org: OrgState | null | undefined, t: Pick<OrgTask, 'createdBy' | 'deviceId' | 'participants'> | null | undefined): TaskRole {
+  const me = org?.me?.memberId;
+  if (!t || !me) return 'view';
+  if (t.createdBy === me || org.devices.find((d) => d.id === t.deviceId)?.memberId === me) return 'full';
+  return (t.participants ?? []).includes(me) ? 'collab' : 'view';
+}
+// 一条消息是谁发的（成员编号）。带 by 的是经主机从别的设备发来的；不带的是在执行设备上发的，也就是设备的主人
+export function senderOf(org: OrgState | null | undefined, t: Pick<OrgTask, 'deviceId'> | null | undefined, by?: string): string | null {
+  if (!t || !org?.org) return null;
+  return by ?? org.devices.find((d) => d.id === t.deviceId)?.memberId ?? null;
+}
+// 一个任务还能加谁当协作成员。发起人加人要按执行设备的派发策略（能给它派任务的人才行）；设备的主人自己加不受这个限制
+export function addableMembers(org: OrgState | null | undefined, t: Pick<OrgTask, 'createdBy' | 'deviceId' | 'participants'> | null | undefined) {
+  const me = org?.me?.memberId;
+  const device = org?.devices.find((d) => d.id === t?.deviceId);
+  if (!org || !t || !me || !device) return { members: [], ownerOnly: false };
+  const byOwner = device.memberId === me;
+  const taken = new Set([t.createdBy, device.memberId, ...(t.participants ?? [])]);
+  const allowed = (id: string) => byOwner || device.policy.dispatch === 'org' || (device.policy.dispatch === 'members' && device.policy.members.includes(id));
+  return { members: org.members.filter((m) => !taken.has(m.id) && allowed(m.id)), ownerOnly: !byOwner && device.policy.dispatch === 'owner' };
+}
 
 type Location = Pick<Snapshot, 'orgTasks' | 'tasks' | 'org'> & { archived?: Record<string, Task> };
 // 本机已接受的任务即使在组织任务板上，也始终由本机 Host 负责。
@@ -131,14 +156,17 @@ export function entriesFor(s: Snapshot): Row[] {
     const sent = !!me && orgTask?.createdBy === me.memberId;
     const device = orgTask && devices.get(orgTask.deviceId);
     const owner = !!me && device?.memberId === me.memberId;
-    const mine = local || sent || owner;
+    const joined = !local && !sent && !owner && !!me && !!orgTask?.participants?.includes(me.memberId);
+    const mine = local || sent || owner || joined;
     // 投递和权限变化可能先于待答快照到达。此处只决定入口是否可见，实际授权由执行端判断。
-    const actionable = local || !!(mine && s.org?.connected && device?.online && orgTask?.delivery === 'delivered');
+    const reachable = local || !!(mine && s.org?.connected && device?.online && orgTask?.delivery === 'delivered');
+    // 协作成员能答审批和提问，但重试、归档这些轮不到他
+    const actionable = reachable && !joined;
     const canAnswer = local || owner || device?.policy.approvals === 'both';
     const column = phase(task, neverStarted(s, task));
-    const waiting = actionable && ((task.status === 'needs_input' && pending.has(id) && canAnswer) || task.status === 'failed');
+    const waiting = (reachable && task.status === 'needs_input' && pending.has(id) && canAnswer) || (actionable && task.status === 'failed');
     rows.push({ id, title: task.title, at: task.updatedAt, projectId: task.projectId, task, orgTask,
-      local, shared: !!orgTask || incoming.has(id), sent, mine, actionable, column, group: waiting ? 'waiting' : column });
+      local, shared: !!orgTask || incoming.has(id), sent, mine, joined, actionable, column, group: waiting ? 'waiting' : column });
   };
   for (const task of Object.values(s.tasks)) add(task, true);
   for (const x of Object.values(s.orgTasks)) {
@@ -148,7 +176,7 @@ export function entriesFor(s: Snapshot): Row[] {
   for (const [id, item] of incoming) {
     if (s.tasks[id]) continue;
     rows.push({ id, title: item.title, projectId: item.projectId, at: item.at, incoming: item, orgTask: s.orgTasks[id],
-      local: true, shared: true, sent: false, mine: true, actionable: true, column: 'todo', group: 'waiting' });
+      local: true, shared: true, sent: false, mine: true, joined: false, actionable: true, column: 'todo', group: 'waiting' });
   }
   return rows;
 }
@@ -167,7 +195,7 @@ export function sortRows(rows: Row[], sort: Sort) {
 }
 
 export function inInbox(row: Row) {
-  return row.group === 'waiting' || (row.mine && row.task?.status === 'in_review');
+  return row.group === 'waiting' || (row.mine && !row.joined && row.task?.status === 'in_review');
 }
 
 export function matchesQuery(row: Row, query: string, project?: string, branch?: string | null) {
@@ -185,5 +213,5 @@ export function matchesFilters(row: Row, f: Partial<Filters>, org: OrgState | nu
   if (f.agent && (row.task?.agent ?? row.incoming?.agent) !== f.agent) return false;
   if (!f.member) return true;
   const owner = row.local ? org?.me?.memberId : org?.devices.find((d) => d.id === row.orgTask?.deviceId)?.memberId;
-  return owner === f.member || row.orgTask?.createdBy === f.member || row.incoming?.from.memberId === f.member;
+  return owner === f.member || row.orgTask?.createdBy === f.member || row.incoming?.from.memberId === f.member || !!row.orgTask?.participants?.includes(f.member);
 }

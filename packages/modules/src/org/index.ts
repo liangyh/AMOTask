@@ -54,8 +54,13 @@ const RELAYABLE: readonly CommandType[] = (ORIGIN_ALLOWED.hub as readonly Comman
 // 别的设备能向这台设备做的查询
 const REMOTE_QUERIES = new Set(['workspace.changes', 'workspace.diff', 'workspace.preparation', 'workspace.problem', 'workspace.get', 'run.draft', 'agent.models', 'project.git', 'session.byTask', 'session.items', 'attachment.get', 'task.get']);
 const RUNNING = ['queued', 'preparing', 'running', 'needs_input'];
+// 协作成员能做的：对话、打断、换模型和权限、答审批和提问、换 agent。开始、重新打开、收尾、放弃、归档、改名还是只有发起人和设备主人能做
+const COLLAB: ReadonlySet<string> = new Set(['session.send', 'session.interrupt', 'session.configure', 'approval.respond', 'question.answer', 'run.switchAgent']);
+const MAX_PARTICIPANTS = 20;
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
 
+// 以前存下的组织任务没有 participants
+const readTask = (text: string): OrgTask => ({ participants: [], ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
 const codeOf = (e: unknown) => String((e as { code?: unknown })?.code ?? 'link_failed');
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -104,13 +109,16 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     k.events.append('org.requestsChanged', {});
   };
   // 退出后只保留本机任务的来源。上传、查询、远程控制和并发计数都只能看到当前组织的任务。
-  const localTask = (taskId: string) => k.db.prepare('SELECT created_by, status FROM org_active WHERE task_id = ?').get(taskId) as { created_by: string; status: string } | undefined;
+  const localTask = (taskId: string) => {
+    const r = k.db.prepare('SELECT created_by, status, participants FROM org_active WHERE task_id = ?').get(taskId) as { created_by: string; status: string; participants: string } | undefined;
+    return r ? { created_by: r.created_by, status: r.status, participants: JSON.parse(r.participants) as string[] } : undefined;
+  };
   const sessionTask = (sessionId: string) => (k.db.prepare('SELECT task_id FROM org_sessions JOIN org_active USING (task_id) WHERE session_id = ?').get(sessionId) as { task_id: string } | undefined)?.task_id ?? null;
   const cachedTask = (taskId: string) => {
     const r = k.db.prepare('SELECT data FROM org_tasks WHERE task_id = ?').get(taskId) as { data: string } | undefined;
-    return r ? (JSON.parse(r.data) as OrgTask) : null;
+    return r ? readTask(r.data) : null;
   };
-  const cachedTasks = () => (k.db.prepare('SELECT data FROM org_tasks').all() as { data: string }[]).map((r) => JSON.parse(r.data) as OrgTask).sort((a, b) => a.task.createdAt - b.task.createdAt);
+  const cachedTasks = () => (k.db.prepare('SELECT data FROM org_tasks').all() as { data: string }[]).map((r) => readTask(r.data)).sort((a, b) => a.task.createdAt - b.task.createdAt);
   const incomingRows = () => (k.db.prepare('SELECT task_id, data, at FROM org_incoming ORDER BY at').all() as { task_id: string; data: string; at: number }[]).map((r) => ({ taskId: r.task_id, at: r.at, ...(JSON.parse(r.data) as IncomingData) }));
   const outboxCount = () => (k.db.prepare('SELECT COUNT(*) AS n FROM org_outbox').get() as { n: number }).n;
 
@@ -193,7 +201,9 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
     const task = taskId ? localTask(taskId) : undefined;
     if (!task) return '这个任务不是组织派到这台设备上的，不能从别的设备操作';
     if (mine) return null;
-    if (task.created_by !== who) return '只有任务的发起人和设备的主人能操作这个任务';
+    const joined = task.created_by !== who && task.participants.includes(who);
+    if (task.created_by !== who && !joined) return '只有任务的发起人、协作成员和设备的主人能操作这个任务';
+    if (joined && !COLLAB.has(cmd.type)) return '协作成员能在任务里对话、答审批和换 agent；开始、收尾、放弃这些要发起人或设备的主人来做';
     if ((cmd.type === 'approval.respond' || cmd.type === 'question.answer') && pol.approvals === 'owner') return '这台设备上的审批和提问只能由设备的主人处理';
     // 别人派来的任务最高用什么权限：默认只能用每个 agent 的第一种（每次询问）
     if (pol.permission === 'ask' && typeof p.permissionMode === 'string' && !agents.some((a) => a.permissionModes[0]?.id === p.permissionMode)) return '这台设备只允许别人派来的任务用「每次询问」的权限模式';
@@ -247,6 +257,29 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
       // 和本机的操作走同一条命令总线；入口是 hub，身份是发起的那个成员
       return k.commands.dispatch({ id, type, payload, actor: { kind: 'member', id: from.memberId }, origin: 'hub' });
     }
+    if (method === 'participants') {
+      const { taskId, memberId, on, from } = raw as DeviceMethods['participants'][0];
+      const task = localTask(taskId);
+      if (!task) throw new CommandError('not_found', '这个任务不是组织派到这台设备上的');
+      const byOwner = from.memberId === m.member_id;
+      const leaving = !on && memberId === from.memberId; // 协作成员自己退出
+      if (!byOwner && from.memberId !== task.created_by && !leaving) throw new CommandError('not_permitted', '只有任务的发起人和设备的主人能加人、移除协作成员');
+      let list = task.participants;
+      if (!on) list = list.filter((x) => x !== memberId);
+      else if (!list.includes(memberId)) {
+        if (memberId === m.member_id || memberId === task.created_by) throw new CommandError('bad_request', '发起人和设备的主人本来就能操作这个任务，不用再加');
+        // 发起人加人要按这台设备的派发策略：能给这台设备派任务的人才能加进来。主人自己加的不受这个限制（设备主人说了算）
+        if (!byOwner) {
+          const pol = policy();
+          if (pol.dispatch === 'owner') throw new CommandError('not_permitted', '这台设备只接受它的主人自己派的任务，不能加别人进来协作。可以请设备的主人来加，或者请他在派发策略里放开');
+          if (pol.dispatch === 'members' && !pol.members.includes(memberId)) throw new CommandError('not_permitted', '这台设备的主人没有允许这个成员给它派任务，所以不能把他加进来。可以请设备的主人来加');
+        }
+        if (list.length >= MAX_PARTICIPANTS) throw new CommandError('too_many', `一个任务最多加 ${MAX_PARTICIPANTS} 个协作成员`);
+        list = [...list, memberId];
+      }
+      k.db.prepare('UPDATE org_local SET participants = ? WHERE task_id = ?').run(JSON.stringify(list), taskId);
+      return { participants: list };
+    }
     if (method === 'query') {
       const { type, params, from } = raw as DeviceMethods['query'][0];
       if (!REMOTE_QUERIES.has(type)) throw new CommandError('not_permitted', `不能从别的设备做这个查询：${type}`);
@@ -295,7 +328,8 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
       const { task } = raw as HubNotices['task'];
       const had = cachedTask(task.task.id);
       saveTask(task);
-      if (had?.waiting !== task.waiting || had?.task.status !== task.task.status) refreshPending();
+      // 协作成员变了：轮到谁答审批也跟着变
+      if (had?.waiting !== task.waiting || had?.task.status !== task.task.status || had?.participants.join() !== (task.participants ?? []).join()) refreshPending();
     } else if (method === 'taskRemoved') dropTask((raw as HubNotices['taskRemoved']).taskId);
     else if (method === 'event') k.events.append('org.remoteEvent', raw as HubNotices['event']);
     else if (method === 'withdrawn') {
@@ -636,6 +670,10 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
          ALTER TABLE org_local ADD COLUMN device_id TEXT;
          UPDATE org_local SET (org_id, hub_key, device_id) = (SELECT org_id, hub_key, device_id FROM org_membership);
          CREATE VIEW org_active AS SELECT l.* FROM org_local l JOIN org_membership m USING (org_id, hub_key, device_id)`,
+        // 协作成员（成员编号的 JSON 数组）。视图的列在创建时就定了，加了列要重建
+        `ALTER TABLE org_local ADD COLUMN participants TEXT NOT NULL DEFAULT '[]';
+         DROP VIEW org_active;
+         CREATE VIEW org_active AS SELECT l.* FROM org_local l JOIN org_membership m USING (org_id, hub_key, device_id)`,
       ]);
 
       // 本机发生的事：记下组织任务的会话和状态（策略检查要用）；能力变了重新上报；有新事件就往主机传
@@ -770,7 +808,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const task: DispatchRequest = { id: newId('task'), title: p.title, ...(p.agent ? { agent: p.agent } : {}), ...(p.projectId ? { projectId: p.projectId, workspaceMode: p.workspaceMode, ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}) } : {}) };
         const now = Date.now();
         const snapshot: Task = { id: task.id, title: p.title, need: '', status: 'backlog', agent: p.agent ?? '', projectId: p.projectId ?? null, workspaceMode: p.projectId ? (p.workspaceMode ?? null) : null, baseBranch: p.baseBranch ?? null, archived: false, number: 0, createdAt: now, updatedAt: now };
-        const provisional: OrgTask = { task: snapshot, deviceId: p.deviceId, createdBy: m.member_id, delivery: 'outbox', reason: '', projectName: target.projects.find((x) => x.id === p.projectId)?.name ?? '', workspace: null, waiting: null };
+        const provisional: OrgTask = { task: snapshot, deviceId: p.deviceId, createdBy: m.member_id, delivery: 'outbox', reason: '', projectName: target.projects.find((x) => x.id === p.projectId)?.name ?? '', workspace: null, waiting: null, participants: [] };
         if (link && connected) {
           try {
             saveTask((await link.request('dispatch', { deviceId: p.deviceId, task })).task);
@@ -836,6 +874,16 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const r = await ask('command', { deviceId: p.deviceId, id: `${id}:relay`, type, payload: payload.data }, 30 * 60_000);
         if (!r.ok) throw new CommandError(r.code, r.message);
         return r.data;
+      });
+
+      // 加、移除协作成员：经主机转到任务所在的那台设备，由它按自己的策略把关
+      k.commands.register('org.addParticipant', 'org', async (p) => {
+        saveTask((await ask('participant', { taskId: p.taskId, memberId: p.memberId, on: true })).task);
+        return {};
+      });
+      k.commands.register('org.removeParticipant', 'org', async (p) => {
+        saveTask((await ask('participant', { taskId: p.taskId, memberId: p.memberId, on: false })).task);
+        return {};
       });
 
       k.commands.register('org.watch', 'org', async (p) => {

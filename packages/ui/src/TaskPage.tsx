@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
-import { canReadConversation, CHAT_MIN, isPendingApproval, paneMin, taskRequest, visibleTaskTab } from './workbench';
+import { addableMembers, canReadConversation, CHAT_MIN, isPendingApproval, paneMin, roleOf, senderOf, taskRequest, visibleTaskTab } from './workbench';
 import { useDesk, WorkbenchPane } from './WorkbenchPane';
 import { unsent, type ComposerDraft, type SendResult } from './conversation';
 import { ChangesTab, useChanges, type Changes } from './Changes';
@@ -11,8 +11,8 @@ import { TerminalTab } from './Terminal';
 import { platformIcon } from './Org';
 import { Header, Reveal } from './Shell';
 import { remember } from './prefs';
-import { deviceLabel, hostFor, modelsKey, prettyModel, resumeTask, sortItems, useAgentsFor, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTilde, type TaskTab } from './store';
-import { Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, ProjectIcon, Ring, STATUS, useApprovalShortcut, useMinuteTick, deviceIcon, order, type IconName } from './ui';
+import { deviceLabel, hostFor, modelsKey, prettyModel, resumeTask, sortItems, useAgentsFor, useDevice, useDeviceLabel, useRemote, useStore, useTask, useTaskRole, useTilde, type TaskTab } from './store';
+import { Avatar, Button, Chip, Dialog, Icon, IconButton, Menu, Mono, Popup, ProjectIcon, Ring, STATUS, useApprovalShortcut, useMinuteTick, deviceIcon, order, type IconName } from './ui';
 
 // 任务页（D31）：对话一直在中间，改动、终端、信息在右边的面板里，面板能拖宽、能收起。审批和提问直接出现在对话里，点了就发一条命令。
 
@@ -599,12 +599,71 @@ function InfoTab({ task, workspace, agentLabel }: { task: Task; workspace: Works
           {workspace && row(t('info.dir'), <Mono className="break-all">{tilde(workspace.path)}</Mono>)}
           {row(t('info.created'), formatDate(task.createdAt))}
         </div>
+        <Collaborators taskId={task.id} />
         <div className="flex flex-col gap-1.5">
           <h2 className="m-0 text-[length:var(--fs)] font-semibold">{t('info.need')}</h2>
           {task.need ? <div className="whitespace-pre-wrap rounded-card border border-line bg-surface px-3.5 py-2.5">{task.need}</div> : <p className="m-0 text-fg3">{t('info.noNeed')}</p>}
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------- 谁在这个任务里 ----------
+// 组织任务才有：发起人、执行设备的主人，和他们加进来的协作成员。协作成员能对话、答审批、换 agent；开始、收尾、放弃还是发起人和设备主人的事。
+// 让不让加由执行设备把关（它的派发策略），所以要它在线、任务已经送到
+function Collaborators({ taskId }: { taskId: string }) {
+  const org = useStore((s) => s.org);
+  const shared = useStore((s) => s.orgTasks[taskId]);
+  const device = useDevice(shared?.deviceId);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!org?.org || !org.me || !shared) return null;
+  const me = org.me.memberId;
+  const nameOf = (id: string) => (id === me ? t('org.me') : (org.members.find((m) => m.id === id)?.name ?? t('collab.gone')));
+  const role = roleOf(org, shared);
+  const list = shared.participants ?? [];
+  const { members, ownerOnly } = addableMembers(org, shared);
+  const ready = org.connected && shared.delivery === 'delivered' && (device?.id === org.me.deviceId || !!device?.online);
+  const change = async (memberId: string, on: boolean) => {
+    setBusy(true);
+    const r = await (await host()).command(on ? 'org.addParticipant' : 'org.removeParticipant', { taskId, memberId });
+    setBusy(false);
+    setError(r.ok ? null : r.message);
+  };
+  const person = (id: string, what: string, action?: React.ReactNode) => (
+    <li key={`${what}:${id}`} className="flex min-h-[38px] items-center gap-2 border-t border-line px-3.5 py-1.5 first:border-t-0">
+      <Avatar name={nameOf(id)} />
+      <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
+      <span className="shrink-0 text-[length:var(--fs2)] text-fg3">{what}</span>
+      {action}
+    </li>
+  );
+  const sameOwner = device?.memberId === shared.createdBy;
+  return (
+    <section aria-label={t('collab.title')} className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <h2 className="m-0 flex-1 text-[length:var(--fs)] font-semibold">{t('collab.title')}</h2>
+        {role === 'full' && members.length > 0 && (
+          <Popup small icon="plus" label={t('collab.add')} value="" disabled={busy || !ready} title={ready ? undefined : t('collab.notReady')}
+            options={[{ value: '', label: t('collab.add') }, ...members.map((m) => ({ value: m.id, label: m.name }))]}
+            onChange={(id) => { if (id) void change(id, true); }} />
+        )}
+      </div>
+      <ul className="m-0 list-none overflow-hidden rounded-card border border-line bg-surface p-0">
+        {person(shared.createdBy, t(sameOwner ? 'collab.creatorOwner' : 'collab.creator'))}
+        {device && !sameOwner && person(device.memberId, t('collab.owner'))}
+        {list.map((id) => person(id, t('collab.member'), (role === 'full' || id === me) && (
+          <Button small disabled={busy || !ready} title={ready ? undefined : t('collab.notReady')} onClick={() => void change(id, false)}>{t(id === me && role !== 'full' ? 'collab.leave' : 'collab.remove')}</Button>
+        )))}
+      </ul>
+      <p className="m-0 text-[length:var(--fs2)] text-fg3">
+        {t('collab.note')}
+        {role === 'full' && ownerOnly && ` ${t('collab.ownerOnly')}`}
+        {role === 'full' && !ownerOnly && !members.length && !list.length && ` ${t('collab.nobody')}`}
+      </p>
+      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+    </section>
   );
 }
 
@@ -747,7 +806,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   // 别的设备上的任务：agent、模型、项目都是那台设备上的；命令和查询经主机转过去（hostFor）
   const remote = useRemote(taskId);
   const remoteDevice = useDevice(remote?.deviceId);
-  const canOperate = useCanOperate(taskId);
+  const role = useTaskRole(taskId);
   const org = useStore((s) => s.org);
   const agents = useAgentsFor(taskId);
   const pendingKind = useStore((s) => s.pending.find((p) => p.taskId === taskId)?.item.kind);
@@ -763,15 +822,16 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
         ? t('task.hubOffline')
         : !remoteDevice?.online
           ? t('task.deviceOffline', { device: deviceName })
-          : !canOperate
+          : role === 'view'
             ? t('composer.readonly')
             : undefined;
   // 审批和提问我能不能答：设备的主人都能；发起人要那台设备没有收紧成只有主人能答
   const canAnswer = !remote || (!blocked && !!pendingKind && (remoteDevice?.memberId === org?.me?.memberId || remoteDevice?.policy.approvals === 'both'));
-  const act = !remote || !blocked; // 能不能对这个任务做操作（改名、放弃、归档）
-  const startedBy = useStore((s) => s.orgTasks[taskId]?.createdBy);
-  const otherSender = startedBy && startedBy !== org?.me?.memberId && task?.status === 'backlog';
-  const awaitSender = otherSender ? t('desk.awaitSender', { name: org?.members.find((m) => m.id === startedBy)?.name ?? '' }) : undefined;
+  const talk = !remote || !blocked; // 能不能在任务里说话、换模型和权限、换 agent：发起人、设备主人、协作成员
+  const act = talk && role === 'full'; // 能不能对这个任务做操作（改名、开始、收尾、放弃、归档）：协作成员不行
+  // 组织任务板上的这一条（这台设备上的组织任务也有）：对话里写明每句话是谁说的要用
+  const shared = useStore((s) => s.orgTasks[taskId]);
+  const startedBy = shared?.createdBy;
   const connected = useStore((s) => s.connected);
   const readable = canReadConversation(connected, org, remote);
   const available = readable && (!remote || !!remoteDevice?.online);
@@ -780,6 +840,14 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const draftKey = task ? unsent.keyFor(taskId, task.status, sessions) : 'chat';
   const preparing = task?.status === 'queued' || task?.status === 'preparing';
   const notStarted = draftKey === 'start' && !preparing;
+  // 第一条需求由发起人发（D10）：别人派来还没开始的任务，和协作成员遇到没开始成的任务，都等发起人
+  const otherSender = startedBy && startedBy !== org?.me?.memberId && (task?.status === 'backlog' || (role === 'collab' && notStarted));
+  const awaitSender = otherSender ? t('desk.awaitSender', { name: org?.members.find((m) => m.id === startedBy)?.name ?? '' }) : undefined;
+  // 不是我说的话，在上面写明是谁说的。个人任务不写
+  const speaker = (by?: string) => {
+    const id = senderOf(org, shared, by);
+    return !id || id === org?.me?.memberId ? null : (org?.members.find((m) => m.id === id)?.name ?? t('collab.gone'));
+  };
   const agentLabel = agents.find((a) => a.id === task?.agent)?.label ?? task?.agent ?? 'agent';
   // 还没开始的任务：模型和权限先记在这里，开始时一起带上；开始之后改的是会话上的
   const agentInfo = agents.find((a) => a.id === task?.agent);
@@ -791,7 +859,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const noModels = !modelList;
   // 自动预览不启动模型探测。直接在预览里写消息也可以唤出模型选项。
   const [composing, setComposing] = useState(false);
-  const requestModels = (explicit || composing) && act && !awaitSender && !task?.archived;
+  const requestModels = (explicit || composing) && talk && !awaitSender && !task?.archived;
   useEffect(() => {
     if (requestModels && task?.agent && canPickModel && noModels) void useStore.getState().loadModels(task.agent, remote?.deviceId);
   }, [requestModels, task?.agent, canPickModel, remote?.deviceId, noModels]);
@@ -903,8 +971,9 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   };
   // 换 agent：还没开始的只是换一个；开始了的要在进行中、等你处理、待审阅或失败时，换成另一个装好的 agent 接着做
   const others = agents.filter((a) => a.installed && a.id !== task.agent);
-  // 别的设备上的任务：能操作它的人（发起人、那台设备的主人）都能换，换成那台设备上装好的 agent；让不让由那台设备把关
-  const canSwitch = act && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
+  // 别的设备上的任务：发起人、那台设备的主人、协作成员都能换，换成那台设备上装好的 agent；让不让由那台设备把关。
+  // 还没开始的任务只有发起人和设备主人能换（协作成员要等第一条需求发出去）
+  const canSwitch = (act || (talk && task.status !== 'backlog')) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const question = (pendingKind ?? remote?.waiting) === 'question';
   const waiting = task.status === 'needs_input' && canAnswer;
   const chipText = task.status === 'needs_input' ? t(question ? (waiting ? 'card.waitingAnswer' : 'card.waitingOtherAnswer') : (waiting ? 'card.waitingApproval' : 'card.waitingOtherApproval'))
@@ -999,7 +1068,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                   {iCreated && <div><Button small onClick={() => void withdraw()}>{t('task.withdraw')}</Button></div>}
                 </div>
               )}
-              {remote && !undelivered && !closed && !canOperate && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.remoteReadonly', { device: deviceName })}</p>}
+              {remote && !undelivered && !closed && role !== 'full' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t(role === 'collab' ? 'task.remoteCollab' : 'task.remoteReadonly', { device: deviceName })}</p>}
               <Preparation task={task} remote={!!remote} />
               {sections.map((sec, i) => {
                 // 每一段用它自己那个 agent 的名字和模型；最后一段的模型名能用上实时的模型列表
@@ -1019,13 +1088,16 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                       if (b.kind === 'who') return <span key={b.id} className="-mb-2 inline-flex items-center gap-2 text-xs text-fg3"><span className="text-accent-fg"><Icon name="spark" size={17} /></span><strong className="text-[13px] text-fg">{label}</strong>{model && ` · ${model}`}</span>;
                       if (b.kind === 'tools') return <ToolRun key={b.id} items={b.items} />;
                       const item = b.item;
-                      if (item.kind === 'user')
+                      if (item.kind === 'user') {
+                        const who = speaker(item.by);
                         return (
                           <div key={item.id} className="flex max-w-[88%] flex-col items-end gap-1.5 self-end">
+                            {who && <span className="inline-flex items-center gap-1.5 text-[length:var(--fs3)] text-fg3"><Avatar name={who} />{who}</span>}
                             {!!item.attachments?.length && <div className="flex flex-wrap justify-end gap-1.5">{item.attachments.map((a) => <Thumb key={a.id} id={a.id} taskId={taskId} />)}</div>}
                             <div className="whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-bubble px-4 py-3 leading-[22px]">{item.text}</div>
                           </div>
                         );
+                      }
                       if (item.kind === 'agent') return <Markdown key={item.id} text={item.text} />;
                       if (item.kind === 'notice') return <p key={item.id} className="m-0 text-[length:var(--fs2)] text-fg3">{item.text}</p>;
                       if (item.kind === 'approval') return <Fragment key={item.id}>{item === firstAsk && changeButton}<Approval item={item} agentLabel={label} workspace={workspace} taskId={taskId} canAnswer={latest && canAnswer} shortcut={explicit && !cover && item === firstApproval} /></Fragment>;
@@ -1095,7 +1167,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                     {showBranch && <><Icon name="branch" size={13} /><span className="min-w-0 truncate">{workspace!.branch}</span></>}
                   </button>
                 }
-                tuning={act && !awaitSender ? {
+                tuning={talk && !awaitSender ? {
                   // 还没开始、又有别的 agent 可换时才给：这时只是换一个，不发任何东西。开始之后换 agent 要交接，在「更多」菜单里
                   agents: canSwitch && notStarted ? agents.filter((a) => a.installed || a.id === task.agent).map((a) => ({ value: a.id, label: a.label })) : [],
                   agent: task.agent,
@@ -1138,6 +1210,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                 refresh={refresh}
                 onDone={reload}
                 canOperate={act}
+                canComment={talk}
                 onContinue={() => {
                   showPanel(false);
                   requestAnimationFrame(() => body.current?.querySelector<HTMLTextAreaElement>('[data-composer]')?.focus());
@@ -1145,7 +1218,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                 agentLabel={agentLabel}
                 // 批注发回会话：会话在等下一句话（或断开了、能重新接上）时才能发
                 send={{
-                  can: act && !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
+                  can: talk && !closed && !!session && (session.status === 'idle' || session.status === 'failed'),
                   run: async (text) => (await hostFor(taskId)).command('session.send', { sessionId: session!.id, text }),
                 }}
               />

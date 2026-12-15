@@ -1,4 +1,4 @@
-import { CommandError, migrate, type Kernel, type Module } from '@amotask/kernel';
+import { CommandError, migrate, type CommandContext, type Kernel, type Module } from '@amotask/kernel';
 import type { AgentInfo, CommandData, CommandPayload, CommandResult, CommandType, EventEnvelope, EventType, Item, Project, Session, Task, TaskStatus, Workspace } from '@amotask/protocol';
 
 // run 模块：把一个任务从派发到完成串起来。
@@ -40,13 +40,15 @@ export function runModule(): Module {
       const taskOf = (taskId: string) => query<Task>('task.get', { taskId });
 
       type Step = <T extends CommandType>(name: string, type: T, payload: CommandPayload<T>) => Promise<CommandResult<T>>;
+      // 经主机从别的设备发来的：第一条消息记在发的那个成员名下
+      const byOf = (ctx: CommandContext) => (ctx.origin === 'hub' ? { by: ctx.actor.id } : {});
 
       // 开始一个任务：（调用方已经把任务移到「准备中」）准备工作区 → 启动 agent 会话，prompt 是发给 agent 的第一条消息。
       // 准备工作区可能要很久（git fetch、复制文件、setup 脚本），这段不排在事件队列里，免得别的任务的状态变化跟着等；
       // 前后改任务状态、启动会话还是排在队里。没开始成时任务标为失败；人取消了准备，任务回到待办。
       // reopen：重新打开一个完成的任务（D36）。工作区按「重新打开」来准备；没准备成或者取消了，任务回到完成，什么都不变
       type Begun = { ok: true } | { ok: false; code: string; message: string };
-      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; effort?: string; attachments?: string[] } = {}, reopen = false): Promise<Begun> => {
+      const begin = async (t: Task, prompt: string, step: Step, extra: { model?: string; permissionMode?: string; effort?: string; attachments?: string[]; by?: string } = {}, reopen = false): Promise<Begun> => {
         const move = (status: TaskStatus) => step(`move-${status}`, 'task.move', { taskId: t.id, status });
         // 准备工作区：按建任务时选的方式来——建分支和 worktree，或者直接用项目目录；worktree 带上项目设置
         let cwd: string | undefined;
@@ -159,7 +161,7 @@ export function runModule(): Module {
           await queueUp(t, step);
           return t;
         });
-        const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) });
+        const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}), ...byOf(ctx) });
         if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
         return {};
       });
@@ -180,7 +182,7 @@ export function runModule(): Module {
           return t;
         });
         try {
-          const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}) }, true);
+          const r = await begin(task, prompt, step, { ...(p.model ? { model: p.model } : {}), ...(p.permissionMode ? { permissionMode: p.permissionMode } : {}), ...(p.effort ? { effort: p.effort } : {}), ...(p.attachments?.length ? { attachments: p.attachments } : {}), ...byOf(ctx) }, true);
           if (!r.ok) throw new CommandError(r.code === 'cancelled' ? 'cancelled' : 'start_failed', r.message);
         } finally {
           k.db.prepare('DELETE FROM run_reopening WHERE task_id = ?').run(task.id);
@@ -238,7 +240,7 @@ export function runModule(): Module {
           await step('close', 'session.close', { taskId: task.id });
           const updated = await step('agent', 'task.update', { taskId: task.id, agent: p.agent });
           if (!updated.ok) throw new CommandError(updated.code, updated.message);
-          const started = await step('start', 'session.start', { taskId: task.id, agent: p.agent, prompt, ...(cwd ? { cwd } : {}) });
+          const started = await step('start', 'session.start', { taskId: task.id, agent: p.agent, prompt, ...(cwd ? { cwd } : {}), ...byOf(ctx) });
           if (task.status !== 'running') await step(started.ok ? 'running' : 'failed', 'task.move', { taskId: task.id, status: started.ok ? 'running' : 'failed' });
           else if (!started.ok) await step('failed', 'task.move', { taskId: task.id, status: 'failed' });
           if (!started.ok) throw new CommandError(started.code, started.message);

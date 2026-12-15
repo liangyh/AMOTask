@@ -521,6 +521,103 @@ test('换 agent：能操作任务的人（发起人、设备主人）都能给�
   await until('审计里有换 agent 的记录', async () => (await a.client.query('org.audit', {})).data.some((x) => x.action === 'run.switchAgent' && x.memberName === '陈屿'));
 });
 
+test('协作成员：发起人和设备主人能把人加进任务；加进来的人能对话、答审批、换 agent，开始、收尾、放弃不行；让不让加由设备的策略定', async () => {
+  const { a, b, org, bId, projectId, onB } = await pair();
+  const c = await boot();
+  await must(joinOrg(c, org, '周衡'));
+  const [aMe, bMe, cMe] = [(await stateOf(a)).me!.memberId, (await stateOf(b)).me!.memberId, (await stateOf(c)).me!.memberId];
+  const cOnB = new RemoteClient(c.client, bId);
+  const add = (h: TestHost, taskId: string, memberId: string) => h.client.command('org.addParticipant', { taskId, memberId });
+  const remove = (h: TestHost, taskId: string, memberId: string) => h.client.command('org.removeParticipant', { taskId, memberId });
+  const joined = async (h: TestHost, taskId: string) => (await orgTask(h, taskId))?.participants;
+
+  const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
+  await until('送达', async () => (await orgTask(a, taskId))?.delivery === 'delivered');
+  await until('丙看到这个任务', async () => (await orgTask(c, taskId))?.delivery === 'delivered');
+  expect(await joined(a, taskId)).toEqual([]);
+
+  // 不相干的丙不能把自己加进来；发起人和设备主人本来就能操作，不用加；不在组织里的人加不了
+  expect(await add(c, taskId, cMe)).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect(await add(a, taskId, aMe)).toMatchObject({ ok: false, code: 'bad_request' });
+  expect(await add(a, taskId, bMe)).toMatchObject({ ok: false, code: 'bad_request' });
+  expect(await add(a, taskId, 'mem_nobody')).toMatchObject({ ok: false, code: 'not_found' });
+
+  // 发起人甲把丙加进来：三台设备的任务板上都看得到，重复加不出错
+  expect(await add(a, taskId, cMe)).toEqual({ ok: true, data: {} });
+  expect(await add(a, taskId, cMe)).toEqual({ ok: true, data: {} });
+  for (const h of [a, b, c]) await until('任务板上有协作成员', async () => (await joined(h, taskId))?.join() === cMe);
+
+  // 第一条需求还是发起人发（D10）：协作成员开始不了，也换不了还没开始的任务以外的东西
+  expect(await cOnB.command('run.start', { taskId, prompt: '我来开始' })).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('协作成员') });
+  await must(onB.command('run.start', { taskId, prompt: '登录接口偶发 502，加上重试' }));
+  const asked = await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW);
+  const { sessionId, itemId } = asked.payload;
+
+  // 轮到丙答的审批出现在他的「等我处理」里，他批准了，agent 接着干
+  await until('丙的待处理里有这个审批', async () => (await c.client.query('org.pending', {})).data.some((p) => p.item.id === itemId));
+  expect(await cOnB.command('approval.respond', { sessionId, itemId, decision: 'approve' })).toEqual({ ok: true, data: {} });
+  await until('做完一轮', async () => (await orgTask(a, taskId))?.task.status === 'in_review');
+
+  // 丙在任务里说话；乙在自己电脑上也说一句。每句话记着是谁说的：经主机发来的记成员，在执行设备上发的不记（就是设备主人）
+  expect(await cOnB.command('session.send', { sessionId, text: '顺便把超时也调一下' })).toEqual({ ok: true, data: {} });
+  await until('丙这句说完了', async () => (await orgTask(a, taskId))?.task.status === 'in_review' && (await onB.query('session.items', { sessionId })).data.some((i) => i.kind === 'agent' && i.text.includes('顺便把超时也调一下')));
+  await must(b.client.command('session.send', { sessionId, text: '主人补一句' }));
+  await until('主机上有这三句话', async () => (await onB.query('session.items', { sessionId })).data.filter((i) => i.kind === 'user').length === 3);
+  const said = (await onB.query('session.items', { sessionId })).data.filter((i) => i.kind === 'user');
+  expect(said.map((i) => [i.text, i.kind === 'user' ? i.by : null])).toEqual([['登录接口偶发 502，加上重试', aMe], ['顺便把超时也调一下', cMe], ['主人补一句', undefined]]);
+
+  // 换 agent 轮得到协作成员（这里换一个没有的，过了权限这一关才会说没有这个 agent）；收尾、放弃、改名、归档不行
+  expect(await cOnB.command('run.switchAgent', { taskId, agent: 'nope', prompt: '接着做' })).toMatchObject({ ok: false, code: 'unknown_agent' });
+  for (const denied of [
+    await cOnB.command('run.finish', { taskId, action: 'keep' }),
+    await cOnB.command('run.cancel', { taskId }),
+    await cOnB.command('task.update', { taskId, title: '我改个名' }),
+    await cOnB.command('run.restart', { taskId }),
+  ]) expect(denied).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('协作成员') });
+  expect((await b.client.query('task.get', { taskId })).data).toMatchObject({ status: 'in_review', title: '给登录加重试' });
+
+  // 乙收紧成审批只有主人能答：协作成员和发起人一样答不了
+  const second = (await must<{ taskId: string }>(dispatch(a, bId, projectId, '第二个'))).taskId;
+  await until('第二个送达', async () => (await orgTask(a, second))?.delivery === 'delivered');
+  await must(add(a, second, cMe));
+  await must(onB.command('run.start', { taskId: second, prompt: '开始第二个' }));
+  const asked2 = (await b.waitFor('approval.requested', (e) => e.payload.taskId === second, SLOW)).payload;
+  await until('丙的待处理里有第二个的审批', async () => (await c.client.query('org.pending', {})).data.some((p) => p.item.id === asked2.itemId));
+  await must(b.client.command('org.setPolicy', { approvals: 'owner' }));
+  await until('丙的待处理里不再有它', async () => (await c.client.query('org.pending', {})).data.length === 0);
+  expect(await cOnB.command('approval.respond', { sessionId: asked2.sessionId, itemId: asked2.itemId, decision: 'approve' })).toMatchObject({ ok: false, code: 'not_permitted' });
+  await must(b.client.command('approval.respond', { sessionId: asked2.sessionId, itemId: asked2.itemId, decision: 'approve' }));
+
+  // 丙自己退出协作：之后就只能看了
+  expect(await remove(c, taskId, cMe)).toEqual({ ok: true, data: {} });
+  await until('任务板上没有协作成员了', async () => (await joined(a, taskId))?.length === 0);
+  expect(await cOnB.command('session.send', { sessionId, text: '还能说话吗' })).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect((await cOnB.query('session.items', { sessionId })).data.length).toBeGreaterThan(0);
+
+  // 让不让加由设备的派发策略定：乙只接受自己派的任务时，发起人加不了人，设备主人自己可以加
+  await must(b.client.command('org.setPolicy', { dispatch: 'owner' }));
+  expect(await add(a, taskId, cMe)).toMatchObject({ ok: false, code: 'not_permitted', message: expect.stringContaining('主人') });
+  expect(await add(b, taskId, cMe)).toEqual({ ok: true, data: {} });
+  await until('主人加的也算数', async () => (await joined(a, taskId))?.join() === cMe);
+  // 发起人和设备主人都能移除
+  expect(await remove(a, taskId, cMe)).toEqual({ ok: true, data: {} });
+  // 只允许指定成员派任务时：名单里的人才加得进来
+  await must(b.client.command('org.setPolicy', { dispatch: 'members', members: [aMe] }));
+  expect(await add(a, taskId, cMe)).toMatchObject({ ok: false, code: 'not_permitted' });
+  await must(b.client.command('org.setPolicy', { dispatch: 'members', members: [aMe, cMe] }));
+  expect(await add(a, taskId, cMe)).toEqual({ ok: true, data: {} });
+  expect(await cOnB.command('session.send', { sessionId, text: '我又回来了' })).toEqual({ ok: true, data: {} });
+
+  // 加人、移除都记进审计
+  const log = (await a.client.query('org.audit', {})).data.filter((x) => x.taskId === taskId);
+  expect(log.filter((x) => x.action === 'task.participantAdded').map((x) => x.memberName)).toEqual(expect.arrayContaining(['陈屿', '林夏']));
+  expect(log.some((x) => x.action === 'task.participantRemoved' && x.memberName === '周衡' && x.detail.includes('退出'))).toBe(true);
+
+  // 丙退出组织：不再是任何任务的协作成员
+  await must(c.client.command('org.leave', {}));
+  await until('两个任务都没有协作成员了', async () => (await joined(a, taskId))?.length === 0 && (await joined(a, second))?.length === 0);
+});
+
 test('自己的另一台设备：申请后由自己认领，算在自己名下，直接就能派', async () => {
   const a = await boot();
   const b = await boot();

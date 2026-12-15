@@ -201,7 +201,8 @@ const itemBase = { id: z.string(), sessionId: z.string(), seq: z.number(), at: z
 
 export const ItemSchema = z.discriminatedUnion('kind', [
   // attachments：附上的图片（只记编号和类型，图片本身用 attachment.get 取）
-  z.object({ ...itemBase, kind: z.literal('user'), text: z.string(), attachments: z.array(z.object({ id: z.string(), mediaType: z.string() })).optional() }),
+  // by：谁发的（成员编号）。只有经主机从别的设备发来的才有；没有的是在任务所在的这台设备上发的，也就是设备的主人
+  z.object({ ...itemBase, kind: z.literal('user'), text: z.string(), attachments: z.array(z.object({ id: z.string(), mediaType: z.string() })).optional(), by: z.string().optional() }),
   z.object({ ...itemBase, kind: z.literal('agent'), text: z.string(), done: z.boolean() }),
   z.object({
     ...itemBase, kind: z.literal('tool'), verb: z.string(), target: z.string(), meta: z.string().optional(),
@@ -287,6 +288,8 @@ export const OrgTaskSchema = z.object({
   projectName: z.string().default(''),
   workspace: WorkspaceSchema.nullable().default(null),
   waiting: z.enum(['approval', 'question']).nullable().default(null), // 在等人处理什么
+  // 协作成员（成员编号）：发起人和设备主人之外，也能在任务里对话、答审批、换 agent 的人。开始、收尾、放弃还是只有发起人和设备主人能做
+  participants: z.array(z.string()).default([]),
 });
 export type OrgTask = z.infer<typeof OrgTaskSchema>;
 
