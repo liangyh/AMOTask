@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
 import { ChangesTab, useChanges, type Changes } from './Changes';
 import { host, isMac, keyHint } from './host';
@@ -345,18 +345,37 @@ const modelLabel = (id: string, list: ModelOption[] | undefined) => {
   return m?.label ?? id[0]!.toUpperCase() + id.slice(1);
 };
 
-// 输入框下面的两个下拉：用哪个模型、权限怎么给。agent 没声明就不显示；模型列表还没取到时也先不显示
+// 输入框底下那一行的选项：权限怎么给在左边，用哪个模型、想多深在右边。agent 没声明就不显示；模型列表还没取到时也先不显示
 // 权限模式的名字和说明由 agent 的适配器给，各家不一样
 type Choice = { id: string; label: string; description: string };
-// agents 不止一个、而且现在能换时才显示 agent 下拉
-export interface Tuning { agents: { value: string; label: string }[]; agent: string; onAgent(v: string): void; models: { value: string; label: string; group?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
+// agents：任务还没开始、而且有别的 agent 可换时才给（开始之后换 agent 要交接，在「更多」菜单里）
+// models 里的 short：收起来时显示的短名字
+export interface Tuning { agents: { value: string; label: string }[]; agent: string; onAgent(v: string): void; models: { value: string; label: string; group?: string; short?: string }[]; modes: Choice[]; efforts: Choice[]; model: string; mode: string; effort: string; onModel(v: string): void; onMode(v: string): void; onEffort(v: string): void }
+
+// 输入框最多长到这么高，再多就在里面滚
+const COMPOSER_MAX = 240;
 
 // onStart：任务还没开始时给。这时发出去的第一条消息就是具体需求，发了任务才开始。
 // blocked：现在不能在这里发消息的原因（别的设备上的任务轮不到我操作、还没送到、连不上主机），显示在输入框里
-function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked }: {
-  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string;
+// context：贴在输入框上沿的一行（这个任务在哪台设备、哪个项目、哪个分支上干活）
+function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer = false, tuning, canAttach = false, preparing = false, blocked, context }: {
+  preparing?: boolean; session: Session | undefined; closed: boolean; onStart?: (text: string, attachments?: string[]) => Promise<Result>; agentLabel: string; initial?: string; canSteer?: boolean; tuning?: Tuning; canAttach?: boolean; blocked?: string; context?: ReactNode;
 }) {
   const [text, setText] = useState(initial);
+  // 输入框跟着内容长高。宽度变了（拖右边的面板、面板盖住对话又回来）折行会变，也重新量一遍
+  const area = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    const fit = () => {
+      el.style.height = 'auto';
+      if (el.scrollHeight) el.style.height = `${Math.min(el.scrollHeight, COMPOSER_MAX)}px`;
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text]);
   const [picked, setPicked] = useState<Picked[]>([]);
   const fileInput = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
@@ -410,7 +429,7 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
       : busy
       ? t('composer.starting')
       : onStart
-        ? t('composer.firstNeed', { agent: agentLabel })
+        ? t('composer.firstNeed')
         : !session
           ? t('composer.noSession')
           : steering
@@ -424,85 +443,111 @@ function Composer({ session, closed, onStart, agentLabel, initial = '', canSteer
                 closed: t('composer.closed'),
               }[session.status];
 
+  const canSend = canType && !!text.trim();
+  const sendLabel = onStart ? (initial ? t('composer.retry') : t('composer.sendAndStart')) : t('composer.send');
+  const round = 'inline-flex size-[var(--ctrl-h)] shrink-0 items-center justify-center rounded-full';
+
   return (
     <div className="flex flex-col gap-2">
-      <div className={`flex flex-col gap-2 rounded-[calc(var(--radius-card)+2px)] border bg-field px-3 py-2.5 ${onStart ? 'border-accent-fg' : 'border-line'}`}>
-        {picked.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            {picked.map((p, i) => (
-              <span key={i} className="relative">
-                <img src={p.url} alt={p.name} className="size-14 rounded-[6px] border border-line object-cover" />
-                <button type="button" aria-label={t('composer.removeImage')} onClick={() => setPicked((x) => x.filter((_, j) => j !== i))} className="absolute -right-1.5 -top-1.5 inline-flex size-[18px] items-center justify-center rounded-full border border-line bg-raised text-fg2 hover:text-fg">
-                  <Icon name="x" size={10} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-        <textarea
-          onPaste={(e) => {
-            if (!canAttach) return;
-            const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
-            if (files.length) {
+      {/* 外面一层是上沿那一行的底色，输入框压在它下半边：看起来像输入框上面贴着一张标签 */}
+      <div className="rounded-[calc(var(--radius-card)+8px)] bg-surface">
+        {context}
+        <div className="flex flex-col gap-1 rounded-[calc(var(--radius-card)+8px)] border border-line bg-raised px-2 pb-2 pt-3 focus-within:border-fg3/70">
+          {picked.length > 0 && (
+            <div className="flex flex-wrap gap-2 px-1.5 pb-1">
+              {picked.map((p, i) => (
+                <span key={i} className="relative">
+                  <img src={p.url} alt={p.name} className="size-14 rounded-[6px] border border-line object-cover" />
+                  <button type="button" aria-label={t('composer.removeImage')} onClick={() => setPicked((x) => x.filter((_, j) => j !== i))} className="absolute -right-1.5 -top-1.5 inline-flex size-[18px] items-center justify-center rounded-full border border-line bg-raised text-fg2 hover:text-fg">
+                    <Icon name="x" size={10} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <textarea
+            ref={area}
+            onPaste={(e) => {
+              if (!canAttach) return;
+              const files = [...e.clipboardData.files].filter((f) => f.type.startsWith('image/'));
+              if (files.length) {
+                e.preventDefault();
+                void addFiles(files);
+              }
+            }}
+            aria-label={onStart ? t('composer.needLabel') : t('composer.label', { agent: agentLabel })}
+            rows={1}
+            autoFocus={!!onStart}
+            value={text}
+            placeholder={placeholder}
+            disabled={!canType}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // 回车直接发送；Ctrl+回车（mac 上 ⌘+回车也算）和 Shift+回车换行。输入法正在选字时的回车不算
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              if (e.shiftKey || e.altKey) return; // 浏览器自己会换行
               e.preventDefault();
-              void addFiles(files);
-            }
-          }}
-          aria-label={onStart ? t('composer.needLabel') : t('composer.label', { agent: agentLabel })}
-          rows={onStart ? 4 : 2}
-          autoFocus={!!onStart}
-          value={text}
-          placeholder={placeholder}
-          disabled={!canType}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            // 回车直接发送；Ctrl+回车（mac 上 ⌘+回车也算）和 Shift+回车换行。输入法正在选字时的回车不算
-            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-            if (e.shiftKey || e.altKey) return; // 浏览器自己会换行
-            e.preventDefault();
-            e.stopPropagation();
-            if (!(e.ctrlKey || e.metaKey)) return void send();
-            // 带 Ctrl 的回车浏览器不会自己换行：在光标处插一个。execCommand 能保住撤销记录，不行再直接改
-            const el = e.currentTarget;
-            if (document.execCommand?.('insertText', false, '\n')) return;
-            const at = el.selectionStart;
-            setText(el.value.slice(0, at) + '\n' + el.value.slice(el.selectionEnd));
-            requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1));
-          }}
-          className="block w-full resize-none border-0 bg-transparent p-0 text-fg outline-0"
-        />
-        <div className="flex flex-wrap items-center gap-1.5">
-          {canAttach && !closed && (
-            <>
-              <IconButton icon="clip" label={t('composer.attach')} disabled={!canType || picked.length >= MAX_IMAGES} onClick={() => fileInput.current?.click()} />
-              <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }} />
-            </>
-          )}
-          {tuning && tuning.agents.length > 1 && !closed && (
-            <Popup small icon="spark" label={t('composer.agent')} value={tuning.agent} onChange={tuning.onAgent} options={tuning.agents} />
-          )}
-          {tuning && tuning.models.length > 1 && !closed && (
-            <Popup small label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
-          )}
-          {tuning && tuning.modes.length > 1 && !closed && (
-            <Popup small icon="shield" label={t('composer.mode')} title={tuning.modes.find((m) => m.id === tuning.mode)?.description} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m.id, label: m.label }))} />
-          )}
-          {tuning && tuning.efforts.length > 1 && !closed && (
-            <Popup small label={t('composer.effort')} title={tuning.efforts.find((m) => m.id === tuning.effort)?.description} value={tuning.effort} onChange={tuning.onEffort} options={tuning.efforts.map((m) => ({ value: m.id, label: m.label }))} />
-          )}
-          {/* 中间的空当里写怎么发送和换行：它占的是剩下的地方，放不下就自己缩掉，不把发送按钮挤到下一行 */}
-          <span className="min-w-0 flex-1 truncate text-right text-[length:var(--fs3)] text-fg3">
-            {working && !steering ? '' : onStart ? t('composer.newlineHint', { key: keyHint('newline') }) : t('composer.sendHint', { key: keyHint('newline') })}
-          </span>
-          {working && !blocked && <Button small onClick={() => void stop()}>{t('composer.stop')}</Button>}
-          {working && !steering ? null : onStart ? (
-            <Button kind="primary" hint={keyHint('send')} disabled={!canType || !text.trim()} onClick={() => void send()} className="ml-auto">{initial ? t('composer.retry') : t('composer.sendAndStart')}</Button>
-          ) : (
-            <IconButton icon="up" label={t('composer.send')} filled disabled={!canType || !text.trim()} onClick={() => void send()} className={`ml-auto ${text.trim() && canType ? '!bg-accent !text-on-accent' : ''}`} />
+              e.stopPropagation();
+              if (!(e.ctrlKey || e.metaKey)) return void send();
+              // 带 Ctrl 的回车浏览器不会自己换行：在光标处插一个。execCommand 能保住撤销记录，不行再直接改
+              const el = e.currentTarget;
+              if (document.execCommand?.('insertText', false, '\n')) return;
+              const at = el.selectionStart;
+              setText(el.value.slice(0, at) + '\n' + el.value.slice(el.selectionEnd));
+              requestAnimationFrame(() => el.setSelectionRange(at + 1, at + 1));
+            }}
+            style={{ maxHeight: COMPOSER_MAX }}
+            className={`block w-full resize-none border-0 bg-transparent px-1.5 py-0 text-fg outline-0 ${closed ? '' : 'min-h-10'}`}
+          />
+          {/* 底下一行：左边是附图片和权限怎么给，右边是模型、想多深，最后是停下和发送。任务结束了就不要这一行。
+              窄到一行放不下时，右边那一组整个落到下一行、仍然靠右，不把每个选项都挤成省略号 */}
+          {!closed && (
+            <div className="flex flex-wrap items-center justify-end gap-x-0.5 gap-y-1">
+              <div className="mr-auto flex min-w-0 items-center gap-0.5">
+                {canAttach && (
+                  <>
+                    <IconButton icon="plus" label={t('composer.attach')} disabled={!canType || picked.length >= MAX_IMAGES} onClick={() => fileInput.current?.click()} className="!rounded-full hover:bg-sel" />
+                    <input ref={fileInput} type="file" accept={IMAGE_TYPES.join(',')} multiple hidden onChange={(e) => { void addFiles(e.target.files ?? []); e.target.value = ''; }} />
+                  </>
+                )}
+                {tuning && tuning.modes.length > 1 && (
+                  <Popup plain label={t('composer.mode')} title={tuning.modes.find((m) => m.id === tuning.mode)?.description} value={tuning.mode} onChange={tuning.onMode} options={tuning.modes.map((m) => ({ value: m.id, label: m.label }))} />
+                )}
+              </div>
+              <div className="flex min-w-0 items-center gap-0.5">
+                {tuning && tuning.agents.length > 1 && (
+                  <Popup plain icon="spark" label={t('composer.agent')} value={tuning.agent} onChange={tuning.onAgent} options={tuning.agents} />
+                )}
+                {tuning && tuning.models.length > 1 && (
+                  <Popup plain label={t('composer.model')} value={tuning.model} onChange={tuning.onModel} options={tuning.models} />
+                )}
+                {tuning && tuning.efforts.length > 1 && (
+                  <Popup plain label={t('composer.effort')} title={tuning.efforts.find((m) => m.id === tuning.effort)?.description} value={tuning.effort} onChange={tuning.onEffort} options={tuning.efforts.map((m) => ({ value: m.id, label: m.label }))} />
+                )}
+                {working && !blocked && (
+                  <button type="button" aria-label={t('composer.stop')} title={t('composer.stop')} onClick={() => void stop()} className={`${round} ml-1 bg-fg text-window hover:opacity-85`}>
+                    <Icon name="stop" />
+                  </button>
+                )}
+                {/* agent 在干活、又不能中途插话时，只有「停下」 */}
+                {!(working && !steering) && (
+                  <button
+                    type="button"
+                    aria-label={sendLabel}
+                    title={`${sendLabel}（${t('composer.sendHint', { key: keyHint('newline') })}）`}
+                    disabled={!canSend}
+                    onClick={() => void send()}
+                    className={`${round} ml-1 bg-accent text-on-accent disabled:opacity-40`}
+                  >
+                    <Icon name="up" />
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </div>
       </div>
-      {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
+      {error && <span role="alert" className="px-1 text-[length:var(--fs2)] text-red">{error}</span>}
     </div>
   );
 }
@@ -700,7 +745,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
   // 模型下拉的选项：主要的在前，老版本收在「更早的版本」里；现在选着的不在列表里（以前选的别名）也放进去，免得显示成空的
   const currentModel = notStarted ? startModel || defaultModel : session?.model ?? defaultModel;
   const modelOptions = !canPickModel || !modelList ? [] : [
-    ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.main ? {} : { group: t('model.older') }) })),
+    ...modelList.map((m) => ({ value: m.id, label: modelLabel(m.id, modelList), ...(m.isDefault && m.label ? { short: m.label } : {}), ...(m.main ? {} : { group: t('model.older') }) })),
     ...(modelList.some((m) => m.id === currentModel) ? [] : [{ value: currentModel, label: modelLabel(currentModel, modelList) }]),
   ];
   const switchNow = async (agent: string) => {
@@ -793,6 +838,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
   const canSwitch = (!remote || !blocked) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const chipText = task.status === 'needs_input' ? (pendingKind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval')) : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
+  // 任务所在的项目叫什么（别的设备上的任务用那边报上来的名字）
+  const placeName = remote ? remote.projectName : project?.name;
 
   // 别的设备上的任务没有终端这一页
   const page: TaskTab = tab === 'terminal' && remote ? 'info' : tab;
@@ -887,7 +934,7 @@ export function TaskPage({ taskId }: { taskId: string }) {
         {/* 对话：一直在，居中。窗口窄、面板盖住它时只是藏起来，输入框里打了一半的话还在 */}
         <section aria-label={t('task.tabChat')} className={cover ? 'hidden' : 'flex min-w-0 flex-1 flex-col'}>
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4">
-            <div className="mx-auto flex w-full max-w-[760px] flex-col gap-3.5">
+            <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col gap-3.5">
               {/* 准备中还没有会话：先把发出去的需求显示出来 */}
               {!items.length && task.status === 'preparing' && task.need && <div className="max-w-[560px] self-end whitespace-pre-wrap rounded-xl bg-bubble px-3 py-2.5">{task.need}</div>}
               {/* 别的设备上的任务：它现在卡在哪一步、为什么这里只能看 */}
@@ -937,10 +984,12 @@ export function TaskPage({ taskId }: { taskId: string }) {
               })}
               {!items.length && problem && <p role="alert" className="m-0 text-red">{t('task.prepareFailed', { reason: problem })}</p>}
               {!items.length && !problem && notStarted && task.status === 'failed' && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
+              {/* 还没开始：中间只放一句话，问要做什么；任务只有标题、发了才开始这件事写在下面一行小字里（D10） */}
               {!items.length && !problem && notStarted && task.status === 'backlog' && !undelivered && (
-                <div className="flex flex-col gap-1.5 rounded-card border border-line bg-surface px-3.5 py-3">
-                  <span className="font-semibold">{t('task.notStarted')}</span>
-                  <span className="text-fg2">{t('task.notStartedBody', { agent: agentLabel })}</span>
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-6 text-center">
+                  <span className="flex text-fg3"><Icon name="spark" size={30} /></span>
+                  <h2 className="m-0 text-[22px] font-semibold leading-8">{placeName ? t('task.askWhatIn', { agent: agentLabel, project: placeName }) : t('task.askWhat', { agent: agentLabel })}</h2>
+                  <p className="m-0 max-w-[440px] text-[length:var(--fs2)] text-fg3">{t('task.notStartedBody', { agent: agentLabel })}</p>
                 </div>
               )}
               {!items.length && !problem && !notStarted && sessions !== undefined && task.status !== 'preparing' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
@@ -961,14 +1010,31 @@ export function TaskPage({ taskId }: { taskId: string }) {
                 canAttach={!remote && agentInfo?.images}
                 blocked={blocked}
                 preparing={task.status === 'preparing'}
+                // 输入框上沿一行：这个任务在哪台设备、哪个项目、哪个分支上干活。点了在右边看详情
+                context={
+                  <button type="button" title={t('task.tabInfo')} onClick={() => showPanel(true, 'info')} className="flex h-8 w-full items-center gap-x-4 overflow-hidden px-3.5 text-left text-[length:var(--fs2)] text-fg3 hover:text-fg2">
+                    {remote ? (
+                      <span className="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap"><Icon name={platformIcon(remoteDevice?.platform ?? '')} size={13} />{deviceName}{remoteDevice && !remoteDevice.online && <span>· {t('org.offlineState')}</span>}</span>
+                    ) : device && (
+                      <span className="inline-flex shrink-0 items-center gap-[5px] whitespace-nowrap"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
+                    )}
+                    {placeName && <span className="inline-flex min-w-0 shrink-0 items-center gap-[5px]"><Icon name="folder" size={13} /><span className="truncate">{placeName}</span></span>}
+                    {showBranch && (
+                      <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
+                        <Icon name="branch" size={13} />
+                        <Mono className="truncate">{workspace!.branch}</Mono>
+                        {workspace!.baseBranch && <>{t('task.from')}<Mono className="truncate">{workspace!.baseBranch}</Mono></>}
+                      </span>
+                    )}
+                    {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="truncate">{t('card.inPlace')}</span>}
+                  </button>
+                }
                 tuning={{
-                  // 现在能换时才给其他 agent；还没开始的直接换（不发任何东西），开始了的弹出交接框确认
-                  agents: canSwitch ? agents.filter((a) => a.installed || a.id === task.agent).map((a) => ({ value: a.id, label: a.label })) : [],
+                  // 还没开始、又有别的 agent 可换时才给：这时只是换一个，不发任何东西。开始之后换 agent 要交接，在「更多」菜单里
+                  agents: canSwitch && notStarted ? agents.filter((a) => a.installed || a.id === task.agent).map((a) => ({ value: a.id, label: a.label })) : [],
                   agent: task.agent,
                   onAgent: (v) => {
-                    if (v === task.agent) return;
-                    if (notStarted) return void switchNow(v);
-                    setSwitching(v);
+                    if (v !== task.agent) void switchNow(v);
                   },
                   models: modelOptions,
                   modes,
@@ -981,25 +1047,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
                   onEffort: (v) => (notStarted ? setStartEffort(v) : void configure({ effort: v })),
                 }}
               />
-              {tuneError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{tuneError}</span>}
-              {openError && <span role="alert" className="mt-1 block text-[length:var(--fs2)] text-red">{openError}</span>}
-              {/* 输入框底下一行：这个任务在哪个项目、哪台设备、哪个分支上干活。点了在右边看详情 */}
-              <button type="button" title={t('task.tabInfo')} onClick={() => showPanel(true, 'info')} className="mt-2 flex max-w-full flex-wrap items-center gap-x-4 gap-y-0.5 px-1 text-left text-[length:var(--fs2)] text-fg3 hover:text-fg2">
-                {(remote ? remote.projectName : project?.name) && <span className="inline-flex min-w-0 items-center gap-[5px]"><Icon name="folder" size={13} /><span className="truncate">{remote ? remote.projectName : project?.name}</span></span>}
-                {remote ? (
-                  <span className="inline-flex items-center gap-[5px] whitespace-nowrap"><Icon name={platformIcon(remoteDevice?.platform ?? '')} size={13} />{deviceName}{remoteDevice && !remoteDevice.online && <span>· {t('org.offlineState')}</span>}</span>
-                ) : device && (
-                  <span className="inline-flex items-center gap-[5px] whitespace-nowrap"><Icon name={deviceIcon} size={13} />{device.name.replace(/\.local$/, '')}</span>
-                )}
-                {showBranch && (
-                  <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-nowrap">
-                    <Icon name="branch" size={13} />
-                    <Mono className="truncate">{workspace!.branch}</Mono>
-                    {workspace!.baseBranch && <>{t('task.from')}<Mono>{workspace!.baseBranch}</Mono></>}
-                  </span>
-                )}
-                {workspace?.mode === 'in_place' && workspace.status === 'active' && <span className="inline-flex items-center gap-1.5 whitespace-nowrap">{t('card.inPlace')}</span>}
-              </button>
+              {tuneError && <span role="alert" className="mt-1 block px-1 text-[length:var(--fs2)] text-red">{tuneError}</span>}
+              {openError && <span role="alert" className="mt-1 block px-1 text-[length:var(--fs2)] text-red">{openError}</span>}
             </div>
           </div>
         </section>

@@ -38,6 +38,7 @@ const PATHS = {
   clip: <path d="M11.5 7.5 7 12a2.5 2.5 0 0 1-3.5-3.5L8.5 3.5a1.75 1.75 0 0 1 2.5 2.5L6.2 10.8" />,
   info: <><circle cx="8" cy="8" r="5.75" /><path d="M8 7.5v3.5M8 5.2h.01" /></>,
   panel: <><rect x="2" y="3" width="12" height="10" rx="1.5" /><path d="M10 3v10" /></>,
+  stop: <rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="currentColor" />,
   people: <><circle cx="6" cy="5.5" r="2.25" /><path d="M2 13c0-2.2 1.8-3.75 4-3.75s4 1.55 4 3.75M10.5 3.6a2.25 2.25 0 0 1 0 4.1M11.8 9.6c1.3.5 2.2 1.7 2.2 3.4" /></>,
 };
 export type IconName = keyof typeof PATHS;
@@ -93,17 +94,23 @@ export function IconButton({ icon, label, filled, className = '', ...rest }: But
 
 // 下拉控件：样子照设计稿（mac 是上下双箭头的弹出按钮，Windows 是单个向下箭头的组合框），
 // 底下是系统原生的 select，弹出的菜单由系统画，键盘和读屏都不用另外处理。
-export function Popup<V extends string>({ value, options, onChange, label, icon, small, block, mono, disabled, title, className = '' }: {
-  value: V; options: { value: V; label: string; group?: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; title?: string; className?: string;
+// plain：没有边框和底色、只有字和一个小箭头，用在对话输入框底下那一行。
+// options 里的 short：收起来时显示的短名字（菜单里还是显示 label）
+export function Popup<V extends string>({ value, options, onChange, label, icon, small, plain, block, mono, disabled, title, className = '' }: {
+  value: V; options: { value: V; label: string; group?: string; short?: string }[]; onChange(v: V): void; label: string; icon?: IconName; small?: boolean; plain?: boolean; block?: boolean; mono?: boolean; disabled?: boolean; title?: string; className?: string;
 }) {
-  const current = options.find((o) => o.value === value)?.label ?? '';
+  const picked = options.find((o) => o.value === value);
+  const current = picked?.short ?? picked?.label ?? '';
+  const look = plain
+    ? 'gap-1 rounded-ctrl px-1.5 text-fg2 hover:bg-sel hover:text-fg focus-within:bg-sel focus-within:text-fg h-[var(--ctrl-h)] text-[length:var(--fs2)]'
+    : `justify-between gap-2 rounded-ctrl border border-line bg-raised pl-2.5 ${isMac ? 'pr-1.5' : 'pr-2.5'} ${small ? 'h-[calc(var(--ctrl-h)-4px)] text-[length:var(--fs2)]' : 'h-[var(--ctrl-h)]'}`;
   return (
-    <span title={title} className={`relative ${block ? 'flex w-full' : 'inline-flex'} min-w-0 items-center justify-between gap-2 rounded-ctrl border border-line bg-raised pl-2.5 ${isMac ? 'pr-1.5' : 'pr-2.5'} ${small ? 'h-[calc(var(--ctrl-h)-4px)] text-[length:var(--fs2)]' : 'h-[var(--ctrl-h)]'} ${disabled ? 'opacity-50' : ''} ${className}`}>
+    <span title={title} className={`relative ${block ? 'flex w-full' : 'inline-flex'} min-w-0 items-center ${look} ${disabled ? 'opacity-50' : ''} ${className}`}>
       <span className="inline-flex min-w-0 items-center gap-1.5">
-        {icon && <span className="flex text-fg3"><Icon name={icon} size={14} /></span>}
+        {icon && <span className={`flex ${plain ? '' : 'text-fg3'}`}><Icon name={icon} size={14} /></span>}
         <span className={`truncate ${mono ? 'font-mono text-xs' : ''}`}>{current}</span>
       </span>
-      <span className="flex text-fg3"><Icon name={isMac ? 'updown' : 'down'} size={14} /></span>
+      <span className="flex text-fg3"><Icon name={plain ? 'down' : isMac ? 'updown' : 'down'} size={plain ? 12 : 14} /></span>
       <select aria-label={label} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value as V)} className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-default">
         {/* 没分组的在前面，分了组的按组收在后面 */}
         {options.filter((o) => !o.group).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
