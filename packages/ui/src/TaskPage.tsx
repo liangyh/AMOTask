@@ -392,8 +392,21 @@ function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabe
     return () => ro.disconnect();
   }, [text]);
   const fileInput = useRef<HTMLInputElement>(null);
-  const [busy, setBusy] = useState(false);
+  // 切走时还没发完的那一轮，回来时一打开就算在发送中，不给再点一次的机会
+  const [busy, setBusy] = useState(() => !!unsent.sending(taskId, draftKey));
   const [error, setError] = useState<string | null>(null);
+  // 等这一轮的发送结果。发出去的那个输入框和切回来新建的输入框都走这里，结果只有一份
+  const follow = async (job: Promise<Result>) => {
+    setBusy(true);
+    const r = await job;
+    setBusy(false);
+    setError(r.ok ? null : r.message);
+    if (r.ok) setDraft(unsent.get(taskId, draftKey) ?? { text: '', picked: [] });
+  };
+  useEffect(() => {
+    const job = unsent.sending(taskId, draftKey);
+    if (job) void follow(job);
+  }, [taskId, draftKey]); // eslint-disable-line react-hooks/exhaustive-deps
   const edit = (next: ComposerDraft) => {
     if (!unsent.save(taskId, draftKey, next, initial)) return setError(t('composer.imagesFull'));
     setDraft(next);
@@ -413,35 +426,24 @@ function Composer({ taskId, draftKey, focus, session, closed, onStart, agentLabe
     if (list.some((f) => f.size > MAX_BYTES)) return setError(t('composer.imageTooBig'));
     edit({ text, picked: [...picked, ...list].slice(0, MAX_IMAGES) });
   };
-  const send = async () => {
-    const body = text.trim();
-    if (!canType || !body || unsupportedImages) return;
-    setBusy(true);
-    // 先把图片一张张传上去，拿到编号，再发消息
+  // 先把图片一张张传上去，拿到编号，再发消息。输入框中途卸载也会发完
+  const deliver = async (body: string): Promise<Result> => {
     const h = await host();
     const ids: string[] = [];
     for (const file of picked) {
       const data = await readImage(file).catch(() => null);
-      if (data === null) {
-        setBusy(false);
-        return setError(t('composer.imageReadFailed', { name: file.name }));
-      }
+      if (data === null) return { ok: false, message: t('composer.imageReadFailed', { name: file.name }) };
       const up = await h.command('attachment.add', { mediaType: file.type as 'image/png', data });
-      if (!up.ok) {
-        setBusy(false);
-        return setError(up.message);
-      }
+      if (!up.ok) return { ok: false, message: up.message };
       ids.push(up.data.id);
     }
     const attachments = ids.length ? ids : undefined;
-    const r: Result = onStart ? await onStart(body, attachments) : await (await hostFor(session!.taskId)).command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
-    setBusy(false);
-    setError(r.ok ? null : r.message);
-    if (r.ok) {
-      // 切走又回来时，之前请求的回执不能清掉后来写的新内容。
-      if (unsent.get(taskId, draftKey) === draft) unsent.clear(taskId);
-      setDraft({ text: '', picked: [] });
-    }
+    return onStart ? onStart(body, attachments) : (await hostFor(session!.taskId)).command('session.send', { sessionId: session!.id, text: body, ...(attachments ? { attachments } : {}) });
+  };
+  const send = async () => {
+    const body = text.trim();
+    if (!canType || !body || unsupportedImages || unsent.sending(taskId, draftKey)) return;
+    await follow(unsent.track(taskId, draftKey, draft, deliver(body)));
   };
   const stop = async () => session && (await hostFor(session.taskId)).command('session.interrupt', { sessionId: session.id });
   const placeholder = closed

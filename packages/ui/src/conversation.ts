@@ -49,12 +49,35 @@ export class SessionLoads {
 }
 
 export type ComposerDraft = { text: string; picked: File[] };
+export type SendResult = { ok: true } | { ok: false; message: string };
 
 // 一个任务只保留当前一轮的手动编辑。图片留原文件，发送时才逐张编码，
 // 超过窗口总量时拒绝新附件，不在切换任务时悄悄丢掉别的草稿。
 export class ComposerDrafts {
   private drafts = new Map<string, { key: string; draft: ComposerDraft }>();
+  // 正在发送的那一轮。输入框切走再回来时要接着显示「发送中」，不能让同一份草稿再发一次。
+  private sends = new Map<string, { key: string; job: Promise<SendResult> }>();
   constructor(private readonly maxBytes = 100 * 1024 * 1024) {}
+
+  // 发送不随输入框卸载而停下。成功后由这里清草稿，哪个输入框都不在了也照样清；
+  // 发送期间人又改过（存进来的已不是发出去的那份），就不动新的。出错转成结果，不让输入框一直卡在发送中。
+  track(taskId: string, key: string, sent: ComposerDraft, job: Promise<SendResult>): Promise<SendResult> {
+    const done: Promise<SendResult> = job
+      .then((r) => {
+        if (r.ok && this.get(taskId, key) === sent) this.clear(taskId);
+        return r;
+      }, (e: unknown): SendResult => ({ ok: false, message: e instanceof Error ? e.message : String(e) }))
+      .finally(() => {
+        if (this.sends.get(taskId)?.job === done) this.sends.delete(taskId);
+      });
+    this.sends.set(taskId, { key, job: done });
+    return done;
+  }
+
+  sending(taskId: string, key: string): Promise<SendResult> | undefined {
+    const entry = this.sends.get(taskId);
+    return entry?.key === key ? entry.job : undefined;
+  }
 
   get(taskId: string, key: string) {
     const entry = this.drafts.get(taskId);

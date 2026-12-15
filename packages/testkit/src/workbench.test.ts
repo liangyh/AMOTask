@@ -147,6 +147,41 @@ test('草稿只留本轮手动编辑的内容，附件有总量限制，发送�
   expect(drafts.get('a', 's1')).toBeUndefined();
 });
 
+test('发送途中切走再回来：还能看到这一轮在发送，发完才清草稿，失败或出错时草稿留着', async () => {
+  const drafts = new ComposerDrafts();
+  const draft = { text: '修一下登录', picked: [] };
+  drafts.save('a', 's1', draft, '');
+  let finish!: (r: { ok: true } | { ok: false; message: string }) => void;
+  const job = drafts.track('a', 's1', draft, new Promise((resolve) => { finish = resolve; }));
+  // 输入框卸载后重新挂上：按任务和这一轮能找到同一个发送，别的轮次或别的任务找不到
+  expect(drafts.sending('a', 's1')).toBe(job);
+  expect(drafts.sending('a', 's2')).toBeUndefined();
+  expect(drafts.sending('b', 's1')).toBeUndefined();
+  expect(drafts.get('a', 's1')).toBe(draft);
+  finish({ ok: true });
+  expect(await job).toEqual({ ok: true });
+  expect(drafts.sending('a', 's1')).toBeUndefined();
+  expect(drafts.get('a', 's1')).toBeUndefined();
+
+  // 失败：草稿还在，可以改了再发
+  drafts.save('a', 's1', draft, '');
+  expect(await drafts.track('a', 's1', draft, Promise.resolve({ ok: false, message: '连不上主机' }))).toEqual({ ok: false, message: '连不上主机' });
+  expect(drafts.get('a', 's1')).toBe(draft);
+  expect(drafts.sending('a', 's1')).toBeUndefined();
+
+  // 上传或命令直接抛错：转成失败结果，不会一直停在发送中
+  expect(await drafts.track('a', 's1', draft, Promise.reject(new Error('读不到图片')))).toEqual({ ok: false, message: '读不到图片' });
+  expect(drafts.get('a', 's1')).toBe(draft);
+  expect(drafts.sending('a', 's1')).toBeUndefined();
+
+  // 发送期间草稿已换成别的内容：发完不清新的
+  const newer = { text: '再补一句', picked: [] };
+  const late = drafts.track('a', 's1', draft, Promise.resolve({ ok: true }));
+  drafts.save('a', 's1', newer, '');
+  await late;
+  expect(drafts.get('a', 's1')).toBe(newer);
+});
+
 test('远端切走期间换过会话，重新加载快照时清掉旧轮草稿，不清准备中或重新打开的草稿', () => {
   const drafts = new ComposerDrafts();
   const draft = { text: '继续修改', picked: [] };
