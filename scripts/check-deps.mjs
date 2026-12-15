@@ -1,9 +1,7 @@
 // 依赖规则检查，见 docs/architecture.md §5.4「依赖规则」。
 // 规则写在下面这张表里；改架构时先改表，再改代码。
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
-
-const root = join(import.meta.dirname, '..');
+import { dirname, join, relative, resolve, sep } from 'node:path';
 
 // 每个包允许依赖哪些工作区包
 export const ALLOWED = {
@@ -19,6 +17,9 @@ export const ALLOWED = {
   desktop: ['protocol'],
   testkit: ['protocol', 'kernel', 'agent-adapters', 'modules', 'transports', 'hub', 'host'],
 };
+
+// 仅测试文件可以用的公开入口，不给测试 Host 增加运行时依赖。
+const TEST_IMPORTS = { testkit: ['@amotask/ui/workbench'] };
 
 // 这些地方的代码要能在浏览器里跑，不能用 node: 模块
 const BROWSER_SAFE = [
@@ -38,7 +39,7 @@ const walk = (dir) =>
 const importsOf = (file) =>
   [...readFileSync(file, 'utf8').matchAll(/(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]/g)].map((m) => m[1]);
 
-export function check() {
+export function check(root = join(import.meta.dirname, '..')) {
   const problems = [];
   const packages = [
     ...readdirSync(join(root, 'packages')).map((n) => ({ name: n, dir: join(root, 'packages', n) })),
@@ -55,10 +56,21 @@ export function check() {
     const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })
       .filter((d) => d.startsWith('@amotask/'))
       .map((d) => d.slice('@amotask/'.length));
-    for (const d of declared) if (!allowed.includes(d)) problems.push(`${name} 的 package.json 依赖了 ${d}，规则不允许`);
+    const tests = TEST_IMPORTS[name] ?? [];
+    for (const d of declared) {
+      const testOnly = !pkg.dependencies?.[`@amotask/${d}`] && tests.some((spec) => spec.startsWith(`@amotask/${d}/`));
+      if (!allowed.includes(d) && !testOnly) problems.push(`${name} 的 package.json 依赖了 ${d}，规则不允许`);
+    }
 
     for (const file of walk(join(dir, 'src'))) {
       for (const spec of importsOf(file)) {
+        if (spec.startsWith('.')) {
+          const target = resolve(dirname(file), spec);
+          if (packages.some((p) => p.dir !== dir && (target === p.dir || target.startsWith(p.dir + sep)))) {
+            problems.push(`${relative(root, file)} 引用了 ${spec}，跨包引用请使用 @amotask/ 公开入口`);
+          }
+        }
+        if (file.endsWith('.test.ts') && tests.includes(spec)) continue;
         const m = /^@amotask\/([^/]+)/.exec(spec);
         if (m && m[1] !== name && !allowed.includes(m[1])) {
           problems.push(`${relative(root, file)} 引用了 ${spec}，${name} 不允许依赖 ${m[1]}`);

@@ -14,5 +14,8 @@
     "@amotask/transports": "*",
     "@amotask/host": "*",
     "@amotask/hub": "*"
+  },
+  "devDependencies": {
+    "@amotask/ui": "*"
   }
 }

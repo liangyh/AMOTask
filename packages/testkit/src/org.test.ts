@@ -656,3 +656,56 @@ test('跨网段找组织时问哪些地址：每个内网地址所在的 /16，�
   expect(sweepTargets({ a: nic('172.20.1.5') })[0]).toBe('172.20.1.1');
   expect(sweepTargets({ a: nic('172.32.1.5') })).toEqual([]);
 });
+
+test('工作台：个人、组织和派给我的任务分开，接受前后同一条记录不会重复或误入个人空间', async () => {
+  const { entriesFor, visibleIn, matchesFilters, canReadConversation } = await import('@amotask/ui/workbench');
+  const { a, b, bId, projectId } = await pair({ accept: 'manual' });
+  const { taskId: privateId } = await must<{ taskId: string }>(b.client.command('task.create', { title: '个人备忘', agent: 'fake' }));
+  const { taskId } = await must<{ taskId: string }>(dispatch(a, bId, projectId));
+  await until('收件到达', async () => (await b.client.query('org.incoming', {})).data.length);
+  const snapshot = async (h: TestHost) => ({
+    org: await stateOf(h),
+    tasks: Object.fromEntries((await h.client.query('task.list', {})).data.map((x) => [x.id, x])),
+    orgTasks: Object.fromEntries((await tasksOf(h)).map((x) => [x.task.id, x])),
+    incoming: (await h.client.query('org.incoming', {})).data,
+    pending: [], workspaces: {},
+  });
+  const before = await snapshot(b);
+  const list = entriesFor(before);
+  expect(list.filter((x) => visibleIn(x, 'personal', 'mine')).map((x) => x.id)).toEqual([privateId]);
+  expect(list.filter((x) => visibleIn(x, 'org', 'mine'))).toMatchObject([{ id: taskId, group: 'waiting', column: 'todo', incoming: { projectId } }]);
+  expect(list.filter((x) => visibleIn(x, 'org', 'sent'))).toEqual([]);
+  expect(entriesFor(await snapshot(a)).filter((x) => visibleIn(x, 'org', 'sent'))).toMatchObject([{ id: taskId, group: 'todo', actionable: false }]);
+  await must(b.client.command('org.accept', { taskId, accept: true }));
+  await until('乙看见组织任务', async () => (await orgTask(b, taskId))?.delivery === 'delivered');
+  await until('甲看见乙接受任务', async () => (await orgTask(a, taskId))?.delivery === 'delivered');
+  const sender = await snapshot(a);
+  const sent = entriesFor(sender).find((x) => x.id === taskId)!;
+  expect(sent.actionable).toBe(true);
+  expect(matchesFilters(sent, { device: bId, member: before.org.me!.memberId }, sender.org)).toBe(true);
+  expect(matchesFilters(sent, { device: 'local' }, sender.org)).toBe(false);
+  // 设备离线或收紧审批权限后，即使上一次的待答快照还在，也不能给出快捷批准入口。
+  const shared = sender.orgTasks[taskId]!;
+  const pendingTask = { ...sender, pending: [{ taskId }], orgTasks: { [taskId]: { ...shared, task: { ...shared.task, status: 'needs_input' as const } } } };
+  expect(entriesFor(pendingTask)[0]).toMatchObject({ group: 'waiting', actionable: true });
+  const offline = { ...sender.org, connected: false };
+  expect(entriesFor({ ...pendingTask, org: offline })[0]).toMatchObject({ group: 'doing', actionable: false });
+  const device = sender.org.devices.find((d) => d.id === bId)!;
+  const restricted = { ...sender.org, devices: [{ ...device, policy: { ...device.policy, approvals: 'owner' as const } }] };
+  expect(entriesFor({ ...pendingTask, org: restricted })[0]?.group).toBe('doing');
+  const other = { ...sender.org, devices: [{ ...device, online: false }] };
+  expect(entriesFor({ ...pendingTask, org: other })[0]?.actionable).toBe(false);
+  // 对话从组织主机读取：只有执行设备离线时仍可读，主机断开或尚未投递时不发起查询。
+  expect(canReadConversation(true, other, shared)).toBe(true);
+  expect(canReadConversation(true, offline, shared)).toBe(false);
+  expect(canReadConversation(true, other, { ...shared, delivery: 'queued' })).toBe(false);
+  expect(canReadConversation(true, null, null)).toBe(true);
+  expect(canReadConversation(false, other, shared)).toBe(false);
+  const after = await snapshot(b);
+  for (const data of [after, { ...after, incoming: before.incoming, orgTasks: {} }]) {
+    const rows = entriesFor(data).filter((x) => x.id === taskId);
+    expect(rows).toMatchObject([{ group: 'todo', task: { status: 'backlog' }, local: true, sent: false }]);
+    expect(visibleIn(rows[0]!, 'personal', 'mine')).toBe(false);
+  }
+  expect((await b.client.query('session.byTask', { taskId })).data).toEqual([]);
+});

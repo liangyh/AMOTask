@@ -6,22 +6,20 @@
 */
 :root {
   color-scheme: dark;
-  --window: #1c1d20; --chrome: #25262a; --surface: #26272b; --raised: #2f3136; --line: #34363c; --field: #17181b;
-  --fg: #ecedef; --fg2: #b4b8c1; --fg3: #979da8; --sel: #34363c; --bubble: #2f3136;
-  --accent: #3a69d9; --on-accent: #ffffff; --accent-fg: #8fb0ff; --accent-soft: #22304f;
-  --amber: #f5b94a; --amber-soft: #3a2e14; --amber-line: #7a5e22;
-  --green: #5fcf94; --green-dot: #3fb97a; --green-soft: #1b3326; --red: #f2867b; --red-soft: #3a2222;
-  --amber-solid: #f5b94a; --on-amber: #1c1d20; --add-bg: #1d3327; --del-bg: #3b2424;
-  --scrim: rgba(0, 0, 0, 0.55); --shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-  /* 尺寸，见设计稿的「双平台规则」：mac 控件 28、导航行 28、正文 13；Windows 控件 32、导航行 36、正文 14 */
-  --radius-ctrl: 6px; --radius-card: 10px; --radius-dialog: 12px;
-  --ctrl-h: 28px; --nav-h: 28px; --fs: 13px; --fs2: 12px; --fs3: 11px;
+  --window: #191a1e; --chrome: #15161a; --surface: #24262c; --raised: #24262c; --line: #303138; --field: #1d1e23;
+  --queue: #1d1e23; --well: #23252a; --edge: #42444e; --selected: #354668; --review: #b49af6;
+  --fg: #f4f5f8; --fg2: #bec2cc; --fg3: #969ca9; --sel: #303239; --bubble: #2a2c32;
+  --accent: #466be3; --on-accent: #fff; --accent-fg: #91acff; --accent-soft: #28344d;
+  --amber: #ffc16a; --amber-soft: #2b251e; --amber-line: #564532; --badge: #553f24;
+  --green: #5acfa6; --green-dot: #5acfa6; --green-soft: #1b3326; --red: #fa8d9e; --red-soft: #3a2222;
+  --amber-solid: #f6bc65; --on-amber: #432600; --add-bg: #1d3327; --del-bg: #3b2424;
+  --scrim: rgb(0 0 0 / 50%); --shadow: 0 18px 54px #0006;
+  --radius-ctrl: 8px; --radius-card: 12px; --radius-dialog: 15px;
+  --ctrl-h: 32px; --nav-h: 35px; --fs: 13px; --fs2: 12px; --fs3: 11px;
   --font-ui: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
   --font-code: 'SF Mono', ui-monospace, Menlo, monospace;
 }
 :root[data-platform='win'] {
-  --window: #272727; --chrome: #202020; --surface: #2d2d2d; --raised: #353535; --line: #3d3d3d; --field: #1f1f1f;
-  --fg: #f3f3f3; --fg2: #c8c8c8; --fg3: #a3a3a3; --sel: #333333; --bubble: #353535;
   --radius-ctrl: 4px; --radius-card: 8px; --radius-dialog: 8px;
   --ctrl-h: 32px; --nav-h: 36px; --fs: 14px; --fs3: 12px;
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
@@ -30,20 +28,22 @@
 /* 浅色。data-theme 由界面设：外观选了浅色，或者选了跟随系统而系统是浅色 */
 :root[data-theme='light'] {
   color-scheme: light;
-  --window: #ffffff; --chrome: #f0f1f3; --surface: #f6f7f9; --raised: #ffffff; --line: #dfe1e6; --field: #ffffff;
-  --fg: #1b1d21; --fg2: #4e5460; --fg3: #666d7a; --sel: #e1e3e8; --bubble: #eceef2;
-  --accent: #2f5bd0; --accent-fg: #2f5bd0; --accent-soft: #e8eeff;
-  --amber: #8a5200; --amber-soft: #fff3d6; --amber-line: #e3c06b;
-  --green: #1f7a4d; --green-dot: #2e9e63; --green-soft: #e6f4ec; --red: #c0362c; --red-soft: #fcebe9;
-  --amber-solid: #8a5200; --on-amber: #ffffff; --add-bg: #e6f4ec; --del-bg: #fcebe9;
-  --scrim: rgba(20, 22, 28, 0.35); --shadow: 0 24px 60px rgba(20, 22, 28, 0.18);
+  --window: #fff; --chrome: #eff1f6; --surface: #fff; --raised: #fff; --line: #e2e5eb; --field: #fff;
+  --queue: #fafbfc; --well: #f3f5f8; --edge: #d5d9e2; --selected: #d4dffd; --review: #8356ca;
+  --fg: #1a202b; --fg2: #4a5363; --fg3: #687182; --sel: #dfe3eb; --bubble: #eff1f5;
+  --accent: #365fdf; --accent-fg: #3359cb; --accent-soft: #e8eeff;
+  --amber: #9b5709; --amber-soft: #fffbf4; --amber-line: #f1dab0; --badge: #f9e6c4;
+  --green: #128060; --green-dot: #128060; --green-soft: #e6f4ec; --red: #bc4454; --red-soft: #fcebe9;
+  --amber-solid: #ffd28b; --add-bg: #e6f7ee; --del-bg: #fff0f1;
+  --scrim: rgb(20 26 44 / 20%); --shadow: 0 15px 44px #151c3230, 0 4px 8px #151c3212;
 }
 :root[data-theme='light'][data-platform='win'] {
-  --window: #f9f9f9; --chrome: #f3f3f3; --surface: #ffffff; --raised: #ffffff; --line: #e0e0e0; --field: #ffffff;
-  --fg: #1a1a1a; --fg2: #4a4a4a; --fg3: #666666; --sel: #e6e6e6; --bubble: #ebebeb;
+  --chrome: #f1f3f7; --queue: #f8f9fb; --sel: #e2e6ec;
 }
 
 @theme inline {
+  --color-queue: var(--queue); --color-well: var(--well); --color-edge: var(--edge); --color-selected: var(--selected);
+  --color-review: var(--review); --color-badge: var(--badge);
   --color-window: var(--window); --color-chrome: var(--chrome); --color-surface: var(--surface);
   --color-raised: var(--raised); --color-line: var(--line); --color-field: var(--field);
   --color-fg: var(--fg); --color-fg2: var(--fg2); --color-fg3: var(--fg3); --color-sel: var(--sel); --color-bubble: var(--bubble);
@@ -64,6 +64,30 @@ body { margin: 0; background: var(--window); color: var(--fg); font-family: var(
 :root[data-window='tray'], :root[data-window='tray'] body { background: transparent; }
 input::placeholder, textarea::placeholder { color: var(--fg3); opacity: 1; }
 button { cursor: pointer; }
+button:enabled:hover { filter: brightness(0.97); }
+:root[data-theme='dark'] button:enabled:hover { filter: brightness(1.15); }
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--fg3) 30%, transparent) transparent; }
+:root { --rail: 184px; --pane: clamp(295px,31.5vw,398px); --bar: 54px; --chat-pad: 21px; }
+@media (min-width: 1160px) { :root { --rail: 204px; --chat-pad: 32px; } }
+@media (max-width: 1020px) { :root { --pane: 287px; --chat-pad: 20px; } }
+@media (max-width: 923px) { :root { --rail: 202px; --pane: clamp(280px,37vw,315px); } }
+@media (max-width: 540px) { :root { --chat-pad: 14px; } }
+/* macOS 主窗口的原生按钮占到约 79px。加上各自内边距，标题从 94px 开始，收起后的图标从 92px 开始。 */
+:root[data-platform='mac'][data-shell='electron'] {
+  .desk-rail { min-width: 200px; }
+  .rail-title, .reveal { margin-left: 76px; }
+}
+/* 面板替换任务列表而不卸载它；收起时保留滚动位置、折叠分组和搜索结果。 */
+.desk:has([data-detail-panel]) .desk-list { display: none; }
+.desk:has([data-detail-panel]) .desk-detail { flex: 1; }
+.desk:has([data-detail-panel]) .desk-detail .reveal { display: inline-flex; }
+.desk:has(.desk-list) .desk-detail:not(:has([data-detail-panel])) .reveal { display: none; }
+/* 分隔线仍是一条细边，左右各留 4px 的抓取区，不占用布局宽度。 */
+.pane-divider { position: absolute; inset-block: 0; z-index: 10; width: 8px; cursor: col-resize; touch-action: none; user-select: none; }
+.pane-divider::after { content: ''; position: absolute; inset: 0 3px; }
+.pane-divider:is(:hover, :focus-visible)::after { background: var(--accent-fg); opacity: .6; }
+.pane-divider:active::after { background: var(--accent-fg); opacity: 1; }
+
 button:disabled { cursor: default; }
 /* 键盘聚焦时的框。放在 base 层里，组件自己写了 outline-0 的（输入框）以组件为准 */
 @layer base {

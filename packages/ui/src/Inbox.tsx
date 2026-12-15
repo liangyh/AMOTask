@@ -4,8 +4,9 @@ import { host, isMac, keyHint } from './host';
 import { formatAgo, t } from './i18n';
 import { platformIcon } from './Org';
 import { Header, PageTitle } from './Shell';
-import { hostFor, neverStarted, resumeTask, retryTask, useBoardTasks, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
-import { Button, Chip, Empty, Icon, deviceIcon, useMinuteTick } from './ui';
+import { hostFor, neverStarted, resumeTask, retryTask, useEntries, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
+import { Avatar, Button, Chip, Empty, Icon, IconButton, ProjectIcon, deviceIcon, useApprovalShortcut, useMinuteTick } from './ui';
+import { isPendingApproval } from './workbench';
 
 // 「需要你」，照设计稿的 inbox：所有等你处理的事放在一页里——待批准、待回答、出错停下的、待审阅。
 // 能在这里直接处理的就直接处理（批准、选一个答案），复杂的点「打开任务」去任务页。
@@ -18,21 +19,20 @@ export interface IncomingEntry { kind: 'incoming'; at: number; incoming: Incomin
 
 // 等你处理的事：别人派来等你接受的在最前，然后是审批和提问（按等了多久排），再是出错停下的，待审阅的任务在后。
 // 别的设备上的任务也算：轮到我答的审批和提问，和我发起的、做完了等我审阅的
-export function useInbox(): (IncomingEntry | InboxEntry | StoppedEntry | ReviewEntry)[] {
-  const list = useBoardTasks();
+function useInbox(): (IncomingEntry | InboxEntry | StoppedEntry | ReviewEntry)[] {
+  const rows = useEntries();
   const pending = useStore((s) => s.pending);
-  const incoming = useStore((s) => s.incoming);
-  const local = useStore((s) => s.tasks);
-  const orgTasks = useStore((s) => s.orgTasks);
-  const me = useStore((s) => s.org?.me?.memberId);
   return useMemo(() => {
-    const tasks = Object.fromEntries(list.map((x) => [x.id, x]));
-    const asks: InboxEntry[] = pending.flatMap((p) => (tasks[p.taskId] ? [{ kind: 'pending' as const, at: p.item.at, task: tasks[p.taskId]!, pending: p }] : []));
-    const mine = (x: Task) => !!local[x.id] || orgTasks[x.id]?.createdBy === me;
-    const stopped: StoppedEntry[] = list.filter((x) => x.status === 'failed' && mine(x)).map((x) => ({ kind: 'stopped' as const, at: x.updatedAt, task: x }));
-    const reviews: ReviewEntry[] = list.filter((x) => x.status === 'in_review' && mine(x)).map((x) => ({ kind: 'review' as const, at: x.updatedAt, task: x }));
-    return [...incoming.map((x) => ({ kind: 'incoming' as const, at: x.at, incoming: x })), ...asks.sort((a, b) => a.at - b.at), ...stopped.sort((a, b) => a.at - b.at), ...reviews.sort((a, b) => a.at - b.at)];
-  }, [list, pending, incoming, local, orgTasks, me]);
+    const incoming: IncomingEntry[] = [], asks: InboxEntry[] = [], stopped: StoppedEntry[] = [], reviews: ReviewEntry[] = [];
+    for (const r of rows) {
+      if (r.incoming) incoming.push({ kind: 'incoming', incoming: r.incoming, at: r.at });
+      else if (r.group === 'waiting') {
+        if (r.task.status === 'failed') stopped.push({ kind: 'stopped', task: r.task, at: r.at });
+        else for (const p of pending) if (r.id === p.taskId) asks.push({ kind: 'pending', task: r.task, pending: p, at: p.item.at });
+      } else if (r.mine && r.task.status === 'in_review') reviews.push({ kind: 'review', task: r.task, at: r.at });
+    }
+    return [incoming, asks, stopped, reviews].map((list) => list.sort((a, b) => a.at - b.at)).flat();
+  }, [rows, pending]);
 }
 
 function Meta({ task, at, now }: { task: Task; at: number; now: number }) {
@@ -50,7 +50,14 @@ function Meta({ task, at, now }: { task: Task; at: number; now: number }) {
 }
 
 // 别人派到这台电脑、等我点接受的任务。接受之前本机什么都没建；在哪里干活是发起人选的，这里写明白
-function IncomingCard({ incoming, now }: { incoming: Incoming; now: number }) {
+export function IncomingDetail({ incoming, now, solo, batch = false }: { incoming: Incoming; now: number; solo?: boolean; batch?: boolean }) {
+  const me = useStore((s) => s.org?.me);
+  const org = useStore((s) => s.org?.org);
+  const device = useStore((s) => s.device?.name);
+  const number = useStore((s) => s.orgTasks[incoming.taskId]?.task.number);
+  const project = incoming.projectId ? incoming.projectName || incoming.projectId : t('inbox.incomingNoProject');
+  const direct = incoming.workspaceMode === 'in_place';
+  const sender = incoming.from.name;
   const agent = useStore((s) => s.agents.find((a) => a.id === incoming.agent)?.label ?? (incoming.agent || 'agent'));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,43 +69,44 @@ function IncomingCard({ incoming, now }: { incoming: Incoming; now: number }) {
     setBusy(false);
     if (!r.ok) setError(r.message);
   };
-  return (
-    <article className="rounded-card border border-amber-line bg-surface">
-      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-2.5">
-        <Chip tone="amber">{t('inbox.incoming')}</Chip>
-        <span className="min-w-0 flex-[1_1_240px] truncate font-semibold">{incoming.title}</span>
-        <span className="inline-flex items-center gap-[5px] whitespace-nowrap text-[length:var(--fs2)] text-fg3"><Icon name="people" size={13} />{[incoming.from.name, formatAgo(now - incoming.at)].join(' · ')}</span>
-      </div>
-      <div className="flex flex-col gap-2.5 px-3 pb-3">
-        <span className="text-[length:var(--fs2)] text-fg2">{t('inbox.incomingFrom', { name: incoming.from.name })}</span>
-        <div className="flex flex-col gap-1 rounded-ctrl border border-line bg-field px-3 py-2 text-[length:var(--fs2)]">
-          <span className="inline-flex items-center gap-1.5"><Icon name="folder" size={13} />{incoming.projectId ? incoming.projectName || incoming.projectId : t('inbox.incomingNoProject')}</span>
-          {incoming.projectId && (
-            <span className={`inline-flex items-center gap-1.5 ${incoming.workspaceMode === 'in_place' ? 'font-semibold text-fg' : 'text-fg2'}`}>
-              <Icon name={incoming.workspaceMode === 'in_place' ? 'pencil' : 'branch'} size={13} />
-              {t(incoming.workspaceMode === 'in_place' ? 'inbox.incomingInPlace' : 'inbox.incomingWorktree')}
-            </span>
-          )}
-          <span className="text-fg3">{t('inbox.incomingNote', { agent })}</span>
+  const card = (
+    <article className="overflow-hidden rounded-card border border-line bg-surface shadow-xs">
+      {batch ? <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-3"><Chip tone="amber">{t('desk.receiving')}</Chip><strong className="min-w-0 flex-1 truncate">{incoming.title}</strong><span className="text-xs text-fg3">{t('desk.by', { name: sender })} · {formatAgo(now - incoming.at)}</span></div>
+        : <div className="grid grid-cols-[1fr_22%_1fr] items-center border-b border-line bg-queue px-5 py-5 text-center">
+          <div className="flex min-w-0 flex-col items-center gap-1"><Avatar name={sender} large /><strong className="mt-1 max-w-full truncate">{sender}</strong><span className="text-xs text-fg3">{t('desk.sender')}</span></div>
+          <div className="-mt-11 flex h-px items-center justify-center border-t border-dashed border-edge"><span className="flex size-8 items-center justify-center rounded-full border border-line bg-surface text-accent-fg shadow-xs"><Icon name="arrow" /></span></div>
+          <div className="flex min-w-0 flex-col items-center gap-1"><Avatar name={me?.name || t('org.me')} large /><strong className="mt-1">{t('org.me')}</strong><span className="max-w-full truncate text-xs text-fg3">{device?.replace(/\.local$/, '')}</span></div>
+        </div>}
+      <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-4 border-b border-line px-5 py-5 text-xs [&_dt]:text-fg3 [&_dd]:flex [&_dd]:min-w-0 [&_dd]:items-center [&_dd]:gap-1.5 [&_dd]:break-all [&_dd]:text-[13px]">
+        <dt>{t('desk.project')}</dt><dd><ProjectIcon id={incoming.projectId} />{project}</dd>
+        {incoming.projectId && <><dt>{t('desk.mode')}</dt><dd className={direct ? 'font-semibold' : ''}><Icon name={direct ? 'folder' : 'branch'} size={14} />{t(direct ? 'inbox.incomingInPlace' : 'desk.worktree')}{!direct && incoming.baseBranch && ` · ${incoming.baseBranch}`}</dd></>}
+        <dt>{t('desk.agent')}</dt><dd><Icon name="spark" size={15} />{agent}</dd>
+        <dt>{t('desk.visibility')}</dt><dd><Icon name="people" size={14} />{t('desk.members', { name: org?.name ?? '' })}</dd>
+      </dl>
+      <div className="flex flex-col gap-3.5 px-5 py-4">
+        <p className="m-0 text-xs leading-[22px] text-fg2">{t('desk.acceptNote', { name: sender, agent })}</p>
+        {rejecting && <input type="text" autoFocus aria-label={t('inbox.rejectReason')} placeholder={t('inbox.rejectReason')} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} className="h-[var(--ctrl-h)] rounded-ctrl border border-edge bg-field px-2.5 text-fg" />}
+        {error && <span role="alert" className="text-xs text-red">{error}</span>}
+        <div className="flex flex-wrap justify-end gap-2">
+          {rejecting ? <><Button kind="ghost" disabled={busy} onClick={() => setRejecting(false)}>{t('common.cancel')}</Button>
+            <Button kind="danger" disabled={busy} onClick={() => void answer(false)}>{t('inbox.reject')}</Button></> : <>
+            <Button disabled={busy} onClick={() => setRejecting(true)}>{t('inbox.reject')}</Button>
+            <Button kind="amber" disabled={busy} onClick={() => void answer(true)}><Icon name="check" size={14} />{t('desk.receive')}</Button></>}
         </div>
-        {rejecting && <input type="text" autoFocus aria-label={t('inbox.rejectReason')} placeholder={t('inbox.rejectReason')} value={reason} maxLength={200} onChange={(e) => setReason(e.target.value)} className="h-[var(--ctrl-h)] rounded-ctrl border border-line bg-field px-2.5 text-fg outline-0" />}
-        <div className="flex flex-wrap items-center gap-2">
-          {rejecting ? (
-            <>
-              <Button kind="danger" disabled={busy} onClick={() => void answer(false)}>{t('inbox.reject')}</Button>
-              <Button kind="ghost" disabled={busy} onClick={() => setRejecting(false)}>{t('common.cancel')}</Button>
-            </>
-          ) : (
-            <>
-              <Button kind="primary" disabled={busy} onClick={() => void answer(true)}>{t('inbox.accept')}</Button>
-              <Button kind="ghost" disabled={busy} onClick={() => setRejecting(true)}>{t('inbox.reject')}</Button>
-            </>
-          )}
-        </div>
-        {error && <span role="alert" className="text-[length:var(--fs2)] text-red">{error}</span>}
       </div>
     </article>
   );
+  if (batch) return card;
+  return <>
+    <Header left={<>{solo && <IconButton icon="left" label={t('desk.backList')} onClick={() => useStore.getState().open({ name: 'board' })} />}<ProjectIcon id={incoming.projectId} /><strong className="truncate text-fg2">{project}</strong>{!!number && <span className="text-fg3">/　#{number}</span>}</>} />
+    <div className="min-h-0 flex-1 overflow-auto px-[var(--chat-pad)] py-5">
+      <div className="mx-auto max-w-[710px]">
+        <h1 className="break-words text-xl font-semibold">{incoming.title}</h1>
+        <div className="mb-6 mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-fg3"><span className="flex items-center gap-1 text-amber"><Icon name="inbox" size={14} />{t('desk.receiving')}</span> · {t('desk.by', { name: sender })} · {formatAgo(now - incoming.at)}</div>
+        {card}
+      </div>
+    </div>
+  </>;
 }
 
 function Card({ urgent, chip, tone, task, at, now, children, actions }: {
@@ -141,6 +149,7 @@ function ApprovalCard({ task, item, at, now, first }: { task: Task; item: ItemOf
     setBusy(false);
     if (!r.ok) setError(r.message);
   };
+  useApprovalShortcut(first && !denying && !busy, task.id, item.id, () => void answer('approve'));
   return (
     <Card
       urgent
@@ -158,7 +167,7 @@ function ApprovalCard({ task, item, at, now, first }: { task: Task; item: ItemOf
         ) : (
           <>
             {/* 最上面那一件可以用 ⌘↩ 直接批准 */}
-            <Button kind="primary" hint={first ? keyHint('enter') : undefined} disabled={busy} onClick={() => void answer('approve')}>{t('approval.approve')}</Button>
+            <Button kind="primary" data-approve={item.id} hint={first ? keyHint('enter') : undefined} disabled={busy} onClick={() => void answer('approve')}>{t('approval.approve')}</Button>
             {item.always && <Button disabled={busy} onClick={() => void answer('approve', { always: true })}>{t('approval.always', { what: item.always })}</Button>}
             <Button kind="ghost" disabled={busy} onClick={() => setDenying(true)}>{t('approval.denyWithNote')}</Button>
             <OpenTask task={task} />
@@ -279,7 +288,7 @@ export function InboxPage() {
   const entries = useInbox();
   const now = useMinuteTick();
   const oldest = entries.length ? Math.min(...entries.map((e) => e.at)) : 0;
-  const firstApproval = entries.find((e) => e.kind === 'pending' && e.pending.item.kind === 'approval');
+  const firstApproval = entries.find((e) => e.kind === 'pending' && isPendingApproval(e.pending.item));
   return (
     <>
       <Header
@@ -290,21 +299,11 @@ export function InboxPage() {
           </>
         }
       />
-      <div
-        className="min-h-0 flex-1 overflow-y-auto"
-        tabIndex={-1}
-        onKeyDown={(e) => {
-          // ⌘↩ 批准最上面那一件
-          if (e.key !== 'Enter' || !(e.metaKey || e.ctrlKey) || firstApproval?.kind !== 'pending') return;
-          if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return;
-          const item = firstApproval.pending.item;
-          void (async () => (await hostFor(firstApproval.task.id)).command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'approve' }))();
-        }}
-      >
+      <div className="min-h-0 flex-1 overflow-y-auto">
         <div className={`mx-auto flex w-full max-w-[820px] flex-col gap-3 pb-6 pt-4 ${isMac ? 'px-5' : 'px-5'}`}>
           {!entries.length && <Empty>{t('inbox.empty')}</Empty>}
           {entries.map((e) => {
-            if (e.kind === 'incoming') return <IncomingCard key={`i:${e.incoming.taskId}`} incoming={e.incoming} now={now} />;
+            if (e.kind === 'incoming') return <IncomingDetail batch key={`i:${e.incoming.taskId}`} incoming={e.incoming} now={now} />;
             if (e.kind === 'review') return <ReviewCard key={`r:${e.task.id}`} task={e.task} at={e.at} now={now} />;
             if (e.kind === 'stopped') return <StoppedCard key={`s:${e.task.id}`} task={e.task} at={e.at} now={now} />;
             const item = e.pending.item;

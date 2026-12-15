@@ -1,28 +1,16 @@
 import type { Item, Task, TaskStatus } from '@amotask/protocol';
 import { host, isMac } from './host';
-import { formatAgo, formatElapsed, t } from './i18n';
-import { remember } from './prefs';
-import { Header } from './Shell';
-import { deviceLabel, hostFor, neverStarted, remoteDeviceOf, resumeTask, retryTask, useBoardTasks, useCanOperate, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
+import { formatElapsed, t } from './i18n';
+import { Reveal, SearchBox, useCompact, useRail } from './Shell';
+import { IncomingDetail } from './Inbox';
+import { TaskPage } from './TaskPage';
+import { WorkbenchPane } from './WorkbenchPane';
+import { columns, emptyFilters, groups, inInbox, matchesFilters, matchesQuery, sortRows, visibleIn, type Filters, type Group, type Row } from './workbench';
+import { deviceLabel, hostFor, neverStarted, remoteDeviceOf, resumeTask, retryTask, useEntries, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
-import { Button, Empty, Icon, Popup, StatusLine, useMinuteTick } from './ui';
+import { Avatar, Button, Dialog, Empty, Icon, IconButton, Popup, ProjectIcon, STATUS, useMinuteTick, type IconName } from './ui';
 
-// 看板：四列（待办、进行中、待审阅、完成）照设计稿的 board.mjs。卡片按用户的要求重做过两轮（D30、D35），现在是三行：
-// 任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
-// 等我处理的审批和提问在卡片底下用琥珀色标出来，可以直接批准、拒绝或选答案。
-// 顶上只有一行：「看板」「列表」两个页签，右边是设备筛选和搜索。按项目筛选在侧栏里点。
-// 出错停下的任务不算结束（D36）：没开始成的留在待办，做到一半断了的留在进行中，卡片上直接能重试或接着做。
-// 「完成」那一列只放人亲手结束的：完成的和已取消的。
-
-// statuses 的先后就是这一列里从上到下的顺序：要人处理的（等你、出错停下）排在最前面。
-// failed 在两列里都有：没开始成的算待办，做到一半断了的算进行中（见 neverStarted）
-const COLUMNS: { name: 'board.todo' | 'board.doing' | 'board.review' | 'board.done'; statuses: TaskStatus[] }[] = [
-  { name: 'board.todo', statuses: ['failed', 'backlog', 'queued'] },
-  { name: 'board.doing', statuses: ['needs_input', 'failed', 'preparing', 'running'] },
-  { name: 'board.review', statuses: ['in_review', 'finishing'] },
-  { name: 'board.done', statuses: ['done', 'cancelled'] },
-];
-
+// 列表按人当前要处理的事分组；看板仍按任务实际走到的阶段分列（D36）。
 // 等人处理的那件事用一句话说出来：要批准的操作，或者要回答的问题
 export function pendingText(p: Pending): string {
   if (p.item.kind === 'approval') return `${p.item.title} ${p.item.command}`.trim();
@@ -31,13 +19,13 @@ export function pendingText(p: Pending): string {
 }
 
 // 卡片和列表共用：任务的项目、agent、主人、分支，进度那一行写什么，轮到我处理的是哪一件
-function useCardInfo(task: Task, now: number) {
+function useCardInfo(task: Task, now: number, waiting: boolean) {
   // 项目被移除了的任务还记着项目编号，写明「项目已移除」，不和没选项目的混在一起
   const localProject = useStore((s) => (task.projectId ? (s.projects[task.projectId]?.name ?? t('card.projectRemoved')) : undefined));
   const localAgent = useStore((s) => s.agents.find((a) => a.id === task.agent)?.label ?? task.agent);
   const localWorkspace = useStore((s) => s.workspaces[task.id]);
   // 轮到我处理的审批或提问（别的设备上的任务，只有我能答的才在这里面）
-  const pending = useStore((s) => s.pending.find((p) => p.taskId === task.id));
+  const pending = useStore((s) => waiting ? s.pending.find((p) => p.taskId === task.id) : undefined);
   const stats = useStore((s) => s.stats[task.id]);
   // 别的设备上的任务：项目、agent、分支都是那台设备上的，从组织任务板上那一条里取
   const remote = useRemote(task.id);
@@ -47,7 +35,7 @@ function useCardInfo(task: Task, now: number) {
   const workspace = remote ? (remote.workspace ?? undefined) : localWorkspace;
   // 主人：任务在谁的设备上（在组织里才写）。本机的任务是我；别人派来的写明是谁派的
   const owner = useStore((s) => {
-    if (!s.org?.org) return null;
+    if (!s.org?.org || !s.orgTasks[task.id]) return null;
     const o = s.orgTasks[task.id];
     const deviceId = remoteDeviceOf(s, task.id);
     const d = deviceId ? s.org.devices.find((x) => x.id === deviceId) : undefined;
@@ -65,7 +53,6 @@ function useCardInfo(task: Task, now: number) {
   // 还没送到那台设备：卡片上写它卡在哪一步
   const undelivered = remote && remote.delivery !== 'delivered' ? (remote.delivery === 'rejected' ? t('delivery.rejected') : t(`delivery.${remote.delivery}`, { device: deviceName })) : undefined;
   const branch = workspace && (workspace.status === 'active' || workspace.status === 'kept' || workspace.status === 'pr') ? workspace.branch : null;
-  const inPlace = workspace?.mode === 'in_place' && workspace.status === 'active';
   // 正在干活的任务现在在做什么：会话里最新的那一步（界面收到过这个任务的会话内容时才知道）
   const doing = useStore((s) => {
     if (task.status !== 'running') return '';
@@ -90,7 +77,7 @@ function useCardInfo(task: Task, now: number) {
       case 'needs_input': {
         const kind = pending?.item.kind ?? remote?.waiting;
         // 等的不是我（别人设备上的任务，轮不到我答）：写在等人，不写「等你」
-        if (!pending && remote) return t(kind === 'question' ? 'card.waitingOtherAnswer' : 'card.waitingOtherApproval');
+        if (!pending) return t(kind === 'question' ? 'card.waitingOtherAnswer' : 'card.waitingOtherApproval');
         return kind === 'question' ? t('card.waitingAnswer') : t('card.waitingApproval');
       }
       case 'in_review':
@@ -112,7 +99,7 @@ function useCardInfo(task: Task, now: number) {
         return undefined;
     }
   })();
-  return { project, agent, workspace, pending, branch, inPlace, status, owner, ownerIsJustMe, never };
+  return { project, agent, workspace, pending, branch, status, owner, ownerIsJustMe, never };
 }
 
 // 主人：名字前面一个圆的首字
@@ -131,7 +118,7 @@ const openTask = (task: Task) => useStore.getState().open({ name: 'task', taskId
 
 // 等我处理的那一件，直接在卡片上答：审批是批准或拒绝；只有一个单选问题的提问，选项就是按钮。
 // 别的情况（好几个问题、多选、想自己写、拒绝时想说明原因）打开任务去答。点这一块不会打开任务
-function Todo({ task, pending, compact }: { task: Task; pending: Pending; compact?: boolean }) {
+function Todo({ task, pending }: { task: Task; pending: Pending }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const item = pending.item;
@@ -145,22 +132,22 @@ function Todo({ task, pending, compact }: { task: Task; pending: Pending; compac
   const q = item.kind === 'question' ? item.questions[0] : undefined;
   const simple = item.kind === 'question' && item.questions.length === 1 && !!q && !q.multiSelect && q.options.length > 0;
   return (
-    <div role="group" aria-label={t('card.todo')} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className={`flex cursor-default flex-col gap-2 text-[length:var(--fs2)] ${compact ? '' : '-mx-3 -mb-3 mt-0.5 rounded-b-[calc(var(--radius-card)-1px)] border-t border-amber-line bg-amber-soft px-3 py-2.5'}`}>
+    <div role="group" aria-label={t('card.todo')} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="flex cursor-default flex-col gap-2 text-[length:var(--fs2)] -mx-1.5 -mb-1.5 mt-1.5 rounded-ctrl border border-amber-line bg-amber-soft px-2 py-2.5">
       {item.kind === 'approval' ? (
         <>
-          {!compact && <span className="text-amber">{item.title}</span>}
-          <span className={`break-all font-mono text-[11.5px] leading-[16px] text-fg ${compact ? 'line-clamp-1' : 'line-clamp-3'}`}>{item.command || item.title}</span>
-          <span className="flex flex-wrap items-center gap-1.5">
-            <Button small kind="primary" disabled={busy} onClick={() => void run((h) => h.command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'approve' }))}>{t('approval.approve')}</Button>
+          <span className="text-amber">{item.title}</span>
+          <span className="break-all font-mono text-[11.5px] leading-[16px] text-fg line-clamp-3">{item.command || item.title}</span>
+          <span className="flex flex-row-reverse flex-wrap items-center gap-1.5">
+            <Button small kind="amber" disabled={busy} onClick={() => void run((h) => h.command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'approve' }))}>{t('approval.approve')}</Button>
             <Button small disabled={busy} onClick={() => void run((h) => h.command('approval.respond', { sessionId: item.sessionId, itemId: item.id, decision: 'deny' }))}>{t('approval.deny')}</Button>
           </span>
         </>
       ) : (
         <>
-          <span className={`text-fg ${compact ? 'line-clamp-1' : 'line-clamp-3'}`}>{q?.question}</span>
-          <span className="flex flex-wrap items-center gap-1.5">
+          <span className="text-fg line-clamp-3">{q?.question}</span>
+          <span className="flex flex-col gap-1.5">
             {simple && q!.options.map((o) => (
-              <Button key={o.label} small disabled={busy} title={o.description} className="max-w-full" onClick={() => void run((h) => h.command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers: [{ id: q!.id, values: [o.label] }] }))}>
+              <Button key={o.label} small disabled={busy} title={o.description} className="max-w-full justify-start" onClick={() => void run((h) => h.command('question.answer', { sessionId: item.sessionId, itemId: item.id, answers: [{ id: q!.id, values: [o.label] }] }))}>
                 <span className="min-w-0 truncate">{o.label}</span>
               </Button>
             ))}
@@ -175,7 +162,7 @@ function Todo({ task, pending, compact }: { task: Task; pending: Pending; compac
 
 // 出错停下的任务，卡片上直接给出路（D36）：没开始成的「重试」（用上次写的需求再开始一次），做到一半断了的「接着做」。
 // 放弃会删掉 worktree 和里面的改动，要先看清后果再确认：点了打开任务，在那里弹确认框。点这一块不会打开任务
-function Stopped({ task, never, compact }: { task: Task; never: boolean; compact?: boolean }) {
+function Stopped({ task, never }: { task: Task; never: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const go = async () => {
@@ -185,7 +172,7 @@ function Stopped({ task, never, compact }: { task: Task; never: boolean; compact
     setError(r.ok ? null : r.message);
   };
   return (
-    <div role="group" aria-label={t('card.stoppedActions')} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className={`flex cursor-default flex-col gap-1.5 text-[length:var(--fs2)] ${compact ? '' : 'mt-0.5'}`}>
+    <div role="group" aria-label={t('card.stoppedActions')} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()} className="flex cursor-default flex-col gap-1.5 text-[length:var(--fs2)] mt-0.5">
       <span className="flex flex-wrap items-center gap-1.5">
         <Button small kind="primary" disabled={busy} onClick={() => void go()}>{busy ? t('common.working') : t(never ? 'card.retry' : 'card.resume')}</Button>
         <Button small disabled={busy} onClick={() => useStore.getState().open({ name: 'task', taskId: task.id, ask: 'cancel' })}>{t('card.giveUp')}</Button>
@@ -206,12 +193,11 @@ function Hit({ text }: { text?: string }) {
   return text ? <span className="line-clamp-2 text-[length:var(--fs2)] text-fg3">{t('board.hitInSession', { text })}</span> : null;
 }
 
-// 卡片三行：任务名字；进度（走到哪了、为什么停在这）；一行小字写项目、agent、在哪里干活，主人不是我自己时写在这行末尾。
+// 项目和分支各留一行，避免长分支挤掉设备主人或助手。
 // 等我处理的那一件在最底下，可以直接答
-function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, status, owner, ownerIsJustMe, branch, workspace, never } = useCardInfo(task, now);
+function Card({ task, row, now, hit }: { task: Task; row: Row; now: number; hit?: string }) {
+  const { project, agent, pending, status, owner, ownerIsJustMe, branch, workspace, never } = useCardInfo(task, now, row.group === 'waiting');
   const waiting = task.status === 'needs_input' && !!pending;
-  const canOperate = useCanOperate(task.id);
   // 在哪里干活：用 worktree 的写分支名（有分支名就说明是 worktree）；直接在项目目录里的写明，后面是开始时所在的分支。
   // 没选项目的、还没建出分支的不写
   const mode = task.projectId ? (workspace?.mode ?? task.workspaceMode) : null;
@@ -229,102 +215,133 @@ function Card({ task, now, hit }: { task: Task; now: number; hit?: string }) {
           openTask(task);
         }
       }}
-      className={`flex cursor-pointer flex-col gap-1.5 rounded-card border bg-surface p-3 text-left hover:border-fg3/50 ${waiting ? 'border-amber-line' : 'border-line'}`}
+      className="flex cursor-pointer flex-col gap-1 rounded-card border border-line bg-surface p-3 text-left shadow-xs hover:border-accent-fg/50"
     >
       <span className={`line-clamp-2 font-semibold leading-[19px] ${over ? 'text-fg2' : ''}`}>{task.title}</span>
-      <span className="flex min-w-0 text-[length:var(--fs2)]"><StatusLine status={task.status}>{status}</StatusLine></span>
-      <span className="flex min-w-0 items-center gap-2 text-[length:var(--fs2)] text-fg3">
-        <span className="min-w-0 flex-1 truncate" title={ref ?? undefined}>
-          {[project ?? t('card.noProject'), agent].filter(Boolean).join(' · ')}
-          {mode === 'in_place' && ` · ${t('card.inPlace')}`}
-          {ref && <> · <span className="font-mono text-[11.5px]">{ref}</span></>}
-        </span>
+      <span className={`mt-0.5 flex items-center gap-1.5 text-xs ${waiting ? 'text-amber' : task.status === 'failed' ? 'text-red' : 'text-fg2'}`}>
+        {waiting && <Icon name={pending.item.kind === 'question' ? 'question' : 'shield'} size={14} />}
+        <span className="truncate">{status ?? t(STATUS[task.status].label)}</span>
+      </span>
+      <span className="mt-1 flex min-w-0 items-center gap-1.5 text-[length:var(--fs3)] leading-4 text-fg3">
+        <ProjectIcon id={task.projectId} size={13} /><span className="min-w-0 flex-1 truncate">{project ?? t('card.noProject')} · {agent}</span>
         {!ownerIsJustMe && <Owner owner={owner} className="max-w-[55%] shrink-0" />}
       </span>
+      {mode && !over && <span className="flex min-w-0 items-center gap-1.5 text-[length:var(--fs3)] leading-4 text-fg3" title={ref ?? undefined}>
+        <Icon name={mode === 'worktree' ? 'branch' : 'folder'} size={13} />
+        <span className="truncate">{mode === 'worktree' ? 'worktree' : t('desk.inPlace')}{ref && ` · ${ref}`}</span>
+      </span>}
       <Hit text={hit} />
       {waiting && <Todo task={task} pending={pending!} />}
-      {task.status === 'failed' && canOperate && <Stopped task={task} never={never} />}
+      {task.status === 'failed' && row.actionable && <Stopped task={task} never={never} />}
     </div>
   );
 }
 
-// 列表视图：一行一个任务，等你的排在最前面
-const ORDER: TaskStatus[] = ['needs_input', 'failed', 'running', 'preparing', 'queued', 'in_review', 'finishing', 'backlog', 'failed', 'done', 'cancelled'];
-function Row({ task, now, hit }: { task: Task; now: number; hit?: string }) {
-  const { project, agent, pending, branch, inPlace, status, owner, never } = useCardInfo(task, now);
-  const waiting = task.status === 'needs_input' && !!pending;
-  const canOperate = useCanOperate(task.id);
-  return (
-    <tr onClick={() => openTask(task)} className="cursor-pointer hover:bg-sel/40">
-      <td className="relative border-b border-line py-2 pl-3 pr-2.5 align-middle">
-        {waiting && <span aria-hidden="true" className="absolute inset-y-1.5 left-0 w-[3px] rounded-[2px] bg-amber" />}
-        <button type="button" onClick={(e) => { e.stopPropagation(); openTask(task); }} className="block max-w-full truncate text-left font-semibold">{task.title}</button>
-        <span className="mt-0.5 flex min-w-0 items-center gap-[5px] text-[length:var(--fs2)] text-fg3"><Icon name="folder" size={12} /><span className="truncate">{project ?? t('card.noProject')}</span></span>
-        <Hit text={hit} />
-      </td>
-      <td className="border-b border-line px-2.5 py-2 align-middle"><Owner owner={owner} /></td>
-      <td className="border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)]">
-        <span className="flex min-w-0"><StatusLine status={task.status}>{status}</StatusLine></span>
-        {waiting && <div className="mt-1.5"><Todo task={task} pending={pending!} compact /></div>}
-        {task.status === 'failed' && canOperate && <div className="mt-1.5"><Stopped task={task} never={never} compact /></div>}
-      </td>
-      <td className="border-b border-line px-2.5 py-2 align-middle text-fg3">
-        {(branch || inPlace) && <span className={`block truncate ${branch ? 'font-mono text-[11.5px]' : 'text-[length:var(--fs2)]'}`}>{branch ?? t('card.inPlace')}</span>}
-      </td>
-      <td className="whitespace-nowrap border-b border-line px-2.5 py-2 align-middle text-[length:var(--fs2)] text-fg2">{agent}</td>
-      <td className="whitespace-nowrap border-b border-line py-2 pl-2.5 pr-3 text-right align-middle text-[length:var(--fs2)] text-fg3">{formatAgo(now - task.updatedAt)}</td>
-    </tr>
-  );
+const groupLabel = (g: Group) => t(g === 'waiting' ? 'desk.waiting' : `board.${g}`);
+const mark: Record<Group, [IconName, string]> = {
+  waiting: ['inbox', 'text-amber'], doing: ['progress', 'text-accent-fg'], review: ['eye', 'text-review'],
+  todo: ['todo', 'text-fg3'], done: ['complete', 'text-green'],
+};
+function Mark({ group, status, question, delayed }: { group: Group; status?: TaskStatus; question?: boolean; delayed?: boolean }) {
+  const [icon, color] = mark[group];
+  const name = status === 'failed' ? 'info' : status === 'cancelled' ? 'x' : status === 'needs_input' ? (question ? 'question' : 'shield') : delayed ? 'clock' : icon;
+  return <span className={`inline-flex shrink-0 ${status === 'failed' ? 'text-red' : status === 'cancelled' || (status === 'needs_input' && group !== 'waiting') ? 'text-fg3' : color}`}><Icon name={name} size={15} /></span>;
 }
 
-function ListView({ tasks, now, empty, hits }: { tasks: Task[]; now: number; empty: string; hits: Record<string, string> }) {
-  const list = [...tasks].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || b.updatedAt - a.updatedAt);
-  if (!list.length) return <Empty>{empty}</Empty>;
-  const th = (text: string, cls = '') => <th scope="col" className={`border-b border-line px-2.5 py-2 text-left text-[length:var(--fs2)] font-semibold text-fg3 ${cls}`}>{text}</th>;
-  return (
-    <div className="overflow-x-auto rounded-card border border-line bg-surface">
-      <table className="w-full min-w-[720px] table-fixed border-separate border-spacing-0 [&_tbody_tr:last-child_td]:border-b-0">
-        <colgroup><col className="w-[28%]" /><col className="w-[13%]" /><col className="w-[27%]" /><col className="w-[14%]" /><col className="w-[9%]" /><col className="w-[9%]" /></colgroup>
-        <thead><tr>{th(t('list.task'), 'pl-3')}{th(t('org.colOwner'))}{th(t('list.status'))}{th(t('list.branch'))}{th('Agent')}{th(t('list.updated'), 'pr-3 text-right')}</tr></thead>
-        <tbody>{list.map((x) => <Row key={x.id} task={x} now={now} hit={hits[x.id]} />)}</tbody>
-      </table>
-    </div>
-  );
-}
-
-const isOver = (x: Task) => x.status === 'done' || x.status === 'cancelled';
-async function archiveAll(tasks: Task[]) {
-  for (const x of tasks) await (await hostFor(x.id)).command('task.archive', { taskId: x.id });
-}
-
-export function BoardPage() {
-  // 本机的任务，加上别的设备上的组织任务
-  const tasks = useBoardTasks();
-  const local = useStore((s) => s.tasks);
-  const orgTasks = useStore((s) => s.orgTasks);
+// 组织任务先写和我协作的人；本机上的个人任务只写项目。
+function RowMeta({ row }: { row: Row }) {
   const org = useStore((s) => s.org);
-  const deviceFilter = useStore((s) => s.deviceFilter);
-  const setDeviceFilter = useStore((s) => s.setDeviceFilter);
-  const onDevice = (x: Task) => !deviceFilter || (deviceFilter === 'local' ? !!local[x.id] : !local[x.id] && orgTasks[x.id]?.deviceId === deviceFilter);
-  const projects = useStore((s) => s.projects);
-  const workspaces = useStore((s) => s.workspaces);
-  const archived = useStore((s) => s.archived);
-  // 出错停下的任务放哪一列：没开始成的在待办，做到一半断了的在进行中
-  const never = (x: Task) => neverStarted({ workspaces, orgTasks, tasks: local, archived, org }, x);
-  const query = useStore((s) => s.query);
-  const setQuery = useStore((s) => s.setQuery);
-  const projectFilter = useStore((s) => s.projectFilter);
-  const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
-  const now = useMinuteTick();
-  // 看板还是列表，记在这台设备上
-  const [mode, setMode] = useState<'board' | 'list'>(() => (remember.get('boardView') === 'list' ? 'list' : 'board'));
-  const chooseMode = (m: 'board' | 'list') => {
-    setMode(m);
-    remember.set('boardView', m);
-  };
+  const d = useDevice(row.orgTask?.deviceId);
+  const project = useStore((s) => row.projectId ? s.projects[row.projectId]?.name : undefined);
+  const from = row.incoming?.from.name ?? org?.members.find((m) => m.id === row.orgTask?.createdBy)?.name;
+  const name = row.local ? from : org?.members.find((m) => m.id === d?.memberId)?.name;
+  if (!row.shared || !name) return <span className="max-w-[48%] truncate">{row.orgTask?.projectName || project || (row.projectId ? t('card.projectRemoved') : t('card.noProject'))}</span>;
+  return <><Avatar name={name} /><span className="max-w-[52%] truncate">{row.local ? t('desk.from', { name }) : [name, d?.name].filter(Boolean).join(' · ')}</span></>;
+}
 
-  // 搜索：标题、需求、项目名、分支里有这几个字就算；「#12」找编号；会话里说过的话向 Host 查（停手 0.25 秒再查）
-  const q = query.trim().toLowerCase();
+type RowProps = { row: Row; selected: boolean; now: number; hit?: string };
+function QueueRow({ row, selected, now, hit, progress, question }: RowProps & { progress: string; question?: boolean }) {
+  return (
+    <button type="button" data-task-row={row.id} aria-pressed={selected} title={`${row.title} · ${progress}`} onClick={() => useStore.getState().open({ name: 'task', taskId: row.id })}
+      className={`flex min-h-[60px] w-full items-start gap-2.5 rounded-ctrl border px-2.5 py-2 text-left ${selected ? 'border-selected bg-accent-soft' : 'border-transparent hover:bg-sel/50'}`}>
+      <span className="mt-[3px] flex"><Mark group={row.group} status={row.task?.status} question={question} delayed={!!row.orgTask && !row.incoming && row.orgTask.delivery !== 'delivered'} /></span>
+      <span className="flex min-w-0 flex-1 flex-col gap-1">
+        <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate font-semibold">{row.title}</span><span className="shrink-0 text-[length:var(--fs3)] leading-4 text-fg3">{formatElapsed(now - row.at)}</span></span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[length:var(--fs3)] leading-4 text-fg3"><RowMeta row={row} />·<span className={`min-w-0 truncate ${row.task?.status === 'failed' ? 'text-red' : row.group === 'waiting' ? 'text-amber' : ''}`}>{progress}</span></span>
+        <Hit text={hit} />
+      </span>
+    </button>
+  );
+}
+function TaskRow({ task, ...props }: RowProps & { task: Task }) {
+  const { status, pending } = useCardInfo(task, props.now, props.row.group === 'waiting');
+  const stats = useStore((s) => s.stats[task.id]);
+  const progress = task.status === 'backlog' && (!props.row.orgTask || props.row.orgTask.delivery === 'delivered') ? t('desk.todo')
+    : task.status === 'in_review' && stats ? t('desk.changed', { n: stats.files }) : status ?? t(STATUS[task.status].label);
+  return <QueueRow {...props} progress={progress} question={(pending?.item.kind ?? props.row.orgTask?.waiting) === 'question'} />;
+}
+
+function FilterDialog({ rows, filters, team, apply, close }: { rows: Row[]; filters: Filters; team: boolean; apply(f: Filters): void; close(): void }) {
+  const [draft, setDraft] = useState(filters);
+  const org = useStore((s) => s.org);
+  const localAgents = useStore((s) => s.agents);
+  const agents = [...localAgents, ...(org?.devices.flatMap((d) => d.agents) ?? [])];
+  const agentIds = [...new Set(rows.map((r) => r.task?.agent ?? r.incoming?.agent).filter((id): id is string => !!id))];
+  const field = (key: keyof Filters, label: string, options: { value: string; label: string }[]) => (
+    <div className="flex min-w-0 flex-col gap-1.5"><span className="text-xs font-semibold text-fg2">{label}</span>
+      <Popup block label={label} value={draft[key]} onChange={(v) => setDraft({ ...draft, [key]: v })} options={[{ value: '', label: t('desk.any') }, ...options]} />
+    </div>
+  );
+  return <Dialog id="filter-title" width={432} title={t('desk.filters')} onClose={close} head={<IconButton icon="x" label={t('desk.close')} onClick={close} />}
+    footer={<><Button kind="ghost" onClick={() => apply(emptyFilters)}>{t('desk.clear')}</Button><span className="flex-1" /><Button kind="primary" onClick={() => apply(draft)}>{t('desk.apply')}</Button></>}>
+    <div className="grid grid-cols-2 gap-3">
+      {field('status', t('desk.status'), groups.map((g) => ({ value: g, label: groupLabel(g) })))}
+      {field('agent', t('desk.agentLabel'), agentIds.map((id) => ({ value: id, label: agents.find((a) => a.id === id)?.label ?? id })))}
+      {team && field('member', t('desk.member'), (org?.members ?? []).map((m) => ({ value: m.id, label: m.name })))}
+      {team && field('device', t('desk.device'), (org?.devices ?? []).map((d) => ({ value: d.id === org?.me?.deviceId ? 'local' : d.id, label: deviceLabel(org, d) })))}
+    </div>
+  </Dialog>;
+}
+
+function Kanban({ rows, now, hits }: { rows: Row[]; now: number; hits: Record<string, string> }) {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const over = rows.filter((x) => x.column === 'done' && x.actionable);
+  const archive = async () => {
+    setError('');
+    setBusy(true);
+    for (const x of over) {
+      const r = await (await hostFor(x.id)).command('task.archive', { taskId: x.id });
+      if (!r.ok) { setError(r.message); break; }
+    }
+    setBusy(false);
+  };
+  return <div className="min-h-0 flex-1 overflow-auto">
+    <div className="grid min-w-[876px] grid-cols-4 gap-3.5 px-[18px] pb-5 pt-3.5">
+      {columns.map((col) => {
+        const list = rows.filter((r) => r.column === col).sort((a, b) => Number(b.group === 'waiting') - Number(a.group === 'waiting'));
+        return <section key={col} aria-label={groupLabel(col)} className="flex min-w-0 flex-col gap-3">
+          <div className="flex h-6 items-center gap-2 px-0.5 text-xs">
+            <Mark group={col} /><h2 className="font-semibold">{groupLabel(col)}</h2><span className="flex-1 text-fg3">{list.length}</span>
+            {col === 'todo' && <IconButton icon="plus" label={t('board.addTodo')} onClick={() => useStore.getState().setNewTaskOpen(true)} />}
+            {col === 'done' && over.length > 0 && <button type="button" disabled={busy} title={t('board.archiveAllHint')} onClick={() => void archive()} className="text-[11px] text-fg3 hover:text-fg">{t(over.length === list.length ? 'board.archiveAll' : 'desk.archive')}</button>}
+          </div>
+          {col === 'done' && error && <span role="alert" className="text-red">{error}</span>}
+          {!list.length && <Empty>{t('board.empty')}</Empty>}
+          {list.map((x) => x.task ? <Card key={x.id} row={x} task={x.task} now={now} hit={hits[x.id]} /> : (
+            <button type="button" key={x.id} className="flex flex-col items-start gap-1.5 rounded-card border border-line bg-surface p-3 text-left shadow-xs hover:border-accent-fg" onClick={() => useStore.getState().open({ name: 'task', taskId: x.id })}>
+              <span className="line-clamp-2 font-semibold">{x.title}</span><span className="flex items-center gap-1.5 text-xs text-amber"><Mark group="waiting" />{t('desk.receiving')}</span>
+              <span className="text-xs text-fg3">{t('desk.by', { name: x.incoming.from.name })}</span>
+            </button>
+          ))}
+        </section>;
+      })}
+    </div>
+  </div>;
+}
+
+// 标题、编号、需求、项目和分支直接查；本机会话停手 250ms 后再查，晚到的结果不能串到下一次搜索。
+function useSearchHits(q: string) {
   const [session, setSession] = useState<{ q: string; hits: Record<string, string> }>({ q: '', hits: {} });
   useEffect(() => {
     if (!q || /^#\d+$/.test(q)) return;
@@ -333,83 +350,125 @@ export function BoardPage() {
       const r = await (await host()).query('session.search', { text: q.slice(0, 200) }).then((x) => x.data, () => []);
       if (live) setSession({ q, hits: Object.fromEntries(r.map((h) => [h.taskId, around(h.text, q)])) });
     }, 250);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
+    return () => { live = false; clearTimeout(timer); };
   }, [q]);
-  const hits = q && session.q === q ? session.hits : {};
-  const matches = (x: Task) =>
-    /^#\d+$/.test(q) ? x.number === Number(q.slice(1)) : [x.title, x.need, x.projectId ? (projects[x.projectId]?.name ?? orgTasks[x.id]?.projectName) : '', workspaces[x.id]?.branch].some((v) => v?.toLowerCase().includes(q));
-  const all = tasks
-    .filter(onDevice)
-    .filter((x) => !projectFilter || x.projectId === projectFilter)
-    .filter((x) => !q || matches(x) || x.id in hits)
-    .sort((a, b) => b.createdAt - a.createdAt);
-  // 只是会话里命中的才显示那句话；标题本身就命中的不用
-  const hitOf = (x: Task) => (q && !matches(x) ? hits[x.id] : undefined);
-  const deviceOptions = [{ value: '', label: t('board.allDevices') }, ...(org?.devices ?? []).map((d) => (d.id === org?.me?.deviceId ? { value: 'local', label: `${d.name}（${t('org.thisDevice')}）` } : { value: d.id, label: deviceLabel(org, d) }))];
-  const pad = isMac ? 'px-4' : 'px-5';
-  // 顶上的两个页签：当前这一页加粗、底下一道强调色的线
-  const tab = (key: 'board' | 'list', label: string) => (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={mode === key}
-      onClick={() => chooseMode(key)}
-      className={`no-drag relative inline-flex h-7 items-center whitespace-nowrap px-0.5 text-[15px] ${mode === key ? 'font-semibold text-fg' : 'text-fg3 hover:text-fg'}`}
-    >
-      {label}
-      {mode === key && <span aria-hidden="true" className="absolute inset-x-0 -bottom-1 h-0.5 rounded-full bg-accent-fg" />}
-    </button>
-  );
+  return q && session.q === q ? session.hits : {};
+}
 
+export function BoardPage() {
+  const all = useEntries();
+  const view = useStore((s) => s.view);
+  const area = useStore((s) => s.area);
+  const scope = useStore((s) => s.scope);
+  const layout = useStore((s) => s.layout);
+  const project = useStore((s) => s.projectFilter);
+  const device = useStore((s) => s.deviceFilter);
+  const projects = useStore((s) => s.projects);
+  const workspaces = useStore((s) => s.workspaces);
+  const org = useStore((s) => s.org);
+  const searchOpen = useStore((s) => s.searchOpen);
+  const query = useStore((s) => s.query);
+  const q = query.trim().toLowerCase();
+  const hits = useSearchHits(q);
+  const now = useMinuteTick();
+  const { hidden } = useRail();
+  const compact = useCompact(735);
+  const board = layout === 'board';
+  const narrow = useCompact(519);
+  const tight = narrow || (hidden && !board && !compact);
+  const [flat, setFlat] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [filters, setFilters] = useState(emptyFilters);
+  const [folded, setFolded] = useState<Partial<Record<Group, boolean>>>({});
+  useEffect(() => { setFilters(emptyFilters); setFolded({}); }, [area, project, org?.org?.id]);
+  const apply = (f: Filters) => {
+    setFilters(f);
+    useStore.getState().setDeviceFilter(f.device);
+    setFilterOpen(false);
+  };
+  const filtered = !!(device || filters.agent || filters.member || filters.status);
+  const team = !!org?.org && (!!q || !!project || area !== 'personal');
+  const inbox = !q && !project && area === 'inbox';
+  const matches = (r: Row) => matchesQuery(r, q, r.projectId ? projects[r.projectId]?.name : undefined, workspaces[r.id]?.branch);
+  const candidates = all.filter((r) => {
+    if (q) return matches(r) || !!hits[r.id];
+    if (project) return project === r.projectId;
+    if (area === 'inbox') return inInbox(r);
+    return visibleIn(r, area, scope);
+  });
+  const activeFilters = { ...filters, device };
+  const rows = sortRows(candidates.filter((r) => matchesFilters(r, activeFilters, org)), flat ? 'created' : inbox ? 'oldest' : 'recent');
+  const excerpts = Object.fromEntries(rows.filter((r) => hits[r.id] && !matches(r)).map((r) => [r.id, hits[r.id]!]));
+  const sections = groups.map((group) => ({ group, list: rows.filter((x) => x.group === group) })).filter((s) => s.list.length);
+  // 只在进入范围时自动选第一条。收到事件、分组变化或列表重排都不抢走正在看的对话。
+  const [preview, setPreview] = useState('');
+  const target = view.name === 'task' ? all.find((r) => r.id === view.taskId) : undefined;
+  const solo = board || compact || (!!target && !rows.includes(target));
+  const selected = target ?? (solo ? undefined : rows.find((r) => r.id === preview) ?? (flat ? rows[0] : sections[0]?.list[0]));
+  useEffect(() => { setPreview(selected?.id ?? ''); }, [selected?.id]);
+  const add = () => useStore.getState().setNewTaskOpen(true);
+  const row = (r: Row) => r.task
+    ? <TaskRow key={r.id} row={r} task={r.task} selected={selected === r} now={now} hit={excerpts[r.id]} />
+    : <QueueRow key={r.id} row={r} selected={selected === r} now={now} progress={t('desk.receiving')} />;
+  const tab = (key: 'board' | 'list') => {
+    const label = t(key === 'list' ? 'board.viewList' : 'board.viewBoard');
+    return (
+      <button type="button" role="tab" aria-selected={layout === key} aria-label={label} title={label} onClick={() => useStore.getState().setLayout(key)}
+        className={`no-drag flex h-full shrink-0 items-center justify-center gap-1.5 border-b-2 pt-0.5 ${tight ? 'w-6' : ''} ${layout === key ? 'border-accent font-semibold' : 'border-transparent text-fg3 hover:text-fg'}`}>
+        <Icon name={key} size={15} />{!tight && label}
+      </button>
+    );
+  };
   return (
-    <>
-      <Header
-        left={<div role="tablist" aria-label={t('board.viewMode')} className="flex items-center gap-5">{tab('board', t('board.viewBoard'))}{tab('list', t('board.viewList'))}</div>}
-        right={org?.org ? <Popup icon="monitor" label={t('board.filterDevice')} value={deviceFilter} options={deviceOptions} onChange={setDeviceFilter} /> : undefined}
-      />
-      {/* 搜索时才多出一行：找的是什么、找到几个 */}
-      {q && (
-        <div className={`flex shrink-0 flex-wrap items-center gap-1.5 pt-2.5 text-[length:var(--fs2)] text-fg2 ${pad}`}>
-          {t('board.searchResult', { query: query.trim(), n: all.length })}
-          <button type="button" onClick={() => setQuery('')} className="text-accent-fg hover:underline">{t('board.clearSearch')}</button>
+    <div className="desk flex min-h-0 flex-1">
+      {(!solo || !selected) && <WorkbenchPane pane="list" split={!solo}>
+        <div className={`flex h-[var(--bar)] shrink-0 items-center border-b border-line ${isMac ? 'drag' : ''} ${tight ? 'gap-1 px-2' : 'gap-2 px-3.5'}`}>
+          <Reveal />
+          <div role="tablist" aria-label={t('board.viewMode')} className={`flex h-full items-center ${tight ? 'gap-1' : 'gap-4'}`}>{tab('board')}{tab('list')}</div>
+          <div className={`no-drag ml-auto flex shrink-0 items-center ${tight ? '' : 'gap-1'}`}>
+            {board && isMac && <IconButton icon="search" label={t('desk.search')} onClick={() => useStore.getState().search()} />}
+            {!board && <IconButton icon="sort" label={t(flat ? 'desk.group' : 'desk.sort')} onClick={() => setFlat(!flat)} />}
+            {board && !tight ? <>
+              <Button kind="ghost" title={t('desk.filters')} onClick={() => setFilterOpen(true)}><Icon name="filter" size={15} />{t('desk.filter')}</Button>
+              <Button kind="primary" onClick={add}><Icon name="plus" size={14} />{t('board.newTask')}</Button>
+            </> : <>
+              <IconButton icon="filter" label={t('desk.filters')} onClick={() => setFilterOpen(true)} />
+              {(board || hidden) && <IconButton icon="plus" label={t('board.addTodo')} onClick={add} />}
+            </>}
+          </div>
         </div>
-      )}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        {mode === 'list' ? (
-          <div className={`pb-5 pt-3 ${pad}`}><ListView tasks={all} now={now} hits={Object.fromEntries(all.flatMap((x) => (hitOf(x) ? [[x.id, hitOf(x)!]] : [])))} empty={q ? t('board.noMatch') : t('board.empty')} /></div>
-        ) : (
-        <div className={`flex flex-wrap items-start gap-3 pb-5 pt-3 ${pad}`}>
-          {COLUMNS.map((col) => {
-            const list = all
-              .filter((x) => col.statuses.includes(x.status) && (x.status !== 'failed' || (col.name === 'board.todo') === never(x)))
-              .sort((a, b) => col.statuses.indexOf(a.status) - col.statuses.indexOf(b.status));
-            const over = list.filter(isOver);
-            return (
-              <section key={col.name} className="flex min-w-0 flex-[1_1_220px] flex-col gap-2">
-                <div className="flex h-7 items-center gap-2 px-1">
-                  <h2 className="m-0 text-[length:var(--fs)] font-semibold">{t(col.name)}</h2>
-                  <span className="text-[length:var(--fs2)] text-fg3">{list.length}</span>
-                  <span className="flex-1" />
-                  {col.name === 'board.todo' && (
-                    <button type="button" aria-label={t('board.addTodo')} title={t('board.addTodo')} onClick={() => setNewTaskOpen(true)} className="inline-flex size-6 items-center justify-center rounded-ctrl text-fg3 hover:text-fg">
-                      <Icon name="plus" size={14} />
-                    </button>
-                  )}
-                  {/* 完成和已取消的可以一次收起来 */}
-                  {col.name === 'board.done' && over.length > 0 && (
-                    <button type="button" title={t('board.archiveAllHint')} onClick={() => void archiveAll(over)} className="rounded-ctrl px-1 text-[length:var(--fs2)] text-fg3 hover:text-fg">{t('board.archiveAll')}</button>
-                  )}
-                </div>
-                {list.length ? list.map((x) => <Card key={x.id} task={x} now={now} hit={hitOf(x)} />) : <Empty>{q ? t('board.noMatch') : t('board.empty')}</Empty>}
-              </section>
-            );
+        {isMac && searchOpen && <div className="px-3 pt-2.5"><SearchBox /></div>}
+        {area === 'org' && !q && !project && <div role="tablist" aria-label={t('desk.scope')} className="mx-4 flex h-10 shrink-0 items-center gap-5 border-b border-line text-xs">
+          {(['mine', 'sent', 'all'] as const).map((k) => <button key={k} type="button" role="tab" aria-selected={scope === k} onClick={() => useStore.getState().setScope(k)}
+            className={`h-full border-b-2 pt-0.5 ${scope === k ? 'border-accent font-semibold' : 'border-transparent text-fg3 hover:text-fg'}`}>{t(`desk.${k}`)}</button>)}
+        </div>}
+        {(inbox || q || filtered || flat) && <div className="flex items-center gap-2 px-4 pt-2.5 text-xs text-fg3">
+          <span className="min-w-0 flex-1 truncate">{q ? t('board.searchResult', { query, n: rows.length }) : inbox ? t('inbox.title') : flat ? t('desk.created') : t('desk.filter')}</span>
+          {filtered && <button type="button" className="text-accent-fg" onClick={() => apply(emptyFilters)}>{t('desk.clear')}</button>}
+          {inbox && <button type="button" className="text-accent-fg" onClick={() => useStore.getState().open({ name: 'inbox' })}>{t('desk.batch')}</button>}
+        </div>}
+        {board ? <Kanban rows={rows} now={now} hits={excerpts} /> : <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4 pt-2">
+          {!rows.length && <Empty>{t(q || filtered ? 'board.noMatch' : 'board.empty')}</Empty>}
+          {flat ? rows.map(row) : sections.map(({ group, list }) => {
+            const closed = folded[group] ?? (group === 'done' && sections.length > 1 && !q && selected?.group !== group);
+            return <section key={group} className="mb-1.5">
+              <button type="button" aria-expanded={!closed} onClick={() => setFolded({ ...folded, [group]: !closed })} className="flex h-7 w-full items-center gap-1.5 px-2 text-xs text-fg3 hover:text-fg">
+                <Icon name={closed ? 'right' : 'down'} size={12} /><span className={`font-semibold ${group === 'waiting' ? 'text-amber' : 'text-fg2'}`}>{groupLabel(group)}</span>{list.length}
+              </button>
+              {!closed && list.map(row)}
+            </section>;
           })}
-        </div>
-        )}
-      </div>
-    </>
+        </div>}
+      </WorkbenchPane>}
+      {(!solo || selected) && <div className="desk-detail flex min-w-0 flex-1 flex-col">
+        {selected?.incoming ? <IncomingDetail key={selected.id} incoming={selected.incoming} now={now} solo={solo} />
+          : selected ? <TaskPage key={selected.id} taskId={selected.id} solo={solo} />
+          : <div className="m-auto flex max-w-xs flex-col items-center gap-3 p-5 text-center text-fg3">
+            <Icon name="tasks" size={30} /><h2 className="font-semibold text-fg">{t(q || filtered ? 'board.noMatch' : area === 'org' ? 'desk.emptyOrg' : 'desk.empty')}</h2>
+            <p className="text-xs leading-5">{t('desk.start')}</p><Button onClick={add}><Icon name="plus" />{t('board.newTask')}</Button>
+          </div>}
+      </div>}
+      {filterOpen && <FilterDialog rows={candidates} filters={activeFilters} team={team} apply={apply} close={() => setFilterOpen(false)} />}
+    </div>
   );
 }

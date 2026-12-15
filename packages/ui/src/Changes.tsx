@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import type { ChangedFile, FinishAction, QueryResult, Task, Workspace } from '@amotask/protocol';
 import { addComment, commentsMessage, markSent, removeComment, useComments, type Comment } from './comments';
-import { isMac, keyHint } from './host';
+import { keyHint } from './host';
 import { t, tr } from './i18n';
 import { hostFor, useStore } from './store';
 import { Button, Chip, Icon, Mono, Popup } from './ui';
+import { isConfirmKey } from './workbench';
 
 // 「改动」标签页，照设计稿的 review：左边文件列表，中间 diff，右边收尾。
 // 改动是向 Host 查出来的（Host 调 git），界面自己不碰文件系统。
@@ -12,12 +13,13 @@ import { Button, Chip, Icon, Mono, Popup } from './ui';
 export type Changes = QueryResult<'workspace.changes'>;
 
 // 取任务的工作区和改动。refresh 变了就重新取（比如 agent 又干完一轮）。
-export function useChanges(taskId: string, refresh: unknown): { workspace: Workspace | null; changes: Changes | null; problem: string | null; reload(): void } {
+export function useChanges(taskId: string, refresh: unknown, enabled = true): { workspace: Workspace | null; changes: Changes | null; problem: string | null; reload(): void } {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
   const [changes, setChanges] = useState<Changes | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     let stale = false;
     void (async () => {
       // 别的设备上的任务：工作区是主机上存的那份，改动要现向那台设备要（它不在线就取不到，留着上次的）
@@ -35,7 +37,7 @@ export function useChanges(taskId: string, refresh: unknown): { workspace: Works
     return () => {
       stale = true;
     };
-  }, [taskId, refresh, tick]);
+  }, [taskId, refresh, tick, enabled]);
   return { workspace, changes, problem, reload: () => setTick((n) => n + 1) };
 }
 
@@ -90,7 +92,10 @@ function NoteEditor({ onSave, onCancel }: { onSave(text: string): void; onCancel
         value={text}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) onSave(text);
+          if (isConfirmKey(e.nativeEvent) && text.trim()) {
+            e.preventDefault();
+            onSave(text);
+          }
           if (e.key === 'Escape') onCancel();
         }}
         className="block w-full resize-none border-0 bg-transparent p-0 text-[length:var(--fs)] text-fg outline-0"
@@ -103,8 +108,8 @@ function NoteEditor({ onSave, onCancel }: { onSave(text: string): void; onCancel
   );
 }
 
-function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
-  taskId: string; file: ChangedFile; refresh: unknown; comments: Comment[]; onSend(): void; sendState: { count: number; can: boolean; busy: boolean; agent: string };
+function Diff({ taskId, file, refresh, comments, onSend, sendState, canComment }: {
+  canComment: boolean; taskId: string; file: ChangedFile; refresh: unknown; comments: Comment[]; onSend(): void; sendState: { count: number; can: boolean; busy: boolean; agent: string };
 }) {
   const [lines, setLines] = useState<DiffLine[] | null>(null);
   const [editing, setEditing] = useState<string | null>(null); // 正在哪一行上写批注
@@ -126,7 +131,7 @@ function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
   const lineKey = (l: DiffLine) => { const a = anchor(l); return `${a.side}:${a.line}`; };
   const ln = (n: number | undefined) => <span className="w-[34px] shrink-0 select-none pr-2 text-right text-fg3">{n ?? ''}</span>;
   return (
-    <div className="flex min-w-0 shrink-0 flex-col @3xl:flex-[999_1_420px]">
+    <div className="mx-3 mb-3 flex min-w-0 shrink-0 flex-col overflow-hidden rounded-ctrl border border-line bg-surface @3xl:flex-[999_1_420px]">
       <div className="flex min-h-10 flex-wrap items-center gap-2 border-b border-line px-3 py-1">
         <Mono className="min-w-0 truncate">{file.path}</Mono>
         <Stat add={file.additions} del={file.deletions} />
@@ -151,16 +156,16 @@ function Diff({ taskId, file, refresh, comments, onSend, sendState }: {
               <div key={i}>
                 <div className={`group relative flex w-max min-w-full ${l.kind === 'add' ? 'bg-add-bg' : l.kind === 'del' ? 'bg-del-bg' : ''}`}>
                   {/* 鼠标移到行上，行号左边出现「+」，点了在这一行写批注 */}
-                  <button type="button" aria-label={t('comments.addOnLine')} title={t('comments.addOnLine')} onClick={() => setEditing(k)} className="absolute left-0.5 top-0.5 hidden size-4 items-center justify-center rounded-[3px] bg-accent text-on-accent group-hover:flex focus-visible:flex">
+                  {canComment && <button type="button" aria-label={t('comments.addOnLine')} title={t('comments.addOnLine')} onClick={() => setEditing(k)} className="absolute left-0.5 top-0.5 hidden size-4 items-center justify-center rounded-[3px] bg-accent text-on-accent group-hover:flex focus-visible:flex">
                     <Icon name="plus" size={11} />
-                  </button>
+                  </button>}
                   {ln(l.old)}
                   {ln(l.neu)}
                   <span className={`w-4 shrink-0 select-none text-center ${l.kind === 'add' ? 'text-green' : l.kind === 'del' ? 'text-red' : ''}`}>{l.kind === 'add' ? '+' : l.kind === 'del' ? '−' : ''}</span>
                   <span className="whitespace-pre pr-3">{l.text}</span>
                 </div>
                 {notes.map((c) => <Note key={c.id} c={c} onRemove={() => removeComment(taskId, c.id)} />)}
-                {editing === k && (
+                {canComment && editing === k && (
                   <NoteEditor
                     onCancel={() => setEditing(null)}
                     onSave={(text) => {
@@ -407,10 +412,15 @@ function Finish({ task, workspace, changes, onDone, agentLabel, send }: { task: 
   );
 }
 
-export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel, send }: {
+export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLabel, send, canOperate, onContinue }: {
+  canOperate: boolean; onContinue(): void;
   task: Task; workspace: Workspace | null; changes: Changes | null; refresh: unknown; onDone(): void; agentLabel: string;
   send: { can: boolean; run(text: string): Promise<{ ok: true } | { ok: false; message: string }> };
 }) {
+  const [choosing, setChoosing] = useState(false);
+  const reviewing = canOperate && task.status === 'in_review';
+  const showOptions = reviewing && choosing;
+  useEffect(() => { if (!reviewing) setChoosing(false); }, [reviewing]);
   const [selected, setSelected] = useState<string | null>(null);
   const comments = useComments(task.id);
   const unsent = comments.filter((c) => !c.sent);
@@ -429,39 +439,50 @@ export function ChangesTab({ task, workspace, changes, refresh, onDone, agentLab
   const mark = { added: 'changes.added', deleted: 'changes.deleted', renamed: 'changes.renamed', modified: null } as const;
 
   return (
-    // 在右边的面板里，窄的时候文件、差异、收尾上下排；面板拖宽了（或者窗口窄、面板占满时）还是原来的三栏
+    // 审阅和收尾分两步。切换时保留文件、滚动位置、批注和提交信息；第一步绝不直接合并。
     <div className="@container flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto @3xl:flex-row @3xl:flex-wrap">
-        <div className="box-border flex shrink-0 flex-col gap-0.5 border-b border-line px-2 py-3 @3xl:flex-[1_1_200px] @3xl:border-b-0 @3xl:border-r">
-          <div className="px-2 pb-1.5 text-[length:var(--fs2)] text-fg3">
+      {showOptions && <div className="shrink-0 px-2 py-2">
+        <Button kind="ghost" icon="left" onClick={() => setChoosing(false)}>{t('desk.backChanges')}</Button>
+      </div>}
+      <div className={showOptions ? 'hidden' : 'flex min-h-0 flex-1 flex-col overflow-y-auto @3xl:flex-row @3xl:flex-wrap'}>
+        <div className="box-border flex shrink-0 flex-col gap-0.5 border-line px-2 py-3 @3xl:flex-[1_1_200px] @3xl:border-b-0 @3xl:border-r">
+          <div className="px-2 pb-1.5 text-[length:var(--fs2)] font-medium text-fg">
             {t('changes.files', { n: files.length })}　<Stat add={changes?.additions ?? 0} del={changes?.deletions ?? 0} />
           </div>
+          {workspace?.mode === 'worktree' && workspace.status === 'active' && <p className="m-0 truncate px-2 pb-2 text-xs text-fg3">{t('desk.compare', { base: workspace.baseBranch ?? workspace.baseCommit?.slice(0, 8) ?? '—' })}</p>}
           {workspace?.mode === 'in_place' && workspace.status === 'active' && workspace.baseCommit && (
             <p className="m-0 px-2 pb-1.5 text-[11px] leading-4 text-fg3">{t('changes.inPlaceNote')}</p>
           )}
           {files.map((f) => {
             const m = mark[f.status];
             return (
-              <button key={f.path} type="button" title={f.path} data-comments={comments.filter((c) => c.path === f.path && !c.sent).length || undefined} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] ${isMac ? 'min-h-7' : 'min-h-8'} ${f === file ? 'bg-sel text-fg' : 'text-fg2 hover:text-fg'}`}>
+              <button key={f.path} type="button" title={f.path} data-comments={comments.filter((c) => c.path === f.path && !c.sent).length || undefined} aria-current={f === file ? 'true' : undefined} onClick={() => setSelected(f.path)} className={`flex items-center gap-2 rounded-ctrl px-2 text-left text-[length:var(--fs2)] min-h-[34px] ${f === file ? 'bg-accent-soft font-semibold text-fg' : 'text-fg2 hover:text-fg'}`}>
                 <span className="flex text-fg3"><Icon name="file" size={14} /></span>
                 <span className="min-w-0 flex-1 truncate">{f.path}</span>
                 {comments.some((c) => c.path === f.path && !c.sent) && <span className="flex text-accent-fg" title={t('comments.hasUnsent')}><Icon name="comment" size={12} /></span>}
                 {m && <span className={f.status === 'deleted' ? 'text-red' : 'text-green'}>{t(m)}</span>}
-                <span className={`whitespace-nowrap ${f === file ? 'text-fg2' : 'text-fg3'}`}>+{f.additions} −{f.deletions}</span>
+                <Stat add={f.additions} del={f.deletions} />
               </button>
             );
           })}
         </div>
         {file ? (
-          <Diff taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
+          <Diff canComment={canOperate} taskId={task.id} file={file} refresh={refresh} comments={comments} onSend={() => void sendComments()} sendState={{ count: unsent.length, can: send.can, busy: sending, agent: agentLabel }} />
         ) : (
           <div className="flex min-w-0 shrink-0 items-start p-4 text-fg3 @3xl:flex-[999_1_420px]">
             {!workspace ? t('changes.noWorkspace') : workspace.status !== 'active' ? t('changes.finished') : !workspace.baseCommit ? t('changes.notGit') : t('changes.none')}
           </div>
         )}
         {sendError && <p role="alert" className="m-0 w-full border-t border-line px-3 py-1.5 text-[length:var(--fs2)] text-red">{sendError}</p>}
-        <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} send={send} />
       </div>
+      {canOperate && <div className={reviewing && !choosing ? 'hidden' : showOptions ? 'min-h-0 flex-1 overflow-y-auto' : 'max-h-[40%] overflow-y-auto'}>
+        <Finish task={task} workspace={workspace} changes={changes} onDone={onDone} agentLabel={agentLabel} send={send} />
+      </div>}
+      {reviewing && !choosing && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-line bg-queue px-4 py-3">
+        {workspace?.mode === 'worktree' && !!files.length && <p className="w-full pb-1 text-xs text-fg3">{t('desk.checkMerge', { base: workspace.baseBranch ?? t('finish.baseFallback') })}</p>}
+        {send.can && <Button kind="ghost" onClick={onContinue}>{t('desk.continue')}</Button>}
+        <Button kind="primary" title={t('desk.finishOptions')} onClick={() => setChoosing(true)}>{t(workspace?.mode === 'worktree' && files.length ? 'desk.merge' : 'desk.finish')}</Button>
+      </div>}
     </div>
   );
 }

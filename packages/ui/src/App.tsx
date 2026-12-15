@@ -23,7 +23,6 @@ export function App() {
   const projectSettings = useStore((s) => s.projectSettings);
   const newTaskOpen = useStore((s) => s.newTaskOpen);
   const orgDialog = useStore((s) => s.orgDialog);
-  const orgTasks = useStore((s) => s.orgTasks);
   const inOrg = useStore((s) => !!s.org?.org);
   const setNewTaskOpen = useStore((s) => s.setNewTaskOpen);
   const [welcomed, setWelcomed] = useState(isWelcomed());
@@ -35,11 +34,16 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
+      if (document.querySelector('[aria-modal=true]')) return;
       const k = e.key.toLowerCase();
       // ⌘N 新任务；⌘, 设置
       if (k === 'n') {
         e.preventDefault();
         setNewTaskOpen(true);
+      } else if (k === 'k') {
+        e.preventDefault();
+        useStore.getState().search();
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-quick-search]')?.select());
       } else if (k === ',') {
         e.preventDefault();
         openSettings();
@@ -65,7 +69,7 @@ export function App() {
   if (error) return <p className="m-6 text-red">{t('host.failed', { error })}</p>;
   if (!loaded) return <p className="m-6 text-fg3">{t('common.loading')}</p>;
   // 第一次打开、还一个任务都没有：先看欢迎页
-  if (!welcomed && !Object.keys(tasks).length) {
+  if (!welcomed && !inOrg && !Object.keys(tasks).length) {
     return (
       <>
         <Welcome onDone={() => setWelcomed(true)} />
@@ -74,8 +78,8 @@ export function App() {
     );
   }
 
-  // 任务页：本机的任务、已归档的，或者别的设备上的组织任务
-  const task = view.name === 'task' ? (tasks[view.taskId] ?? archived[view.taskId] ?? orgTasks[view.taskId]?.task) : undefined;
+  // 归档记录单独打开，活跃任务都在同一个工作台里切换。
+  const task = view.name === 'task' ? archived[view.taskId] : undefined;
   return (
     <Shell onAddProject={() => void onAddProject()}>
       {addError && <div role="alert" className="shrink-0 border-b border-line bg-red-soft px-4 py-1.5 text-[length:var(--fs2)] text-red">{addError}</div>}

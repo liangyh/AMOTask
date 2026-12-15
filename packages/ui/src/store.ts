@@ -3,15 +3,14 @@ import { create } from 'zustand';
 import { RemoteClient, type AgentInfo, type DeviceInfo, type EventEnvelope, type EventType, type Incoming, type Item, type JoinApplication, type ModelOption, type OrgDevice, type OrgState, type OrgTask, type PrepStep, type Project, type QueryResult, type Session, type Task, type TaskHost, type Workspace } from '@amotask/protocol';
 import { host } from './host';
 import { t } from './i18n';
+import { remember } from './prefs';
+import { afterLeavingOrg, entriesFor, remoteDeviceOf, type Area, type Scope, type View } from './workbench';
+import { SessionLoads, unsent } from './conversation';
+export { neverStarted, remoteDeviceOf, type TaskTab, type OrgTab, type View } from './workbench';
 
 // 界面的状态 = 查询得到的快照 + 之后收到的事件归并进去。
 // 界面自己不改状态：点了什么就发命令，等事件回来再变。
 
-// 任务页右边面板里的页。对话不在里面：它一直在中间
-export type TaskTab = 'changes' | 'terminal' | 'info';
-export type OrgTab = 'devices' | 'members' | 'requests' | 'audit';
-// ask：打开任务页时顺带弹出哪个确认框（从看板卡片上点「放弃」过来的）
-export type View = { name: 'board' } | { name: 'task'; taskId: string; tab?: TaskTab; ask?: 'cancel' } | { name: 'archived' } | { name: 'settings' } | { name: 'inbox' } | { name: 'org'; tab?: OrgTab };
 // 等人处理的审批或提问。deviceId 有值的是别的设备上的
 export type Pending = QueryResult<'session.pending'>[number] & { deviceId?: string };
 export interface Stats { files: number; additions: number; deletions: number }
@@ -24,6 +23,14 @@ interface State {
   loaded: boolean;
   error: string | null;
   view: View;
+  area: Area | 'inbox';
+  scope: Scope;
+  layout: 'list' | 'board';
+  searchOpen: boolean;
+  goArea(area: State['area']): void;
+  setScope(scope: Scope): void;
+  setLayout(layout: State['layout']): void;
+  search(): void;
   newTaskOpen: boolean;
   projectSettings: string | null; // 打开着哪个项目的设置
   prep: Record<string, PrepStep[]>; // 准备工作区的进度，按任务（收到 workspace.progress 才有）
@@ -53,10 +60,11 @@ interface State {
   setNewTaskOpen(open: boolean): void;
   setProjectSettings(projectId: string | null): void;
   setQuery(q: string): void;
+  closeSearch(): void;
   setProjectFilter(id: string): void;
   setDeviceFilter(id: string): void;
   setOrgDialog(d: 'new' | 'join' | null): void;
-  loadTask(taskId: string): Promise<void>;
+  loadTask(taskId: string, live: () => boolean): Promise<void>;
   loadArchived(): Promise<void>;
   loadDraft(taskId: string): Promise<void>; // 取回 agent 之前起草的提交信息（刷新页面后）
   loadModels(agent: string, deviceId?: string | null): Promise<void>; // deviceId：别的设备上的 agent
@@ -69,6 +77,12 @@ const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<
 
 // 模型列表正在取的 agent：同一个 agent 只取一次（Host 那边第一次要启动 agent 去问，要一两秒）
 const loadingModels = new Set<string>();
+const sessionLoads = new SessionLoads();
+
+function forgetConversation(taskId: string) {
+  sessionLoads.invalidate(taskId);
+  unsent.clear(taskId);
+}
 
 export const useStore = create<State>((set, get) => ({
   loadModels: async (agent, deviceId) => {
@@ -89,6 +103,10 @@ export const useStore = create<State>((set, get) => ({
   loaded: false,
   error: null,
   view: { name: 'board' },
+  area: 'personal',
+  scope: 'mine',
+  layout: remember.get('boardView') === 'board' ? 'board' : 'list',
+  searchOpen: false,
   newTaskOpen: false,
   projectSettings: null,
   prep: {},
@@ -114,23 +132,22 @@ export const useStore = create<State>((set, get) => ({
   sessions: {},
   items: {},
 
-  open: (view) => {
-    // 离开一个别的设备上的任务：不用再实时接收它的会话内容
-    const before = get().view;
-    if (before.name === 'task' && (view.name !== 'task' || view.taskId !== before.taskId) && remoteDeviceOf(get(), before.taskId)) {
-      const taskId = before.taskId;
-      void host().then((h) => h.command('org.watch', { taskId, on: false }));
-    }
-    set({ view });
-    if (view.name === 'task') void get().loadTask(view.taskId);
+  open: (view) => set({ view }),
+  goArea: (area) => set({ area, view: { name: 'board' }, projectFilter: '', deviceFilter: '', query: '', searchOpen: false, scope: 'mine' }),
+  setScope: (scope) => set({ scope, view: { name: 'board' } }),
+  setLayout: (layout) => {
+    remember.set('boardView', layout);
+    set({ layout, view: { name: 'board' } });
   },
   setDeviceFilter: (deviceFilter) => set({ deviceFilter, view: { name: 'board' } }),
   setOrgDialog: (orgDialog) => set({ orgDialog }),
   setNewTaskOpen: (newTaskOpen) => set({ newTaskOpen }),
   setProjectSettings: (projectSettings) => set({ projectSettings }),
-  // 搜索结果显示在看板上
-  setQuery: (query) => set((s) => ({ query, ...(query && s.view.name !== 'board' ? { view: { name: 'board' as const } } : {}) })),
-  setProjectFilter: (projectFilter) => set({ projectFilter, view: { name: 'board' } }),
+  // 搜索跨个人与组织，清空后回到原来的任务范围。
+  search: () => set({ searchOpen: true, view: { name: 'board' } }),
+  setQuery: (query) => set({ query, searchOpen: true, view: { name: 'board' } }),
+  closeSearch: () => set({ query: '', searchOpen: false, view: { name: 'board' } }),
+  setProjectFilter: (projectFilter) => set({ projectFilter, deviceFilter: '', query: '', searchOpen: false, view: { name: 'board' } }),
 
   async loadArchived() {
     const r = await (await host()).query('task.list', { includeArchived: true });
@@ -145,27 +162,31 @@ export const useStore = create<State>((set, get) => ({
   },
 
   // 打开任务页时取一次会话和内容，之后靠事件更新
-  async loadTask(taskId) {
-    // 别的设备上的任务：先说一声要实时接收它的内容，再取现在的样子（主机上存着一份），这样中间不会漏
-    if (remoteDeviceOf(get(), taskId)) await (await host()).command('org.watch', { taskId, on: true });
-    const h = await hostFor(taskId);
-    const sessions = (await h.query('session.byTask', { taskId })).data;
-    set((s) => ({ sessions: { ...s.sessions, [taskId]: sessions } }));
-    for (const sess of sessions) {
-      const r = await h.query('session.items', { sessionId: sess.id });
-      set((s) => {
-        const merged = { ...s.items[sess.id] };
-        for (const item of r.data) if (!merged[item.id] || merged[item.id]!.v <= r.seq) merged[item.id] = { value: item, v: r.seq };
-        return { items: { ...s.items, [sess.id]: merged } };
-      });
+  async loadTask(taskId, live) {
+    const read = sessionLoads.begin(taskId);
+    try {
+      const h = await hostFor(taskId);
+      const snapshot = await h.query('session.byTask', { taskId });
+      if (!live() || !read.current()) return;
+      const sessions = read.merge(snapshot);
+      const s = get();
+      const task = s.tasks[taskId] ?? s.orgTasks[taskId]?.task;
+      if (task) unsent.sync(taskId, task.status, sessions.at(-1)?.id);
+      set((s) => ({ sessions: { ...s.sessions, [taskId]: sessions } }));
+      for (const sess of sessions) {
+        const r = await h.query('session.items', { sessionId: sess.id });
+        if (!live() || !read.current()) return;
+        set((s) => {
+          const merged = { ...s.items[sess.id] };
+          for (const item of r.data) if (!merged[item.id] || merged[item.id]!.v <= r.seq) merged[item.id] = { value: item, v: r.seq };
+          return { items: { ...s.items, [sess.id]: merged } };
+        });
+      }
+    } finally {
+      read.finish();
     }
   },
 }));
-
-const withSession = (s: State, taskId: string, sessionId: string, change: (x: Session) => Session) => {
-  const list = s.sessions[taskId];
-  return list ? { sessions: { ...s.sessions, [taskId]: list.map((x) => (x.id === sessionId ? change(x) : x)) } } : {};
-};
 
 // 等人处理的事和待审阅任务的改动统计不随事件一条条推过来，相关的事件来了就重新取一次（合并成一次）
 let refetch: ReturnType<typeof setTimeout> | null = null;
@@ -177,15 +198,22 @@ function scheduleRefetch() {
     void loadExtras();
   }, 150);
 }
-async function loadExtras() {
-  const h = await host();
+async function readInbox(h: Awaited<ReturnType<typeof host>>) {
   const [mine, remote, incoming, requests] = await Promise.all([
     h.query('session.pending', {}).then((r) => r.data, () => null),
     h.query('org.pending', {}).then((r) => r.data, () => []),
     h.query('org.incoming', {}).then((r) => r.data, () => []),
     h.query('org.requests', {}).then((r) => r.data, () => []),
   ]);
-  if (mine) useStore.setState({ pending: [...mine, ...remote], incoming, requests });
+  return mine ? { pending: [...mine, ...remote], incoming, requests } : null;
+}
+async function loadExtras() {
+  const h = await host();
+  const inbox = await readInbox(h);
+  if (inbox) useStore.setState(inbox);
+  await loadStats(h);
+}
+async function loadStats(h: Awaited<ReturnType<typeof host>>) {
   const review = Object.values(useStore.getState().tasks).filter((t) => t.status === 'in_review');
   const stats: Record<string, Stats> = {};
   await Promise.all(
@@ -209,15 +237,31 @@ function apply(e: EventEnvelope) {
     if (is(e, 'org.changed')) {
       // 不在组织里了：组织任务板清掉
       const { state } = e.payload;
-      if (!state.org) return { org: state, orgTasks: {}, incoming: [], requests: [], deviceFilter: '' };
+      if (!state.org) {
+        for (const id of Object.keys(s.orgTasks)) if (remoteDeviceOf(s, id)) forgetConversation(id);
+        const remoteOpen = s.view.name === 'task' && !s.tasks[s.view.taskId] && !s.archived[s.view.taskId];
+        return {
+          org: state, orgTasks: {}, incoming: [], requests: [], pending: s.pending.filter((p) => !p.deviceId),
+          ...afterLeavingOrg(s.area, s.projectFilter, !!s.projects[s.projectFilter]),
+          ...(remoteOpen ? { view: { name: 'board' as const } } : {}),
+        };
+      }
       // 哪台设备上 agent 的情况变了（比如那边登录了），它的模型列表下次用时重新取
       const before = new Map((s.org?.devices ?? []).map((d) => [d.id, JSON.stringify(d.agents)]));
       const changed = state.devices.filter((d) => before.has(d.id) && before.get(d.id) !== JSON.stringify(d.agents)).map((d) => `${d.id}:`);
       return { org: state, ...(changed.length ? { models: Object.fromEntries(Object.entries(s.models).filter(([k]) => !changed.some((p) => k.startsWith(p)))) } : {}) };
     }
-    if (is(e, 'org.taskChanged')) return { orgTasks: { ...s.orgTasks, [e.payload.task.task.id]: e.payload.task } };
+    if (is(e, 'org.taskChanged')) {
+      const { task } = e.payload.task;
+      if (!s.tasks[task.id] && !s.archived[task.id]) {
+        if (task.archived) unsent.clear(task.id);
+        else unsent.sync(task.id, task.status);
+      }
+      return { orgTasks: { ...s.orgTasks, [task.id]: e.payload.task } };
+    }
     if (is(e, 'org.taskRemoved')) {
       const { [e.payload.taskId]: gone, ...orgTasks } = s.orgTasks;
+      if (remoteDeviceOf(s, e.payload.taskId)) forgetConversation(e.payload.taskId);
       // 正开着的是这个（别的设备上的）任务，回到看板
       const viewing = s.view.name === 'task' && s.view.taskId === e.payload.taskId && !s.tasks[e.payload.taskId] && !s.archived[e.payload.taskId];
       return { orgTasks, ...(gone && viewing ? { view: { name: 'board' as const } } : {}) };
@@ -229,6 +273,7 @@ function apply(e: EventEnvelope) {
       return { tasks: { ...s.tasks, [e.payload.task.id]: { ...e.payload.task, status: t?.status ?? e.payload.task.status } } };
     }
     if (is(e, 'task.archived')) {
+      unsent.clear(e.payload.taskId);
       // 归档了的任务从看板上拿掉，挪到归档那一份里；正开着它的话回到看板
       const { [e.payload.taskId]: gone, ...tasks } = s.tasks;
       return {
@@ -238,12 +283,14 @@ function apply(e: EventEnvelope) {
       };
     }
     if (is(e, 'task.deleted')) {
+      forgetConversation(e.payload.taskId);
       // 彻底删除了：两份里都拿掉；正开着它的话回到看板
       const { [e.payload.taskId]: _a, ...archived } = s.archived;
       const { [e.payload.taskId]: _t, ...tasks } = s.tasks;
       return { archived, tasks, ...(s.view.name === 'task' && s.view.taskId === e.payload.taskId ? { view: { name: 'board' as const } } : {}) };
     }
     if (is(e, 'session.purged')) {
+      forgetConversation(e.payload.taskId);
       const gone = s.sessions[e.payload.taskId] ?? [];
       const { [e.payload.taskId]: _s, ...sessions } = s.sessions;
       const items = Object.fromEntries(Object.entries(s.items).filter(([sid]) => !gone.some((x) => x.id === sid)));
@@ -265,6 +312,7 @@ function apply(e: EventEnvelope) {
     if (is(e, 'workspace.finishFailed') && e.payload.conflicts?.length) return { conflicts: { ...s.conflicts, [e.payload.taskId]: e.payload.conflicts } };
     if (is(e, 'task.statusChanged')) {
       const t = s.tasks[e.payload.taskId];
+      unsent.sync(e.payload.taskId, e.payload.to);
       return t ? { tasks: { ...s.tasks, [t.id]: { ...t, status: e.payload.to, updatedAt: e.at } } } : {};
     }
     // agent 的情况变了（比如启动之后才登录）：换上新的，本机的模型列表下次用时重新取
@@ -276,13 +324,11 @@ function apply(e: EventEnvelope) {
       const { [e.payload.projectId]: _gone, ...rest } = s.projects;
       return { projects: rest };
     }
-    if (is(e, 'session.started')) {
-      const { session } = e.payload;
-      const list = s.sessions[session.taskId] ?? [];
-      return list.some((x) => x.id === session.id) ? {} : { sessions: { ...s.sessions, [session.taskId]: [...list, session] } };
+    if (is(e, 'session.started') || is(e, 'session.updated') || is(e, 'session.statusChanged')) {
+      const sessions = sessionLoads.receive(s.sessions, e);
+      if (is(e, 'session.started') && sessions !== s.sessions) unsent.retain(e.payload.session.taskId, e.payload.session.id);
+      return { sessions };
     }
-    if (is(e, 'session.updated')) return withSession(s, e.payload.session.taskId, e.payload.session.id, () => e.payload.session);
-    if (is(e, 'session.statusChanged')) return withSession(s, e.payload.taskId, e.payload.sessionId, (x) => ({ ...x, status: e.payload.status }));
     if (is(e, 'session.itemAppended') || is(e, 'session.itemUpdated')) {
       const { item } = e.payload;
       return { items: { ...s.items, [item.sessionId]: { ...s.items[item.sessionId], [item.id]: { value: item, v: e.seq } } } };
@@ -297,7 +343,7 @@ export async function start(): Promise<void> {
     const h = await host();
     const tasks = await h.query('task.list', {});
     // 本机信息和工作区列表是后来加的查询。Host 是独立进程，可能比界面旧（界面更新了、Host 还没重启），这两样取不到时界面照样能用。
-    const [projects, agents, device, workspaces, org, orgTasks] = await Promise.all([
+    const [projects, agents, device, workspaces, org, orgTasks, inbox] = await Promise.all([
       h.query('project.list', {}),
       h.query('agent.list', {}),
       h.query('device.info', {}).then((r) => r.data, () => null),
@@ -305,6 +351,8 @@ export async function start(): Promise<void> {
       // 组织是后来加的：Host 是旧版本时取不到，界面就当没有组织这回事
       h.query('org.state', {}).then((r) => r.data, () => null),
       h.query('org.tasks', {}).then((r) => r.data, () => []),
+      // 自动预览按列表顺序选第一项，首次渲染前先确定哪些任务在等人处理。
+      readInbox(h),
     ]);
     useStore.setState({
       tasks: Object.fromEntries(tasks.data.map((t) => [t.id, t])),
@@ -314,11 +362,12 @@ export async function start(): Promise<void> {
       workspaces: Object.fromEntries(workspaces.map((w) => [w.taskId, w])),
       org,
       orgTasks: Object.fromEntries(orgTasks.map((x) => [x.task.id, x])),
+      ...inbox,
       loaded: true,
       error: null,
     });
     h.subscribe(tasks.seq, apply, (connected) => useStore.setState({ connected }));
-    void loadExtras();
+    void loadStats(h);
   } catch (e) {
     useStore.setState({ error: e instanceof Error ? e.message : String(e) });
   }
@@ -330,23 +379,20 @@ export const sortItems = (map: Record<string, Versioned<Item>> | undefined): Ite
     .sort((a, b) => a.seq - b.seq);
 
 // ---------- 别的设备上的任务 ----------
-// 一个任务是不是在别的设备上：是的话给出那台设备的编号。派到本机的组织任务就是本机的任务
-type Remoteness = Pick<State, 'orgTasks' | 'tasks' | 'archived' | 'org'>;
-export function remoteDeviceOf(s: Remoteness, taskId: string): string | null {
-  const t = s.orgTasks[taskId];
-  return t && !s.tasks[taskId] && !s.archived[taskId] && t.deviceId !== s.org?.me?.deviceId ? t.deviceId : null;
-}
 // 对一个任务发命令、做查询该找谁：本机的任务直接找 Host；别的设备上的经主机转过去
 export async function hostFor(taskId: string): Promise<TaskHost> {
   const h = await host();
   const deviceId = remoteDeviceOf(useStore.getState(), taskId);
   return deviceId ? new RemoteClient(h, deviceId) : h;
 }
-// 出错停下的任务是哪一种（D36）：true 是没开始成的——工作区没准备好，agent 什么都没收到，留在待办、可以重试；
-// false 是做到一半断了的，留在进行中、可以接着做。选了项目的任务先准备工作区再启动 agent，所以没有工作区就是没开始成
-export function neverStarted(s: Remoteness & Pick<State, 'workspaces'>, task: Task): boolean {
-  if (task.status !== 'failed' || !task.projectId) return false;
-  return !(remoteDeviceOf(s, task.id) ? s.orgTasks[task.id]?.workspace : s.workspaces[task.id]);
+export function useEntries() {
+  const tasks = useStore((s) => s.tasks);
+  const org = useStore((s) => s.org);
+  const orgTasks = useStore((s) => s.orgTasks);
+  const pending = useStore((s) => s.pending);
+  const incoming = useStore((s) => s.incoming);
+  const workspaces = useStore((s) => s.workspaces);
+  return useMemo(() => entriesFor({ tasks, org, orgTasks, pending, incoming, workspaces }), [tasks, org, orgTasks, pending, incoming, workspaces]);
 }
 type Done = { ok: true } | { ok: false; message: string };
 // 重试一个没开始成的任务：用上次写的需求再开始一次
@@ -388,19 +434,12 @@ export function useAgentsFor(taskId: string): AgentInfo[] {
   const remote = useDevice(useRemote(taskId)?.deviceId);
   return remote?.agents ?? local;
 }
-// 看板上的任务：本机的，加上别的设备上的组织任务（归档了的不算）
-export function useBoardTasks(): Task[] {
-  const tasks = useStore((s) => s.tasks);
-  const orgTasks = useStore((s) => s.orgTasks);
-  const me = useStore((s) => s.org?.me?.deviceId);
-  return useMemo(() => [...Object.values(tasks), ...Object.values(orgTasks).filter((x) => x.deviceId !== me && !tasks[x.task.id] && !x.task.archived).map((x) => x.task)], [tasks, orgTasks, me]);
-}
 // 我能不能操作这个任务：本机的都能；别的设备上的，只有发起人和那台设备的主人能
 export function useCanOperate(taskId: string): boolean {
   const remote = useRemote(taskId);
   const me = useStore((s) => s.org?.me?.memberId);
   const owner = useDevice(remote?.deviceId)?.memberId;
-  return !remote || remote.createdBy === me || owner === me;
+  return !remote || (!!me && (remote.createdBy === me || owner === me));
 }
 
 // 一个任务，不管它在看板上、已经归档，还是在别的设备上

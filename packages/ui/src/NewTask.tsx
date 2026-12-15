@@ -3,17 +3,18 @@ import type { ProjectGit, WorkspaceMode } from '@amotask/protocol';
 import { host, keyHint } from './host';
 import { t, tr } from './i18n';
 import { remember } from './prefs';
+import { afterCreate } from './workbench';
 import { addProject, pickProjectFolder } from './Shell';
 import { deviceLabel, dispatchableProjects, useStore, useTilde } from './store';
-import { Button, Dialog, Icon, Mono, Popup, order } from './ui';
+import { Button, Dialog, Icon, IconButton, Mono, Popup, order } from './ui';
 
-// 新任务对话框。样子照设计稿（board.mjs 的 dialog），内容按后来定的两条（docs/decisions.md D9、D10）：
+// 新任务对话框。个人创建和组织派发都遵守两条（docs/decisions.md D9、D10）：
 // 只起标题，不发给 agent；在哪里干活必须由人明确选，不预选、不记上次的选择。
 
-const MODES: { id: WorkspaceMode; name: 'newTask.worktree' | 'newTask.inPlace'; desc: 'newTask.worktreeDesc' | 'newTask.inPlaceDesc' }[] = [
-  { id: 'worktree', name: 'newTask.worktree', desc: 'newTask.worktreeDesc' },
-  { id: 'in_place', name: 'newTask.inPlace', desc: 'newTask.inPlaceDesc' },
-];
+const MODES = [
+  { id: 'worktree', name: 'desk.worktree', desc: 'desk.isolated' },
+  { id: 'in_place', name: 'newTask.inPlace', desc: 'desk.direct' },
+] as const;
 
 const label = (text: string) => <div className="mb-1.5 text-[length:var(--fs2)] font-semibold text-fg2">{text}</div>;
 
@@ -27,13 +28,16 @@ export function NewTask() {
   const org = useStore((s) => s.org);
   const deviceFilter = useStore((s) => s.deviceFilter);
   const others = org?.org ? org.devices.filter((d) => d.id !== org.me?.deviceId) : [];
-  // 看板正在看某台设备、或者别的设备上的某个项目时，预先选那台设备
-  const [deviceId, setDeviceId] = useState(() => (others.some((d) => d.id === deviceFilter) ? deviceFilter : (others.find((d) => d.projects.some((p) => p.id === projectFilter))?.id ?? '')));
-  const remote = others.find((d) => d.id === deviceId);
-  const agents = remote ? remote.agents : localAgents;
+  const area = useStore((s) => s.area);
+  const filteredDevice = others.find((d) => d.id === deviceFilter || d.projects.some((p) => p.id === projectFilter));
+  // 保留「派发」意图，不把消失的远程设备悄悄换成本机。
+  const [dispatching, setDispatching] = useState(!!filteredDevice || (!!org?.org && area === 'org' && !projects[projectFilter]));
+  const [deviceId, setDeviceId] = useState(() => dispatching ? (filteredDevice?.id ?? others[0]?.id ?? '') : '');
+  const remote = dispatching ? others.find((d) => d.id === deviceId) : undefined;
+  const agents = dispatching ? remote?.agents ?? [] : localAgents;
   const usable = agents.filter((a) => a.installed);
   const localList = Object.values(projects).sort((a, b) => a.createdAt - b.createdAt);
-  const projectList: { id: string; name: string; isGit: boolean; path?: string; defaultAgent?: string }[] = remote ? dispatchableProjects(org, remote) : localList;
+  const projectList: { id: string; name: string; isGit: boolean; path?: string; defaultAgent?: string }[] = dispatching ? remote ? dispatchableProjects(org, remote) : [] : localList;
   const remoteLabel = deviceLabel(org, remote);
   // 那台设备的主人让不让我派：不让的话照样能选它，但建之前就说清楚
   const mineToo = remote?.memberId === org?.me?.memberId;
@@ -41,10 +45,10 @@ export function NewTask() {
 
   const [title, setTitle] = useState('');
   // 看板正在看某个项目时，就预先选它；不然沿用上次选的项目
-  const [projectId, setProjectId] = useState(() => (remote ? (projectList.find((p) => p.id === projectFilter)?.id ?? projectList[0]?.id ?? '') : projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? '')));
+  const [projectId, setProjectId] = useState(() => (dispatching ? (projectList.find((p) => p.id === projectFilter)?.id ?? projectList[0]?.id ?? '') : projects[projectFilter] ? projectFilter : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? '')));
   // agent 的显示值每次现算（agent 列表后到时也能选上）：这次对话框里人选的 → 项目设置里的默认 → 设置里的默认（人上次选的）→ 第一个装好的
   const [pickedHere, setAgent] = useState('');
-  const projectAgent = remote ? undefined : usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
+  const projectAgent = dispatching ? undefined : usable.find((a) => a.id === projects[projectId]?.defaultAgent)?.id;
   const agent = usable.find((a) => a.id === pickedHere)?.id ?? projectAgent ?? usable.find((a) => a.id === remember.get('agent'))?.id ?? usable[0]?.id ?? '';
   const [mode, setMode] = useState<WorkspaceMode | ''>('');
   const [modeMissing, setModeMissing] = useState(false);
@@ -60,7 +64,7 @@ export function NewTask() {
   // 换了设备：项目是那台设备上的，之前选的项目和方式都作废
   const chooseDevice = (id: string) => {
     const d = others.find((x) => x.id === id);
-    setDeviceId(d ? id : '');
+    setDeviceId(id);
     setProjectId(d ? (dispatchableProjects(org, d)[0]?.id ?? '') : projects[remember.get('project')] ? remember.get('project') : (localList[0]?.id ?? ''));
     setAgent('');
     setMode('');
@@ -81,7 +85,7 @@ export function NewTask() {
     setGitInfo(null);
     setBase('');
     // 别的设备上的项目不在这里查分支：从那台设备上项目目录当前所在的分支开始
-    if (!projectId || remote) return;
+    if (!projectId || dispatching) return;
     let stale = false;
     void (async () => {
       // 查不到（比如 Host 比界面旧）就按添加项目时记下的「是不是 git 仓库」来
@@ -95,7 +99,7 @@ export function NewTask() {
     return () => {
       stale = true;
     };
-  }, [projectId, remote?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [projectId, dispatching]);
   const canWorktree = gitInfo ? gitInfo.isGit && gitInfo.hasCommits : !!project?.isGit;
   const chooseMode = (m: WorkspaceMode) => {
     setMode(m);
@@ -103,7 +107,8 @@ export function NewTask() {
     setError(null);
   };
   const missingProject = !!chosenAgent?.needsProject && !projectId;
-  const ready = !!title.trim() && !!agent && !missingProject && !denied && !busy;
+  const unavailable = (dispatching && !remote) || (!!projectId && !project);
+  const ready = !!title.trim() && !!agent && !unavailable && !missingProject && !denied && !busy && !(mode === 'worktree' && !canWorktree);
 
   const add = async () => {
     const dir = await pickProjectFolder();
@@ -136,8 +141,7 @@ export function NewTask() {
     // 只记人在这里亲手选的 agent：用了项目的默认，不该改掉设置里的默认。别的设备上的选择不记
     if (pickedHere && !remote) remember.set('agent', pickedHere);
     if (!remote) remember.set('project', projectId);
-    close();
-    useStore.getState().open({ name: 'task', taskId: r.data.taskId });
+    useStore.setState((s) => afterCreate(s, dispatching ? 'org' : 'personal', r.data.taskId));
   };
 
   // 底部左边那行字：会在哪里干活
@@ -150,29 +154,35 @@ export function NewTask() {
 
   return (
     <Dialog
-      id="nt-title"
+      id="nt-title" width={470}
+      head={<IconButton icon="x" label={t('desk.close')} onClick={close} />}
       title={t('newTask.title')}
       onClose={close}
+      onConfirm={create}
       footer={
         <>
-          <span className="inline-flex min-w-0 flex-[1_1_200px] items-center gap-1.5 text-[length:var(--fs2)] text-fg3">{where}</span>
+          <span className="inline-flex min-w-0 flex-1 items-center gap-1.5 text-[length:var(--fs3)] text-fg3">{where}</span>
           {order(
-            <Button kind="primary" hint={keyHint('enter')} disabled={!ready} onClick={() => void create()}>{t('newTask.create')}</Button>,
-            <Button hint={keyHint('esc')} onClick={close}>{t('common.cancel')}</Button>,
+            <Button kind="primary" title={keyHint('enter')} disabled={!ready} onClick={() => void create()}>{t(dispatching ? 'desk.send' : 'newTask.create')}</Button>,
+            <Button kind="ghost" onClick={close}>{t('common.cancel')}</Button>,
           )}
         </>
       }
     >
-      <div
-        className="flex flex-col gap-4"
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
-            e.preventDefault();
-            void create();
-          }
-        }}
-      >
-        <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-4">
+        {(org?.org || dispatching) && <div className="grid h-9 grid-cols-2 rounded-ctrl bg-well p-[3px]">
+          {[false, true].map((team) => <button type="button" key={String(team)} aria-pressed={dispatching === team}
+            onClick={() => {
+              if (dispatching === team) return;
+              setDispatching(team);
+              chooseDevice(team ? (filteredDevice?.id ?? others[0]?.id ?? '') : '');
+              if (team && !others.length) setProjectId('');
+            }} className={`flex items-center justify-center gap-1.5 rounded-[calc(var(--radius-ctrl)-2px)] text-xs ${dispatching === team ? 'bg-raised font-semibold shadow-xs' : 'text-fg3 hover:text-fg'}`}>
+            <Icon name={team ? 'people' : 'lock'} size={14} />{t(team ? 'desk.dispatch' : 'desk.personal')}
+          </button>)}
+        </div>}
+        <div>
+          {label(t('newTask.titleLabel'))}
           <input
             ref={box}
             type="text"
@@ -182,40 +192,24 @@ export function NewTask() {
             placeholder={t('newTask.titlePlaceholder')}
             onChange={(e) => setTitle(e.target.value)}
             onKeyDown={(e) => {
-              // 输入法正在选字时的回车不算
-              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-              // 不往外冒泡：外层 div 也接 Ctrl+Enter，冒上去会再建一个任务
+              // 标题里普通回车也可以创建；组合键由整个对话框统一处理。
+              if (e.key !== 'Enter' || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing || e.repeat || e.defaultPrevented) return;
               e.preventDefault();
-              e.stopPropagation();
               void create();
             }}
-            className="block h-[calc(var(--ctrl-h)+8px)] w-full rounded-ctrl border border-accent-fg bg-field px-2.5 text-fg outline-0"
+            className="block h-[calc(var(--ctrl-h)+8px)] w-full rounded-ctrl border border-edge bg-field px-2.5 text-fg outline-0 focus:border-accent-fg"
           />
-          <span className="text-[length:var(--fs2)] text-fg3">{t('newTask.titleHint')}</span>
         </div>
-
-        {others.length > 0 && (
-          <div className="flex flex-col gap-1.5">
-            {label(t('newTask.device'))}
-            <Popup
-              block
-              icon="monitor"
-              label={t('newTask.device')}
-              value={deviceId}
-              onChange={chooseDevice}
-              options={[{ value: '', label: t('newTask.deviceLocal') }, ...others.map((d) => ({ value: d.id, label: d.online ? deviceLabel(org, d) : t('newTask.deviceOffline', { name: deviceLabel(org, d) }) }))]}
-            />
-            {remote && (
-              <span className={`text-[length:var(--fs2)] ${denied ? 'text-red' : 'text-fg3'}`}>
-                {denied
-                  ? t('newTask.remoteDenied', { device: remoteLabel })
-                  : [t('newTask.remoteNote', { device: remoteLabel }), remote.online ? '' : t('newTask.remoteOffline'), !mineToo && remote.policy.accept === 'manual' ? t('newTask.remoteManual') : ''].filter(Boolean).join('')}
-              </span>
-            )}
-          </div>
-        )}
-        <div className="flex flex-wrap gap-3">
-          <div className="min-w-0 flex-[1_1_200px]">
+        {dispatching && (others.length ? <div>
+          {label(t('desk.device'))}
+          <Popup block icon="monitor" label={t('desk.device')} value={deviceId} onChange={chooseDevice}
+            options={[...(!remote ? [{ value: '', label: t('desk.missingDevice') }] : []), ...others.map((d) => ({ value: d.id, label: d.online ? deviceLabel(org, d) : t('newTask.deviceOffline', { name: deviceLabel(org, d) }) }))]} />
+          {denied && <p className="mt-1 text-xs text-red">{t('newTask.remoteDenied', { device: remoteLabel })}</p>}
+          {remote && !remote.online && <p className="mt-1 text-xs text-fg2">{t('newTask.remoteOffline')}</p>}
+        </div> : <p className="text-xs leading-5 text-fg2">{t('desk.noDevice')}</p>)}
+        {unavailable && (!dispatching || !!others.length) && <p role="alert" className="text-xs text-red">{t('desk.missingDevice')}</p>}
+        {(!dispatching || remote) && <div className="grid grid-cols-2 gap-3.5">
+          <div className="min-w-0">
             {label(t('newTask.project'))}
             <div className="flex items-center gap-1.5">
               <Popup
@@ -226,32 +220,29 @@ export function NewTask() {
                 onChange={chooseProject}
                 options={[{ value: '', label: projectList.length ? t('newTask.noProject') : remote ? t('newTask.noRemoteProjects') : t('newTask.noProjects') }, ...projectList.map((p) => ({ value: p.id, label: p.name }))]}
               />
-              {!remote && <Button kind="ghost" icon="plus" onClick={() => void add()} title={t('nav.addProject')}>{t('newTask.addProject')}</Button>}
+              {!dispatching && <IconButton icon="plus" onClick={() => void add()} label={t('nav.addProject')} />}
             </div>
           </div>
-          <div className="min-w-0 flex-[1_1_200px]">
-            {label(t('newTask.agent'))}
-            <Popup block icon="spark" label={t('newTask.agent')} value={agent} onChange={setAgent} options={usable.map((a) => ({ value: a.id, label: a.label }))} />
+          <div className="min-w-0">
+            {label(t('desk.agentLabel'))}
+            <Popup block icon="spark" label={t('desk.agentLabel')} value={agent} onChange={setAgent} options={usable.map((a) => ({ value: a.id, label: a.label }))} />
             {!pickedHere && projectAgent && <span className="mt-1 block text-[length:var(--fs2)] text-fg3">{t('newTask.projectAgent')}</span>}
           </div>
-        </div>
-        {missingProject && <span className="-mt-2 text-[length:var(--fs2)] text-amber">{t('newTask.needsProject', { agent: chosenAgent?.label ?? '' })}</span>}
+        </div>}
+        {(!dispatching || remote) && !agent && <span role="alert" className="text-xs text-red">{t('desk.missingAgent')}</span>}
+        {missingProject && <span className="-mt-2 text-[length:var(--fs2)] text-red">{t('newTask.needsProject', { agent: chosenAgent?.label ?? '' })}</span>}
 
-        {/* 在哪里干活必须由人明确选：这决定 agent 会不会直接改项目目录里的文件。没选时整块用琥珀色提醒。 */}
+        {/* 换项目或设备时把选择作废，两种工作方式都不预选。 */}
         {project && (
-          <fieldset
-            aria-required="true"
-            aria-invalid={modeMissing && !mode}
-            className={`m-0 flex min-w-0 flex-col gap-2 rounded-[calc(var(--radius-ctrl)+2px)] border-2 px-3 pb-3 pt-1.5 ${mode ? 'border-line' : modeMissing ? 'border-red bg-amber-soft' : 'border-amber-line bg-amber-soft'}`}
-          >
-            <legend className={`px-1 text-[length:var(--fs2)] font-semibold ${mode ? 'text-fg2' : modeMissing ? 'text-red' : 'text-amber'}`}>{t('newTask.where')}</legend>
-            {!mode && <p className={`m-0 text-[length:var(--fs2)] font-medium ${modeMissing ? 'text-red' : 'text-amber'}`}>{t('newTask.whereHint', { agent: chosenAgent?.label ?? 'agent' })}</p>}
-            <div className="flex flex-wrap gap-2">
+          <fieldset aria-required="true" aria-invalid={modeMissing && !mode} className="m-0 min-w-0 border-none p-0">
+            <legend className="mb-1.5 text-xs font-semibold text-fg2">{t('desk.where')} <span className={`ml-1 text-[11px] font-normal ${modeMissing ? 'text-red' : 'text-fg3'}`}>{t('desk.chooseEach')}</span></legend>
+            <div className="flex flex-col gap-2">
               {MODES.map((m) => {
                 const blocked = m.id === 'worktree' && !canWorktree;
                 return (
-                  <label key={m.id} className={`flex min-w-0 flex-[1_1_200px] gap-2 rounded-[calc(var(--radius-ctrl)+2px)] border p-2.5 ${mode === m.id ? 'border-accent-fg bg-accent-soft' : 'border-line bg-surface'} ${blocked ? 'opacity-55' : 'cursor-pointer'}`}>
-                    <input type="radio" name="workspace-mode" value={m.id} checked={mode === m.id} disabled={blocked} onChange={() => chooseMode(m.id)} className="mt-[3px] accent-accent" />
+                  <label key={m.id} className={`flex min-w-0 items-center gap-2.5 rounded-ctrl border p-2.5 ${mode === m.id ? 'border-accent-fg bg-accent-soft' : 'border-edge bg-surface'} ${blocked ? 'opacity-55' : 'cursor-pointer'}`}>
+                    <input type="radio" name="workspace-mode" value={m.id} checked={mode === m.id} disabled={blocked} onChange={() => chooseMode(m.id)} className="size-3.5 accent-accent" />
+                    <Icon name={m.id === 'in_place' ? 'folder' : 'branch'} size={15} />
                     <span className="flex min-w-0 flex-col gap-0.5">
                       <span className="font-semibold">{t(m.name)}</span>
                       <span className="break-words text-[length:var(--fs2)] leading-[17px] text-fg2">
@@ -271,6 +262,9 @@ export function NewTask() {
             )}
           </fieldset>
         )}
+        {(!dispatching || (remote && !denied)) && <p className="m-0 text-xs leading-5 text-fg2">{remote
+          ? t('desk.sharedNote', { who: !mineToo && remote.policy.accept === 'manual' ? t('desk.manual', { name: deviceLabel(org, remote, true) }) : '' })
+          : t('desk.start')}</p>}
         {error && <span role="alert" className="text-[length:var(--fs)] font-semibold text-red">{error}</span>}
       </div>
     </Dialog>

@@ -2,11 +2,30 @@ import { useEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode 
 import type { TaskStatus } from '@amotask/protocol';
 import { isMac } from './host';
 import { t, type MsgKey } from './i18n';
+import { isApprovalFocus, isConfirmKey } from './workbench';
 
 // 基础部件，照着设计稿的控件库（docs/design/source/lib.mjs）做。
-// 尺寸都走样式变量（index.css）：mac 控件高 28、导航行 28；Windows 控件高 32、导航行 36。
+// 颜色和控件尺寸由 index.css 里的主题变量决定。
 
 const PATHS = {
+  sidebar: <><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" /><path d="M6 3v10" /></>,
+  list: <path d="M5.5 3.5H14M5.5 8H14M5.5 12.5H14M2 3.5h.3M2 8h.3M2 12.5h.3" />,
+  tasks: <path d="M6.5 3.5H14M6.5 8H14M6.5 12.5H14M1.5 3l1 1L4 2M1.5 7.5l1 1L4 6.5M1.5 12l1 1L4 11" />,
+  inbox: <path d="M1.5 9.5 4 2.8h8l2.5 6.7v3.6h-13ZM2 9h3l1.3 2h3.4L11 9h3" />,
+  lock: <><rect x="3.5" y="7" width="9" height="7" rx="1.5"/><path d="M5 7V5a3 3 0 0 1 6 0v2M8 10v1"/></>,
+  cube: <path d="m8 1 6 3.5v7L8 15l-6-3.5v-7L8 1Zm0 14V8l6-3.5M2 4.5 8 8m-3-5.25 6 3.5" />,
+  layers: <path d="m1.5 5 6.5-3.5L14.5 5 8 8.5 1.5 5ZM1.5 8 8 11.5 14.5 8M1.5 11 8 14.5l6.5-3.5" />,
+  book: <path d="M8 4Q5 2 1.5 2.5v10Q5 12 8 14q3-2 6.5-1.5v-10Q11 2 8 4v10" />,
+  filter: <><path d="M2 3.5h2m3 0h7M2 8h7m3 0h2M2 12.5h3m3 0h6"/><circle cx="5.5" cy="3.5" r="1.4"/><circle cx="10.5" cy="8" r="1.4"/><circle cx="6.5" cy="12.5" r="1.4"/></>,
+  sort: <path d="M2 3.5h9M2 7h6m-6 3.5h4M11.5 7v6m-2.8-2.8 2.8 2.8 2.8-2.8" />,
+  diff: <><rect x="2.5" y="1.5" width="11" height="13" rx="1.2"/><path d="M6 5.5h4M8 3.5v4M6 11h4"/></>,
+  clock: <><circle cx="8" cy="8" r="6.25"/><path d="M8 4v4l3 2"/></>,
+  progress: <><circle cx="8" cy="8" r="6.25"/><path d="M8 3.5a4.5 4.5 0 0 1 0 9Z" fill="currentColor" stroke="none"/></>,
+  eye: <><path d="M1 8q7-10 14 0Q8 18 1 8Z"/><circle cx="8" cy="8" r="2"/></>,
+  complete: <><circle cx="8" cy="8" r="6.25"/><path d="m5 8 2 2 4-4"/></>,
+  todo: <circle cx="8" cy="8" r="6.25" strokeDasharray="2 2"/>,
+  arrow: <path d="M2 8h12m-5-5 5 5-5 5"/>,
+  join: <><circle cx="6" cy="5" r="2.5"/><path d="M1.5 14v-1a4.5 3.5 0 0 1 9 0v1M11 7h4m-2-2v4"/></>,
   board: <><rect x="2" y="2.5" width="3.5" height="11" rx="1" /><rect x="6.25" y="2.5" width="3.5" height="7.5" rx="1" /><rect x="10.5" y="2.5" width="3.5" height="9.5" rx="1" /></>,
   bell: <><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11Z" /><path d="M6.5 14h3" /></>,
   monitor: <><rect x="2" y="3" width="12" height="8" rx="1.5" /><path d="M6 13.5h4M8 11v2.5" /></>,
@@ -45,7 +64,7 @@ export type IconName = keyof typeof PATHS;
 
 export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
       {PATHS[name]}
     </svg>
   );
@@ -55,6 +74,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 export const deviceIcon: IconName = isMac ? 'laptop' : 'monitor';
 
 const LOOK = {
+  amber: 'bg-amber-solid text-on-amber border-amber-line',
   primary: 'bg-accent text-on-accent border-accent',
   secondary: 'bg-raised text-fg border-line',
   ghost: 'bg-transparent text-fg2 border-transparent hover:text-fg',
@@ -85,7 +105,7 @@ export function IconButton({ icon, label, filled, className = '', ...rest }: But
       aria-label={label}
       title={label}
       {...rest}
-      className={`inline-flex size-[var(--ctrl-h)] shrink-0 items-center justify-center rounded-ctrl disabled:opacity-50 ${filled ? 'bg-bubble text-fg3' : 'text-fg2 hover:text-fg'} ${className}`}
+      className={`inline-flex size-[var(--ctrl-h)] shrink-0 items-center justify-center rounded-ctrl disabled:opacity-50 ${filled ? 'bg-bubble text-fg3' : 'text-fg2 hover:bg-sel/60 hover:text-fg'} ${className}`}
     >
       <Icon name={icon} />
     </button>
@@ -227,13 +247,36 @@ export function Menu({ items, label }: { items: (MenuItem | 'sep')[]; label: str
   );
 }
 
+// 快捷键和点击按钮走同一条批准路径，弹窗和菜单打开时不响应。
+export function useApprovalShortcut(enabled: boolean, taskId: string, itemId: string, approve: () => void) {
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isConfirmKey(e) || document.querySelector('[aria-modal=true], [role=menu], [role=listbox]')) return;
+      const active = document.activeElement;
+      if (!(active instanceof HTMLElement) || !isApprovalFocus(active, taskId, itemId)) return;
+      e.preventDefault();
+      approve();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [enabled, taskId, itemId, approve]);
+}
+
 // 盖在窗口上的对话框，照设计稿：mac 圆角 12、标题 15；Windows 圆角 8、标题 20、按钮区有底色
-export function Dialog({ id, title, head, children, footer, width = 600, onClose, role = 'dialog' }: {
-  id: string; title: ReactNode; head?: ReactNode; children: ReactNode; footer: ReactNode; width?: number; onClose(): void; role?: 'dialog' | 'alertdialog';
+export function Dialog({ id, title, head, children, footer, width = 600, onClose, onConfirm, role = 'dialog' }: {
+  id: string; title: ReactNode; head?: ReactNode; children: ReactNode; footer: ReactNode; width?: number; onClose(): void; onConfirm?(): void; role?: 'dialog' | 'alertdialog';
 }) {
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-scrim p-6" onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <div role={role} aria-modal="true" aria-labelledby={id} style={{ width }} className={`relative box-border max-w-full overflow-hidden rounded-dialog border border-line shadow-dialog ${isMac ? 'bg-surface' : 'bg-window'}`}>
+    <div className="absolute inset-0 z-30 flex items-center justify-center bg-scrim p-3 backdrop-blur-[3px] sm:p-5" onKeyDown={(e) => {
+      if (e.key === 'Escape') onClose();
+      if (onConfirm && isConfirmKey(e.nativeEvent)) {
+        e.preventDefault();
+        e.stopPropagation();
+        onConfirm();
+      }
+    }}>
+      <div role={role} aria-modal="true" aria-labelledby={id} style={{ width }} className={`relative box-border max-h-full max-w-full overflow-y-auto rounded-dialog border border-line shadow-dialog ${isMac ? 'bg-surface' : 'bg-window'}`}>
         <div className={`flex flex-col gap-4 ${isMac ? 'px-5 pb-4 pt-[18px]' : 'px-6 pb-5 pt-6'}`}>
           <div className="flex items-center justify-between gap-3">
             <h1 id={id} className={`m-0 font-semibold ${isMac ? 'text-[15px]' : 'text-[20px] leading-7'}`}>{title}</h1>
@@ -258,4 +301,17 @@ export function useMinuteTick(): number {
     return () => clearInterval(id);
   }, []);
   return now;
+}
+
+// 同一项目在导航、卡片和任务页使用相同的标记，不把颜色当作状态。
+export function ProjectIcon({ id, size = 16 }: { id?: string | null; size?: number }) {
+  const marks = [['cube', 'text-accent-fg'], ['layers', 'text-green'], ['book', 'text-review']] as const;
+  const n = Array.from(id ?? '').reduce((sum, c) => sum + c.charCodeAt(0), 0);
+  const [name, color] = marks[n % marks.length]!;
+  return <span className={`inline-flex shrink-0 ${color}`}><Icon name={name} size={size} /></span>;
+}
+
+export function Avatar({ name, large = false }: { name: string; large?: boolean }) {
+  const color = ['bg-accent-soft text-accent-fg', 'bg-green-soft text-green', 'bg-review/15 text-review'][name.charCodeAt(0) % 3] ?? 'bg-well';
+  return <span aria-hidden="true" className={`inline-flex shrink-0 items-center justify-center rounded-full border border-current/10 font-medium ${color} ${large ? 'size-[42px] text-base' : 'size-4 text-[10px]'}`}>{Array.from(name)[0]}</span>;
 }
