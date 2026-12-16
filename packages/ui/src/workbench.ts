@@ -89,6 +89,7 @@ export type Row = {
   id: string; title: string; projectId: string | null; at: number;
   local: boolean; shared: boolean; sent: boolean; mine: boolean; actionable: boolean;
   joined: boolean; // 我是这个任务的协作成员：能对话、答审批，开始、收尾、放弃轮不到我
+  gone: boolean; // 执行设备已经不在组织里了：只剩主机上存的那份，谁也操作不了
   column: Column; group: Group; orgTask?: OrgTask;
 } & ({ task: Task; incoming?: never } | { task?: never; incoming: Incoming });
 
@@ -99,6 +100,15 @@ export function roleOf(org: OrgState | null | undefined, t: Pick<OrgTask, 'creat
   if (!t || !me) return 'view';
   if (t.createdBy === me || org.devices.find((d) => d.id === t.deviceId)?.memberId === me) return 'full';
   return (t.participants ?? []).includes(me) ? 'collab' : 'view';
+}
+// 执行设备已经不在组织里了（退出或被移出）：命令转不过去，只剩主机上存的那份。还在本机等着发出去的不算
+export function deviceGone(org: OrgState | null | undefined, t: Pick<OrgTask, 'deviceId' | 'delivery'> | null | undefined): boolean {
+  return !!t && !!org?.org && org.devices.length > 0 && t.delivery !== 'outbox' && !org.devices.some((d) => d.id === t.deviceId);
+}
+// 这类单子谁能归档收起、放回任务板：发起人、组织的所有者和管理员
+export function canShelve(org: OrgState | null | undefined, t: Pick<OrgTask, 'deviceId' | 'delivery' | 'createdBy'> | null | undefined): boolean {
+  const me = org?.me;
+  return !!me && !!t && deviceGone(org, t) && (t.createdBy === me.memberId || me.role !== 'member');
 }
 // 一条消息是谁发的（成员编号）。带 by 的是经主机从别的设备发来的；不带的是在执行设备上发的，也就是设备的主人
 export function senderOf(org: OrgState | null | undefined, t: Pick<OrgTask, 'deviceId'> | null | undefined, by?: string): string | null {
@@ -157,6 +167,7 @@ export function entriesFor(s: Snapshot): Row[] {
     const device = orgTask && devices.get(orgTask.deviceId);
     const owner = !!me && device?.memberId === me.memberId;
     const joined = !local && !sent && !owner && !!me && !!orgTask?.participants?.includes(me.memberId);
+    const gone = !local && deviceGone(s.org, orgTask);
     const mine = local || sent || owner || joined;
     // 投递和权限变化可能先于待答快照到达。此处只决定入口是否可见，实际授权由执行端判断。
     const reachable = local || !!(mine && s.org?.connected && device?.online && orgTask?.delivery === 'delivered');
@@ -166,7 +177,7 @@ export function entriesFor(s: Snapshot): Row[] {
     const column = phase(task, neverStarted(s, task));
     const waiting = (reachable && task.status === 'needs_input' && pending.has(id) && canAnswer) || (actionable && task.status === 'failed');
     rows.push({ id, title: task.title, at: task.updatedAt, projectId: task.projectId, task, orgTask,
-      local, shared: !!orgTask || incoming.has(id), sent, mine, joined, actionable, column, group: waiting ? 'waiting' : column });
+      local, shared: !!orgTask || incoming.has(id), sent, mine, joined, gone, actionable, column, group: waiting ? 'waiting' : column });
   };
   for (const task of Object.values(s.tasks)) add(task, true);
   for (const x of Object.values(s.orgTasks)) {
@@ -176,7 +187,7 @@ export function entriesFor(s: Snapshot): Row[] {
   for (const [id, item] of incoming) {
     if (s.tasks[id]) continue;
     rows.push({ id, title: item.title, projectId: item.projectId, at: item.at, incoming: item, orgTask: s.orgTasks[id],
-      local: true, shared: true, sent: false, mine: true, joined: false, actionable: true, column: 'todo', group: 'waiting' });
+      local: true, shared: true, sent: false, mine: true, joined: false, gone: false, actionable: true, column: 'todo', group: 'waiting' });
   }
   return rows;
 }
@@ -195,7 +206,7 @@ export function sortRows(rows: Row[], sort: Sort) {
 }
 
 export function inInbox(row: Row) {
-  return row.group === 'waiting' || (row.mine && !row.joined && row.task?.status === 'in_review');
+  return row.group === 'waiting' || (row.mine && !row.joined && !row.gone && row.task?.status === 'in_review');
 }
 
 export function matchesQuery(row: Row, query: string, project?: string, branch?: string | null) {

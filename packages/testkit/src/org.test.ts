@@ -754,6 +754,65 @@ test('换组织期间原单和个人任务不能被远程操作；回原组织�
   expect(await onB.command('task.update', { taskId: personal, title: '不能改' })).toMatchObject({ ok: false, code: 'not_permitted' });
 });
 
+test('执行设备退出组织后：发起人、所有者和管理员能把它的单子归档收起、放回，别的成员不能；设备重新加入后接回并回到任务板', async () => {
+  const { a, b, org, bId, projectId } = await pair();
+  const c = await boot();
+  await must(joinOrg(c, org, '周衡'));
+  const shelve = (h: TestHost, taskId: string, on: boolean) => h.client.command('org.shelve', { taskId, on });
+
+  // 甲派给乙一张，丙也派给乙一张，都做到待审阅
+  const mine = (await must<{ taskId: string }>(dispatch(a, bId, projectId, '甲派的'))).taskId;
+  const theirs = (await must<{ taskId: string }>(dispatch(c, bId, projectId, '丙派的'))).taskId;
+  for (const taskId of [mine, theirs]) {
+    await must(b.client.command('run.start', { taskId, prompt: '先做到待审阅' }));
+    const { sessionId, itemId } = (await b.waitFor('approval.requested', (e) => e.payload.taskId === taskId, SLOW)).payload;
+    await must(b.client.command('approval.respond', { sessionId, itemId, decision: 'approve' }));
+    await until('做到待审阅', async () => (await orgTask(a, taskId))?.task.status === 'in_review');
+  }
+
+  // 设备还在组织里：不走这条路，照常在任务里操作
+  expect(await shelve(a, mine, true)).toMatchObject({ ok: false, code: 'device_present' });
+
+  // 乙退出：两张单子还在任务板上，挂在已经不存在的设备上，谁也操作不了
+  await must(b.client.command('org.leave', {}));
+  await until('甲看到乙的设备没了', async () => !(await stateOf(a)).devices.some((d) => d.id === bId));
+  expect(await orgTask(a, mine)).toMatchObject({ deviceId: bId, shelved: null, task: { archived: false, status: 'in_review' } });
+  expect(await new RemoteClient(a.client, bId).command('run.finish', { taskId: mine, action: 'keep' })).toMatchObject({ ok: false });
+
+  // 丙是普通成员：自己派的那张能归档，甲派的那张不行
+  expect(await shelve(c, mine, true)).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect(await shelve(c, theirs, true)).toEqual({ ok: true, data: {} });
+  // 甲是所有者：都能归档。归档只是从任务板上收起来，状态和对话记录都留着
+  expect(await shelve(a, mine, true)).toEqual({ ok: true, data: {} });
+  expect(await shelve(a, mine, true)).toEqual({ ok: true, data: {} });
+  const aMe = (await stateOf(a)).me!.memberId;
+  for (const h of [a, c]) await until('两边都看到归档了', async () => (await orgTask(h, mine))?.shelved?.by === aMe && (await orgTask(h, theirs))?.task.archived === true);
+  expect(await orgTask(a, mine)).toMatchObject({ task: { archived: true, status: 'in_review' }, deviceId: bId });
+  const sessions = (await new RemoteClient(a.client, bId).query('session.byTask', { taskId: mine })).data;
+  expect(sessions).toHaveLength(1);
+  expect((await new RemoteClient(a.client, bId).query('session.items', { sessionId: sessions[0]!.id })).data.length).toBeGreaterThan(0);
+
+  // 放回任务板：发起人和管理员能放，别人不能
+  expect(await shelve(c, mine, false)).toMatchObject({ ok: false, code: 'not_permitted' });
+  expect(await shelve(a, theirs, false)).toEqual({ ok: true, data: {} });
+  await until('丙派的那张回到任务板', async () => (await orgTask(c, theirs))?.task.archived === false && (await orgTask(c, theirs))?.shelved === null);
+  const log = (await a.client.query('org.audit', {})).data;
+  expect(log.filter((x) => x.action === 'task.shelved').map((x) => x.memberName).sort()).toEqual(['周衡', '陈屿']);
+  expect(log.some((x) => x.action === 'task.unshelved' && x.taskId === theirs && x.memberName === '陈屿')).toBe(true);
+
+  // 乙那台电脑重新加入：归档着的那张也接回来，回到任务板，又能操作了
+  await must(joinOrg(b, org, '林夏'));
+  const after = (await stateOf(b)).me!.deviceId;
+  expect(after).not.toBe(bId);
+  for (const taskId of [mine, theirs]) await until('接回到新的设备编号上', async () => {
+    const t = await orgTask(a, taskId);
+    return t?.deviceId === after && t.shelved === null && !t.task.archived;
+  });
+  expect(await shelve(a, mine, true)).toMatchObject({ ok: false, code: 'device_present' });
+  await must(new RemoteClient(a.client, after).command('run.finish', { taskId: mine, action: 'keep' }));
+  await until('甲收尾了', async () => (await orgTask(a, mine))?.task.status === 'done');
+});
+
 test('移除设备、退出组织、解散组织', async () => {
   const { a, b, org, bId, projectId } = await pair();
   const c = await boot();

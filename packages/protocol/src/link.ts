@@ -72,6 +72,7 @@ export interface HubMethods {
   pending: [Record<string, never>, RemotePending[]];
   audit: [{ limit: number }, AuditEntry[]];
   participant: [{ taskId: string; memberId: string; on: boolean }, { task: OrgTask }]; // 加、移除协作成员
+  shelve: [{ taskId: string; on: boolean }, { task: OrgTask }]; // 执行设备已退出的单子：归档收起，或放回任务板
 }
 
 // Hub → 设备的请求

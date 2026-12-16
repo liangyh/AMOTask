@@ -285,6 +285,12 @@ export const commandDefs = {
     payload: z.object({ taskId: z.string(), memberId: z.string() }),
     result: z.object({}),
   },
+  'org.shelve': {
+    // 执行设备已经退出组织的单子：归档收起来（on），或者放回任务板（off）。发起人、所有者、管理员能做。
+    // 只动主机上的任务板，不碰那台电脑上的任务；对话记录留着。那台设备重新加入后会自动接回、回到任务板
+    payload: z.object({ taskId: z.string(), on: z.boolean() }),
+    result: z.object({}),
+  },
   'org.watch': {
     // 开始或停止实时接收一个远程任务的会话内容（打开、离开它的任务页时发）
     payload: z.object({ taskId: z.string(), on: z.boolean() }),

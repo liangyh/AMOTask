@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { Session } from '@amotask/protocol';
 import { createTestHost } from './index';
-import { addableMembers, afterCreate, afterLeavingOrg, ComposerDrafts, entriesFor, inInbox, roleOf, senderOf, isApprovalFocus, isConfirmKey, isPendingApproval, keyboardWidth, listFit, listTaskView, matchesFilters, matchesQuery, paneMax, resizedWidth, SessionLoads, sortRows, taskRequest, visibleIn, visibleTaskTab } from '@amotask/ui/workbench';
+import { addableMembers, afterCreate, canShelve, deviceGone, afterLeavingOrg, ComposerDrafts, entriesFor, inInbox, roleOf, senderOf, isApprovalFocus, isConfirmKey, isPendingApproval, keyboardWidth, listFit, listTaskView, matchesFilters, matchesQuery, paneMax, resizedWidth, SessionLoads, sortRows, taskRequest, visibleIn, visibleTaskTab } from '@amotask/ui/workbench';
 
 test('拖动分隔线：向右拉会加宽任务列表、缩窄右侧面板，两个方向都保留对话空间', () => {
   expect(resizedWidth('list', 350, 48, 900)).toBe(398);
@@ -105,7 +105,7 @@ test('协作成员：任务算「与我有关」，轮到我答的审批进「�
       devices: [device('mine', 'me'), device('theirs', 'owner')],
     };
     const shared = (id: string, status: typeof base.status, participants: string[]) => ({
-      task: { ...base, id, status }, deviceId: 'theirs', createdBy: 'creator', delivery: 'delivered' as const, reason: '', projectName: '', workspace: null, waiting: null, participants,
+      task: { ...base, id, status }, deviceId: 'theirs', createdBy: 'creator', delivery: 'delivered' as const, reason: '', projectName: '', workspace: null, waiting: null, participants, shelved: null,
     });
     const orgTasks = { ask: shared('ask', 'needs_input', ['me']), review: shared('review', 'in_review', ['me']), failed: shared('failed', 'failed', ['me']), watch: shared('watch', 'needs_input', []) };
     const snapshot = { tasks: {}, orgTasks, org, incoming: [], pending: [{ taskId: 'ask' }, { taskId: 'watch' }], workspaces: {} };
@@ -145,6 +145,22 @@ test('协作成员：任务算「与我有关」，轮到我答的审批进「�
     expect(addableMembers(withPolicy({ dispatch: 'org' }), sent).members.map((m) => m.id)).toEqual(['creator', 'other']);
     expect(addableMembers(withPolicy({ dispatch: 'members', members: ['other', 'third'] }), sent).members.map((m) => m.id)).toEqual(['other']);
     expect(addableMembers(withPolicy({ dispatch: 'owner' }), sent)).toEqual({ members: [], ownerOnly: true });
+    // 执行设备已经不在组织里：单子不算等我验收，也不进「需要你」；发起人、所有者、管理员能归档，别的成员不能
+    const lost = { ...shared('lost', 'in_review', []), createdBy: 'me', deviceId: 'left' };
+    const lostRow = entriesFor({ ...snapshot, orgTasks: { lost } })[0]!;
+    expect(lostRow).toMatchObject({ gone: true, mine: true, actionable: false, group: 'review' });
+    expect(inInbox(lostRow)).toBe(false);
+    expect(deviceGone(org, lost)).toBe(true);
+    expect(deviceGone(org, orgTasks.ask)).toBe(false);
+    expect(deviceGone(org, { ...lost, delivery: 'outbox' })).toBe(false); // 还在本机等着发出去的不算
+    expect(deviceGone({ ...org, devices: [] }, lost)).toBe(false); // 设备名单还没同步到，不乱下结论
+    expect(canShelve(org, lost)).toBe(true);
+    expect(canShelve(org, { ...lost, createdBy: 'creator' })).toBe(false);
+    expect(canShelve({ ...org, me: { ...org.me, role: 'admin' } }, { ...lost, createdBy: 'creator' })).toBe(true);
+    expect(canShelve({ ...org, me: { ...org.me, role: 'admin' } }, orgTasks.ask)).toBe(false); // 设备还在：照常在任务里操作
+    // 归档之后不在任务板上
+    expect(entriesFor({ ...snapshot, orgTasks: { lost: { ...lost, task: { ...lost.task, archived: true }, shelved: { by: 'me', at: 1 } } } })).toEqual([]);
+
     // 我是设备主人：不受自己的派发策略限制
     const onMine = { ...orgTasks.watch, deviceId: 'mine', participants: [] };
     expect(addableMembers({ ...org, devices: [device('mine', 'me', { dispatch: 'owner' })] }, onMine)).toMatchObject({ ownerOnly: false, members: [{ id: 'owner' }, { id: 'other' }, { id: 'third' }] });

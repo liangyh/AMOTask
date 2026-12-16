@@ -290,6 +290,8 @@ export const OrgTaskSchema = z.object({
   waiting: z.enum(['approval', 'question']).nullable().default(null), // 在等人处理什么
   // 协作成员（成员编号）：发起人和设备主人之外，也能在任务里对话、答审批、换 agent 的人。开始、收尾、放弃还是只有发起人和设备主人能做
   participants: z.array(z.string()).default([]),
+  // 执行设备退出组织之后，发起人、所有者或管理员把这张单子归档收了起来（谁、什么时候）。记录都留着；那台设备重新加入、接回任务时清掉
+  shelved: z.object({ by: z.string(), at: z.number() }).nullable().default(null),
 });
 export type OrgTask = z.infer<typeof OrgTaskSchema>;
 

@@ -147,8 +147,8 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
   const reportOf = (d: DeviceRow) => JSON.parse(d.report) as DeviceReport;
   const policyOf = (d: DeviceRow) => JSON.parse(d.policy) as DevicePolicy;
   const taskRow = (id: string) => db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as TaskRow | undefined;
-  // 以前存下的任务没有 participants
-  const readTask = (text: string): OrgTask => ({ participants: [], ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
+  // 以前存下的任务没有 participants、shelved
+  const readTask = (text: string): OrgTask => ({ participants: [], shelved: null, ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
   const orgTask = (id: string): OrgTask | null => {
     const r = taskRow(id);
     return r ? readTask(r.data) : null;
@@ -210,7 +210,8 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       if (!accepted.has(t.task.id) || t.delivery === 'rejected') continue;
       const after = row.cursor ?? 0;
       cursor = Math.min(cursor ?? after, after);
-      moved.push({ task: { ...t, deviceId: d.id, delivery: 'delivered', reason: '' }, after });
+      // 设备不在的时候被人归档收起来的：设备回来了，放回任务板
+      moved.push({ task: { ...t, deviceId: d.id, delivery: 'delivered', reason: '', ...(t.shelved ? { shelved: null, task: { ...t.task, archived: false } } : {}) }, after });
     }
     if (!moved.length) return cursor;
     // 旧版可能已经重新加入并同步了新单。回到最早的缺口时，不重复应用其他单的事件和审计。
@@ -524,7 +525,7 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
         id: req.id, title: req.title.trim(), need: '', status: 'backlog', agent: req.agent ?? report.agents.find((a) => a.installed)?.id ?? '',
         projectId: req.projectId ?? null, workspaceMode: req.projectId ? (req.workspaceMode ?? null) : null, baseBranch: req.baseBranch ?? null, archived: false, number: 0, createdAt: now, updatedAt: now,
       };
-      const t: OrgTask = { task, deviceId: d.id, createdBy: c.memberId, delivery: 'queued', reason: '', projectName: project?.name ?? '', workspace: null, waiting: null, participants: [] };
+      const t: OrgTask = { task, deviceId: d.id, createdBy: c.memberId, delivery: 'queued', reason: '', projectName: project?.name ?? '', workspace: null, waiting: null, participants: [], shelved: null };
       db.prepare('INSERT INTO tasks (id, device_id, request, data, created_at) VALUES (?, ?, ?, ?, ?)').run(task.id, d.id, JSON.stringify(req), JSON.stringify(t), now);
       audit(db, { memberId: c.memberId, deviceId: d.id, taskId: task.id, action: 'task.dispatched', detail: `把任务「${task.title}」派给了「${report.name}」` });
       broadcast('task', { task: t });
@@ -638,6 +639,28 @@ export async function startHub(opts: HubOptions): Promise<HubHandle> {
       const next: OrgTask = { ...now, participants: list };
       const name = target?.name ?? '一个已经不在组织里的成员';
       audit(db, { memberId: c.memberId, deviceId: t.deviceId, taskId: t.task.id, action: on ? 'task.participantAdded' : 'task.participantRemoved', detail: on ? `把「${name}」加进了任务「${t.task.title}」当协作成员` : leaving ? `退出了任务「${t.task.title}」的协作` : `把「${name}」移出了任务「${t.task.title}」的协作成员` });
+      taskChanged(next);
+      return { task: next };
+    },
+    shelve(c, p) {
+      const t = orgTask(String(p.taskId));
+      if (!t) throw new HubError('not_found', '组织任务板上没有这个任务');
+      if (t.createdBy !== c.memberId && !isAdmin(c)) throw new HubError('not_permitted', '只有任务的发起人、组织的所有者和管理员能处理执行设备已经退出的任务');
+      // 设备还在组织里：照常在任务里归档、放弃，那些会落到执行设备上
+      const d = deviceRow(t.deviceId);
+      if (d && !d.removed) throw new HubError('device_present', `「${reportOf(d).name}」还在组织里，请直接在任务里操作`);
+      const name = d ? reportOf(d).name : '执行设备';
+      if (p.on) {
+        if (t.shelved) return { task: t };
+        if (t.task.archived) throw new HubError('archived', '这个任务已经归档了');
+        const next: OrgTask = { ...t, task: { ...t.task, archived: true }, shelved: { by: c.memberId, at: Date.now() } };
+        audit(db, { memberId: c.memberId, deviceId: t.deviceId, taskId: t.task.id, action: 'task.shelved', detail: `「${name}」已经退出组织，把它上面的任务「${t.task.title}」归档了` });
+        taskChanged(next);
+        return { task: next };
+      }
+      if (!t.shelved) return { task: t };
+      const next: OrgTask = { ...t, task: { ...t.task, archived: false }, shelved: null };
+      audit(db, { memberId: c.memberId, deviceId: t.deviceId, taskId: t.task.id, action: 'task.unshelved', detail: `把「${name}」退出后归档的任务「${t.task.title}」放回了任务板` });
       taskChanged(next);
       return { task: next };
     },

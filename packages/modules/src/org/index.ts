@@ -59,8 +59,8 @@ const COLLAB: ReadonlySet<string> = new Set(['session.send', 'session.interrupt'
 const MAX_PARTICIPANTS = 20;
 const is = <T extends EventType>(e: EventEnvelope, type: T): e is EventEnvelope<T> => e.type === type;
 
-// 以前存下的组织任务没有 participants
-const readTask = (text: string): OrgTask => ({ participants: [], ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
+// 以前存下的组织任务没有 participants、shelved
+const readTask = (text: string): OrgTask => ({ participants: [], shelved: null, ...(JSON.parse(text) as Partial<OrgTask>) }) as OrgTask;
 const codeOf = (e: unknown) => String((e as { code?: unknown })?.code ?? 'link_failed');
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -808,7 +808,7 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
         const task: DispatchRequest = { id: newId('task'), title: p.title, ...(p.agent ? { agent: p.agent } : {}), ...(p.projectId ? { projectId: p.projectId, workspaceMode: p.workspaceMode, ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}) } : {}) };
         const now = Date.now();
         const snapshot: Task = { id: task.id, title: p.title, need: '', status: 'backlog', agent: p.agent ?? '', projectId: p.projectId ?? null, workspaceMode: p.projectId ? (p.workspaceMode ?? null) : null, baseBranch: p.baseBranch ?? null, archived: false, number: 0, createdAt: now, updatedAt: now };
-        const provisional: OrgTask = { task: snapshot, deviceId: p.deviceId, createdBy: m.member_id, delivery: 'outbox', reason: '', projectName: target.projects.find((x) => x.id === p.projectId)?.name ?? '', workspace: null, waiting: null, participants: [] };
+        const provisional: OrgTask = { task: snapshot, deviceId: p.deviceId, createdBy: m.member_id, delivery: 'outbox', reason: '', projectName: target.projects.find((x) => x.id === p.projectId)?.name ?? '', workspace: null, waiting: null, participants: [], shelved: null };
         if (link && connected) {
           try {
             saveTask((await link.request('dispatch', { deviceId: p.deviceId, task })).task);
@@ -883,6 +883,12 @@ export function orgModule(opts: OrgOptions): Module & { policy: Policy } {
       });
       k.commands.register('org.removeParticipant', 'org', async (p) => {
         saveTask((await ask('participant', { taskId: p.taskId, memberId: p.memberId, on: false })).task);
+        return {};
+      });
+
+      // 执行设备已经退出组织的单子：归档收起或放回任务板。只改主机上的任务板
+      k.commands.register('org.shelve', 'org', async (p) => {
+        saveTask((await ask('shelve', { taskId: p.taskId, on: p.on })).task);
         return {};
       });
 

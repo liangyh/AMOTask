@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Answer, Item, ItemOf, ModelOption, PrepStep, Session, Task, Workspace } from '@amotask/protocol';
-import { addableMembers, canReadConversation, CHAT_MIN, isPendingApproval, paneMin, roleOf, senderOf, taskRequest, visibleTaskTab } from './workbench';
+import { addableMembers, canReadConversation, canShelve, deviceGone, CHAT_MIN, isPendingApproval, paneMin, roleOf, senderOf, taskRequest, visibleTaskTab } from './workbench';
 import { useDesk, WorkbenchPane } from './WorkbenchPane';
 import { unsent, type ComposerDraft, type SendResult } from './conversation';
 import { ChangesTab, useChanges, type Changes } from './Changes';
@@ -811,7 +811,10 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const agents = useAgentsFor(taskId);
   const pendingKind = useStore((s) => s.pending.find((p) => p.taskId === taskId)?.item.kind);
   // 别的设备上的任务：还没送到、连不上主机、那台设备不在线、轮不到我操作时，这里只能看
-  const deviceName = deviceLabel(org, remoteDevice);
+  // 执行设备已经不在组织里了：只剩主机上存的对话，谁也操作不了。发起人、所有者、管理员可以把它归档收起来
+  const gone = deviceGone(org, remote);
+  const mayShelve = canShelve(org, remote);
+  const deviceName = gone ? t('org.deviceGone') : deviceLabel(org, remoteDevice);
   const undelivered = remote && remote.delivery !== 'delivered' ? remote.delivery : null;
   const iCreated = !!remote && remote.createdBy === org?.me?.memberId;
   const blocked = !remote
@@ -820,6 +823,8 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
       ? t('composer.notDelivered')
       : !org?.connected
         ? t('task.hubOffline')
+        : gone
+          ? t('task.deviceGone')
         : !remoteDevice?.online
           ? t('task.deviceOffline', { device: deviceName })
           : role === 'view'
@@ -965,6 +970,10 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
     setReviving(false);
     setTuneError(r.ok ? null : r.message);
   };
+  const shelve = async (on: boolean) => {
+    const r = await (await host()).command('org.shelve', { taskId, on });
+    setTuneError(r.ok ? null : r.message);
+  };
   const withdraw = async () => {
     const r = await (await host()).command('org.withdraw', { taskId });
     if (!r.ok) setTuneError(r.message);
@@ -976,7 +985,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
   const canSwitch = (act || (talk && task.status !== 'backlog')) && !task.archived && others.length > 0 && ['backlog', 'running', 'needs_input', 'in_review', 'failed'].includes(task.status);
   const question = (pendingKind ?? remote?.waiting) === 'question';
   const waiting = task.status === 'needs_input' && canAnswer;
-  const chipText = task.status === 'needs_input' ? t(question ? (waiting ? 'card.waitingAnswer' : 'card.waitingOtherAnswer') : (waiting ? 'card.waitingApproval' : 'card.waitingOtherApproval'))
+  const chipText = gone ? t('card.deviceGone') : task.status === 'needs_input' ? t(question ? (waiting ? 'card.waitingAnswer' : 'card.waitingOtherAnswer') : (waiting ? 'card.waitingApproval' : 'card.waitingOtherApproval'))
     : task.status === 'failed' && notStarted ? t('inbox.neverStarted') : t(STATUS[task.status].label);
   const showBranch = workspace?.branch && (workspace.status === 'active' || workspace.status === 'kept');
   // 任务所在的项目叫什么（别的设备上的任务用那边报上来的名字）
@@ -1035,7 +1044,9 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                   { label: notStarted ? t('task.switchAgentNotStarted') : t('task.switchAgent'), icon: 'spark' as const, disabled: !canSwitch, onSelect: () => setSwitching('') },
                   'sep',
                   ...(canArchive ? [{ label: t('task.archive'), icon: 'archive' as const, onSelect: () => void (async () => (await hostFor(taskId)).command('task.archive', { taskId }))() }] : []),
-                  ...(task.archived ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
+                  ...(task.archived && !gone ? [{ label: t('task.unarchive'), icon: 'archive' as const, onSelect: () => void (async () => (await host()).command('task.unarchive', { taskId }))() }] : []),
+                  // 执行设备已经退出组织的：归档、放回只改主机上的任务板
+                  ...(mayShelve && !undelivered ? [{ label: t(remote?.shelved ? 'task.unshelve' : 'task.shelve'), icon: 'archive' as const, onSelect: () => void shelve(!remote?.shelved) }] : []),
                   // 还没送到那台设备的：撤回就行，不用放弃
                   ...(undelivered && iCreated ? [{ label: t('task.withdraw'), icon: 'trash' as const, danger: true, onSelect: () => void withdraw() }] : []),
                   ...(undelivered ? [] : [{ label: t('task.cancel'), icon: 'trash' as const, danger: true, disabled: !canCancel, onSelect: () => open({ name: 'task', taskId, ask: 'cancel' }) }]),
@@ -1068,7 +1079,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                   {iCreated && <div><Button small onClick={() => void withdraw()}>{t('task.withdraw')}</Button></div>}
                 </div>
               )}
-              {remote && !undelivered && !closed && role !== 'full' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t(role === 'collab' ? 'task.remoteCollab' : 'task.remoteReadonly', { device: deviceName })}</p>}
+              {remote && !gone && !undelivered && !closed && role !== 'full' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t(role === 'collab' ? 'task.remoteCollab' : 'task.remoteReadonly', { device: deviceName })}</p>}
               <Preparation task={task} remote={!!remote} />
               {sections.map((sec, i) => {
                 // 每一段用它自己那个 agent 的名字和模型；最后一段的模型名能用上实时的模型列表
@@ -1113,7 +1124,7 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
               </button>}
               {awaitSender && !undelivered && <p className="text-fg2">{awaitSender}</p>}
               {!items.length && problem && <p role="alert" className="m-0 text-red">{t('task.prepareFailed', { reason: problem })}</p>}
-              {!items.length && !problem && notStarted && task.status === 'failed' && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
+              {!items.length && !problem && notStarted && task.status === 'failed' && !gone && <p role="alert" className="m-0 text-red">{t('task.startFailed')}</p>}
               {/* 还没开始：中间只放一句话，问要做什么；任务只有标题、发了才开始这件事写在下面一行小字里（D10） */}
               {!items.length && !problem && notStarted && task.status === 'backlog' && !undelivered && !awaitSender && act && (
                 <div className="flex flex-1 flex-col items-center justify-center gap-3 pb-6 text-center">
@@ -1123,6 +1134,17 @@ export function TaskPage({ taskId, solo = true }: { taskId: string; solo?: boole
                 </div>
               )}
               {!items.length && !problem && !notStarted && sessions !== undefined && task.status !== 'preparing' && <p className="m-0 text-[length:var(--fs2)] text-fg3">{t('task.noSession')}</p>}
+              {/* 执行设备已经退出组织：放在对话最后，打开任务时一眼能看到 */}
+              {remote && gone && !undelivered && (
+                <div className="flex flex-col gap-2 rounded-card border border-line bg-surface px-3.5 py-3">
+                  <span className="text-fg2">{remote.shelved
+                    ? t('task.goneShelved', { name: remote.shelved.by === org?.me?.memberId ? t('org.me') : (org?.members.find((m) => m.id === remote.shelved!.by)?.name ?? t('collab.gone')), date: formatDate(remote.shelved.at) })
+                    : t('task.goneBody')}</span>
+                  {mayShelve
+                    ? <div><Button small onClick={() => void shelve(!remote.shelved)}>{t(remote.shelved ? 'task.unshelve' : 'task.shelve')}</Button></div>
+                    : !remote.shelved && <span className="text-[length:var(--fs2)] text-fg3">{t('task.goneAsk')}</span>}
+                </div>
+              )}
               {/* 出错停下、已经结束的任务，在对话最后说清楚现在能做什么（D36） */}
               {task.status === 'failed' && !notStarted && act && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-card border border-line bg-surface px-3.5 py-2.5">

@@ -418,7 +418,11 @@ export function deviceLabel(org: OrgState | null | undefined, d: Pick<OrgDevice,
   if (!owner) return d.name;
   return short && (org?.devices.filter((x) => x.memberId === d.memberId).length ?? 0) <= 1 ? owner : `${owner} · ${d.name}`;
 }
-export const useDeviceLabel = (deviceId: string | null | undefined, short = false): string => useStore((s) => deviceLabel(s.org, deviceId ? s.org?.devices.find((d) => d.id === deviceId) : undefined, short));
+// 给了设备编号、组织里却找不到：那台设备已经退出或被移出了
+export const useDeviceLabel = (deviceId: string | null | undefined, short = false): string => useStore((s) => {
+  const d = deviceId ? s.org?.devices.find((x) => x.id === deviceId) : undefined;
+  return deviceId && !d && s.org?.devices.length ? t('org.deviceGone') : deviceLabel(s.org, d, short);
+});
 // 别的设备上我能派任务的项目：主人自己的另一台设备是全部，别人的设备按它的派发策略开放了哪些
 export function dispatchableProjects(org: OrgState | null | undefined, d: OrgDevice): OrgDevice['projects'] {
   return d.memberId === org?.me?.memberId || d.policy.projects === 'all' ? d.projects : d.projects.filter((p) => (d.policy.projects as string[]).includes(p.id));

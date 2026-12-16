@@ -29,7 +29,7 @@ function useInbox(): (IncomingEntry | InboxEntry | StoppedEntry | ReviewEntry)[]
       else if (r.group === 'waiting') {
         if (r.task.status === 'failed') stopped.push({ kind: 'stopped', task: r.task, at: r.at });
         else for (const p of pending) if (r.id === p.taskId) asks.push({ kind: 'pending', task: r.task, pending: p, at: p.item.at });
-      } else if (r.mine && !r.joined && r.task.status === 'in_review') reviews.push({ kind: 'review', task: r.task, at: r.at });
+      } else if (r.mine && !r.joined && !r.gone && r.task.status === 'in_review') reviews.push({ kind: 'review', task: r.task, at: r.at });
     }
     return [incoming, asks, stopped, reviews].map((list) => list.sort((a, b) => a.at - b.at)).flat();
   }, [rows, pending]);

@@ -5,7 +5,7 @@ import { Reveal, SearchBox, useCompact, useRail } from './Shell';
 import { IncomingDetail } from './Inbox';
 import { TaskPage } from './TaskPage';
 import { useDesk, WorkbenchPane } from './WorkbenchPane';
-import { columns, emptyFilters, groups, inInbox, listTaskView, matchesFilters, matchesQuery, sortRows, visibleIn, type Filters, type Group, type Row } from './workbench';
+import { columns, deviceGone, emptyFilters, groups, inInbox, listTaskView, matchesFilters, matchesQuery, sortRows, visibleIn, type Filters, type Group, type Row } from './workbench';
 import { deviceLabel, hostFor, neverStarted, remoteDeviceOf, resumeTask, retryTask, useEntries, useDevice, useDeviceLabel, useRemote, useStore, type Pending } from './store';
 import { useEffect, useState } from 'react';
 import { Avatar, Button, Dialog, Empty, Icon, IconButton, Popup, ProjectIcon, STATUS, useMinuteTick, type IconName } from './ui';
@@ -39,7 +39,7 @@ function useCardInfo(task: Task, now: number, waiting: boolean) {
     const o = s.orgTasks[task.id];
     const deviceId = remoteDeviceOf(s, task.id);
     const d = deviceId ? s.org.devices.find((x) => x.id === deviceId) : undefined;
-    const name = deviceId ? deviceLabel(s.org, d, true) : t('org.me');
+    const name = deviceId ? (d ? deviceLabel(s.org, d, true) : t('org.deviceGone')) : t('org.me');
     const by = o && o.createdBy !== (deviceId ? d?.memberId : s.org.me?.memberId) ? (o.createdBy === s.org.me?.memberId ? t('org.me') : s.org.members.find((m) => m.id === o.createdBy)?.name) : undefined;
     // 圆圈里的字用主人真名的第一个字（「我」的话是我自己名字的第一个字），放在最前面，后面用 | 隔开
     const real = (deviceId ? s.org.members.find((m) => m.id === d?.memberId)?.name : s.org.me?.name) ?? name;
@@ -64,8 +64,11 @@ function useCardInfo(task: Task, now: number, waiting: boolean) {
   });
 
   // 进度那一行：不只写状态的名字，还写明走到哪了、为什么停在这
+  const gone = useStore((s) => deviceGone(s.org, remote));
   const status = ((): string | undefined => {
     if (undelivered) return undelivered;
+    // 执行设备已经退出组织：看到的是它退出前的状态，不能当成「等你验收」
+    if (gone) return t('card.deviceGone');
     switch (task.status) {
       case 'backlog':
         return t('card.notStarted');
@@ -277,7 +280,7 @@ function QueueRow({ row, selected, now, hit, progress, question }: RowProps & { 
 function TaskRow({ task, ...props }: RowProps & { task: Task }) {
   const { status, pending } = useCardInfo(task, props.now, props.row.group === 'waiting');
   const stats = useStore((s) => s.stats[task.id]);
-  const progress = task.status === 'backlog' && (!props.row.orgTask || props.row.orgTask.delivery === 'delivered') ? t('desk.todo')
+  const progress = props.row.gone ? t('card.deviceGone') : task.status === 'backlog' && (!props.row.orgTask || props.row.orgTask.delivery === 'delivered') ? t('desk.todo')
     : task.status === 'in_review' && stats ? t('desk.changed', { n: stats.files }) : status ?? t(STATUS[task.status].label);
   return <QueueRow {...props} progress={progress} question={(pending?.item.kind ?? props.row.orgTask?.waiting) === 'question'} />;
 }
